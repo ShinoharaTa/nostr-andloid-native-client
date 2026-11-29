@@ -11,6 +11,7 @@ import nostr_deck_client.composeapp.generated.resources.picker_make_save_duplica
 import nostr_deck_client.composeapp.generated.resources.reaction_sent_made
 import nostr_deck_client.composeapp.generated.resources.blocked_toast
 import nostr_deck_client.composeapp.generated.resources.block_pending_toast
+import nostr_deck_client.composeapp.generated.resources.follow_failed
 import nostr_deck_client.composeapp.generated.resources.yo_failed
 import nostr_deck_client.composeapp.generated.resources.yo_no_profile
 import nostr_deck_client.composeapp.generated.resources.yo_sent
@@ -153,6 +154,12 @@ fun App(
                 toast(app.nostrdeck.i18n.getString(
                     if (result == app.nostrdeck.data.EventRepository.BlockResult.SAVED) r.blocked_toast else r.block_pending_toast,
                 ))
+            }
+        }
+        // [#1032] フォローの書き換えに失敗した（署名・発行）。押したボタンは元に戻るだけなので、ここで知らせる。
+        LaunchedEffect(repository) {
+            repository?.followFailureFlow()?.collect {
+                toast(app.nostrdeck.i18n.getString(nostr_deck_client.composeapp.generated.resources.Res.string.follow_failed))
             }
         }
         // [#1024] Yo を送った結果を知らせる（通知の行はスクロールで消え、プロフィールのメニューは閉じているので、ここで出す）。

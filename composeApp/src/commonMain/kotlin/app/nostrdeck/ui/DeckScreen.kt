@@ -665,9 +665,8 @@ private fun RenderColumn(spec: ColumnSpec, state: DeckState, listState: LazyList
                     ProfileColumn(
                         spec, profilePubkey, profile, following, notes, pinnedNotes, modifier, listState,
                         menu = menu,
-                        onFollowToggle = {
-                            scope.launch { if (following) repo!!.unfollow(profilePubkey) else repo!!.follow(profilePubkey) }
-                        },
+                        // [#1032] 切り替えは Repository に頼む（処理中の表示は FollowButton）
+                        onFollowToggle = { repo!!.setFollowing(profilePubkey, follow = !following) },
                         onReply = doReply, onQuote = doQuote, onAuthorClick = openProfile, onNoteClick = openThread,
                     )
                 }

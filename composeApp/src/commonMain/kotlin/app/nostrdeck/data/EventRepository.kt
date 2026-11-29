@@ -2613,6 +2613,35 @@ class EventRepository(
     /** [#264] フォロー中の pubkey 一覧（テーマストアの「フォロー中」絞り込み等）。 */
     fun followsFlow(): StateFlow<List<String>> = follows
 
+    /**
+     * [#1032] フォロー / フォロー解除を処理している相手。押してから反映されるまで数秒かかる（直前に自分の kind:3 を
+     * リレーから取り直すため。#475）ので、ボタンはこの間「処理中」にして押せなくする。
+     */
+    private val followPending = MutableStateFlow<Set<String>>(emptySet())
+    fun followPendingFlow(): StateFlow<Set<String>> = followPending
+
+    /** [#1032] フォローの書き換えに失敗した（署名できない・発行できない）。App がトーストで知らせる。 */
+    private val followFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    fun followFailureFlow(): SharedFlow<Unit> = followFailures.asSharedFlow()
+
+    /**
+     * [#1032] フォローする（[follow] = true）/ フォローを外す。画面から呼ぶ入口。
+     * 処理は Repository のスコープで続ける（押した行や画面が消えても止まらない）。処理中の相手への 2 回目は無視する。
+     * 取り直しに失敗したときは [ownListErrorFlow]、署名・発行に失敗したときは [followFailureFlow] で知らせる。
+     */
+    fun setFollowing(pubkey: String, follow: Boolean) {
+        var started = false
+        followPending.update { started = pubkey !in it; it + pubkey }
+        if (!started) return
+        scope.launch {
+            try {
+                if (follow) follow(pubkey) else unfollow(pubkey)
+            } finally {
+                followPending.update { it - pubkey }
+            }
+        }
+    }
+
     /** フォロー追加（kind:3 を発行）。戻り値=フォロー済みになったか（既にフォロー済みも true）。 */
     suspend fun follow(pubkey: String): Boolean = editContacts { ContactListEdit.follow(it, pubkey) }
 
@@ -2624,13 +2653,16 @@ class EventRepository(
      *  - 他クライアントのリレーヒント・ペットネーム（p タグの 3〜4 要素目）・t タグ・content が消えていた
      *  - 自分の kind:3 をまだ受け取っていないと、1 人だけのリストでリレー上のリストを上書きしていた
      * 直前に自分の kind:3 を取り直し（取れなければ発行しない）、その版のタグと content を残して p タグだけ足し引きする。
+     *
+     * [#1032] 取り直し → 書き換え → 発行は 1 つずつ順に行う（[contactsLock]）。並行して走ると、あとから発行した方が
+     * 先の変更を知らない版を土台にして、先のフォローを消してしまう（一覧から続けて何人もフォローできるようになったため）。
      */
-    private suspend fun editContacts(edit: (List<List<String>>) -> List<List<String>>?): Boolean {
-        if (myPubkey == null) return false
-        if (refreshOwn(3) { followsAt } is OwnRefetch.Result.Unreachable) return false
+    private suspend fun editContacts(edit: (List<List<String>>) -> List<List<String>>?): Boolean = contactsLock.withLock {
+        if (myPubkey == null) return@withLock false
+        if (refreshOwn(3) { followsAt } is OwnRefetch.Result.Unreachable) return@withLock false
         val base = ownContacts
-        val next = edit(base?.tags ?: emptyList()) ?: return true   // 既に望む状態（他の端末で済んでいる等）
-        return try {
+        val next = edit(base?.tags ?: emptyList()) ?: return@withLock true   // 既に望む状態（他の端末で済んでいる等）
+        try {
             val signed = publishSigned(UnsignedEvent(kind = 3, content = base?.content ?: "", tags = next))
             ownContacts = signed
             followsAt = signed.createdAt
@@ -2640,9 +2672,13 @@ class EventRepository(
             throw e
         } catch (e: Throwable) {
             println("Nostrism editContacts failed: ${e.message}")
+            followFailures.tryEmit(Unit)
             false
         }
     }
+
+    /** [#1032] フォローリスト（kind:3）の書き換えを 1 つずつ順に行うための鍵。 */
+    private val contactsLock = Mutex()
 
     /**
      * フィルターに一致するキャッシュ済みノートを破棄する（カラムのフィルター編集時）。
