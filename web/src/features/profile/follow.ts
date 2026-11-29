@@ -29,7 +29,24 @@ export class FollowError extends Error {
  * 発行は送信キュー（publishEvent）を通す: 署名できた時点でストアに入り、リレーの受理は待たない
  * （届かなければ未送信として残り再送される）。署名の失敗は同じ reason の FollowError。
  */
-export async function toggleFollow(
+export function toggleFollow(
+  me: string,
+  target: string,
+  action: "follow" | "unfollow",
+): Promise<"done" | "noop"> {
+  const run = contactsQueue.then(() => toggleFollowNow(me, target, action));
+  contactsQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * [#1033] フォローリストの書き換え（取り直し → 書き換え → 発行）を 1 つずつ順に行うための列。
+ * 並行して走ると、どちらも同じ版を土台にして、あとの発行が先のフォローを消してしまう
+ * （一覧の行から続けて何人もフォローするとき。ネイティブ contactsLock）。
+ */
+let contactsQueue: Promise<unknown> = Promise.resolve();
+
+async function toggleFollowNow(
   me: string,
   target: string,
   action: "follow" | "unfollow",

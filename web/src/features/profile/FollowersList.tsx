@@ -2,7 +2,7 @@ import { Virtuoso } from "react-virtuoso";
 import { useT } from "../../i18n";
 import { ScreenHeader } from "../../ui/ScreenHeader";
 import own from "./FollowersList.module.css";
-import { UserRow } from "./FollowingList";
+import { UserRow, useRowViewer } from "./FollowingList";
 import styles from "./FollowingList.module.css";
 import type { FollowersState } from "./followers";
 
@@ -43,6 +43,7 @@ export function FollowersList({
 }) {
   const t = useT();
   const { followers, hasMore, loading } = state;
+  const viewer = useRowViewer();
   return (
     <div className={styles.screen}>
       <ScreenHeader title={t("list_followers")} onBack={onBack} />
@@ -57,7 +58,7 @@ export function FollowersList({
         <Virtuoso
           data={followers}
           computeItemKey={(_, pk) => pk}
-          itemContent={(_, pk) => <UserRow pubkey={pk} />}
+          itemContent={(_, pk) => <UserRow pubkey={pk} viewer={viewer} />}
           components={COMPONENTS}
           context={{ hasMore, loading, onLoadMore }}
           style={{ flex: 1 }}

@@ -207,6 +207,7 @@
   "field_lud16": "Lightning address (lud16)",
   "field_name": "Username (name)",
   "field_website": "Website",
+  "follow_pending": "Working",
   "followers_check": "Check followers",
   "followers_scope_note": "Only what could be observed on relays (not the total).",
   "follows_you": "Follows you",
