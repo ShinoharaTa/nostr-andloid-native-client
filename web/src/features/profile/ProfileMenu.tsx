@@ -2,6 +2,8 @@ import { nprofileEncode } from "nostr-tools/nip19";
 import { useEffect, useRef, useState } from "react";
 import { useCloseMenuOnBack } from "../../app/history";
 import { t, useT } from "../../i18n";
+import { useNickname } from "../../lib/nicknames";
+import { profileName, useProfile } from "../../nostr/loaders";
 import { relayHintsOf } from "../../nostr/outbox";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Icon } from "../../ui/icons";
@@ -11,6 +13,7 @@ import { reportUser } from "../actions/reactions";
 import { blockUser, unblockUser } from "../mute/block";
 import type { UserMuteState } from "../mute/muteList";
 import { MuteListError, muteUser, unmuteUser } from "../mute/muteSync";
+import { NicknameDialog } from "../nickname/NicknameDialog";
 import { sendYo, useYoSending } from "../yo/sendYo";
 import styles from "./ProfileHeaderCard.module.css";
 
@@ -47,7 +50,12 @@ export function ProfileMenu({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [dialog, setDialog] = useState<"mute" | "unmute" | "block" | "unblock" | "report" | null>(null);
+  const [dialog, setDialog] = useState<
+    "mute" | "unmute" | "block" | "unblock" | "report" | "nickname" | null
+  >(null);
+  // [#1041] ニックネーム（自分だけに見える呼び名）。付いていれば「変える」
+  const profile = useProfile(pubkey);
+  const nickname = useNickname(pubkey) ?? null;
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const yoBusy = useYoSending((s) => s.sending.has(pubkey));
@@ -160,6 +168,19 @@ export function ProfileMenu({
           >
             {t("note_copy_link")}
           </button>
+          {me !== null && (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.menuItem}
+              onClick={() => {
+                setOpen(false);
+                setDialog("nickname");
+              }}
+            >
+              {nickname === null ? t("nick_set") : t("nick_change")}
+            </button>
+          )}
           {me !== null && muteState !== "blocked" && (
             <button
               type="button"
@@ -268,6 +289,15 @@ export function ProfileMenu({
             mute("block");
           }}
           onDismiss={() => setDialog(null)}
+        />
+      )}
+      {dialog === "nickname" && me !== null && (
+        <NicknameDialog
+          me={me}
+          pubkey={pubkey}
+          name={profileName(profile) ?? pubkey.slice(0, 10)}
+          current={nickname}
+          onClose={() => setDialog(null)}
         />
       )}
       {dialog === "report" && (

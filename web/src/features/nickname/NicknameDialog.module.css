@@ -1,0 +1,20 @@
+/* [#1041] ニックネームの入力欄（カラムの設定フォームの入力欄と同じ体裁） */
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--touch-sm);
+  margin-top: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  /* 16px 未満だと iOS Safari がフォーカス時に拡大する */
+  font-size: 16px;
+}
+
+.input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}

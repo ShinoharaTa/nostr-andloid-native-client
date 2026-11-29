@@ -1,5 +1,6 @@
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import { commitNicknames, resetNicknames } from "../../lib/nicknames";
 import { eventStore } from "../../nostr/store";
 import { searchProfiles } from "./searchProfiles";
 
@@ -44,4 +45,19 @@ it("[#939] `_@domain` はドメインの前方一致でも当たる。`x@domain`
   expect(searchProfiles("_@qzr").map((h) => h.pubkey)).toEqual([root]);
   expect(searchProfiles("_@qzr")[0].handle).toBe("_@QzRoot.example");
   expect(searchProfiles("qzro").map((h) => h.pubkey)).toContain(named);
+});
+
+afterEach(resetNicknames);
+
+it("[#1041] ニックネームの前方一致でも引ける。ニックネームを付けた相手が先に並び、元の名前でも引ける", () => {
+  const friend = profile({ name: "nkzfriend" }, 100);
+  const other = profile({ name: "nkzother" }, 200);
+  commitNicknames([["p", friend, "", "ともだち"]], 1);
+
+  expect(searchProfiles("とも")).toEqual([
+    { pubkey: friend, nickname: "ともだち", name: "nkzfriend", handle: "" },
+  ]);
+  // 元の名前でも引ける。ニックネームを付けた相手が先
+  expect(searchProfiles("nkz").map((h) => h.pubkey)).toEqual([friend, other]);
+  expect(searchProfiles("nkz")[1]).toEqual({ pubkey: other, name: "nkzother", handle: "" });
 });

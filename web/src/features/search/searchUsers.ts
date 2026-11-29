@@ -5,6 +5,7 @@ import type { NostrEvent } from "nostr-tools/pure";
 import { useEffect, useState } from "react";
 import { asyncScheduler, map, throttleTime } from "rxjs";
 import { LOADING_TIMEOUT_MS, SEARCH_RELAYS } from "../../lib/columnRequest";
+import { useNicknames } from "../../lib/nicknames";
 import { subscribeTo } from "../../nostr/pool";
 import { eventStore } from "../../nostr/store";
 import { nip05Label } from "../profile/nip05";
@@ -22,6 +23,8 @@ export const USER_SEARCH_FETCH_LIMIT = 100;
 
 export type UserHit = {
   pubkey: string;
+  /** [#1041] 自分が付けたニックネーム（あれば、これを名前として出し、name は元の名前として添える） */
+  nickname?: string;
   name: string;
   handle: string;
   about: string;
@@ -72,6 +75,8 @@ export function rankUsers(
   profiles: readonly NostrEvent[],
   query: string,
   limit = USER_SEARCH_LIMIT,
+  /** [#1041] 自分が付けたニックネーム。ニックネームでも引ける（部分一致。前方一致は上位） */
+  nicknames: ReadonlyMap<string, string> = useNicknames.getState().names,
 ): UserHit[] {
   const q = query.trim().toLowerCase();
   if (q === "") return [];
@@ -83,19 +88,30 @@ export function rankUsers(
   }
   const hits: { hit: UserHit; prefix: boolean }[] = [];
   for (const e of latest.values()) {
-    const hit = hitOf(e);
-    if (!hit) continue;
+    const base = hitOf(e);
+    if (!base) continue;
+    const nickname = nicknames.get(base.pubkey);
+    const hit: UserHit = nickname ? { ...base, nickname } : base;
+    const nick = (nickname ?? "").toLowerCase();
     const name = hit.name.toLowerCase();
     const handle = hit.handle.toLowerCase();
     const label = nip05Label(hit.handle).toLowerCase();
     if (
+      !(nick !== "" && nick.includes(q)) &&
       !name.includes(q) &&
       !handle.includes(q) &&
       !label.includes(q) &&
       !hit.about.toLowerCase().includes(q)
     )
       continue;
-    hits.push({ hit, prefix: name.startsWith(q) || handle.startsWith(q) || label.startsWith(q) });
+    hits.push({
+      hit,
+      prefix:
+        (nick !== "" && nick.startsWith(q)) ||
+        name.startsWith(q) ||
+        handle.startsWith(q) ||
+        label.startsWith(q),
+    });
   }
   hits.sort(
     (a, b) =>

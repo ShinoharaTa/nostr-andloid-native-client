@@ -17,6 +17,7 @@ import {
   ReplyIcon,
   VisibilityOffIcon,
 } from "../../ui/icons";
+import { OriginalName } from "../../ui/OriginalName";
 import { showToast } from "../../ui/toast";
 import { useVisualViewportHeight } from "../../ui/useVisualViewportHeight";
 import { EmojiInsertButton } from "../actions/EmojiInsertButton";
@@ -647,7 +648,10 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
                     >
                       <ProfileAvatar pubkey={hit.pubkey} size={28} />
                       <span className={styles.mentionText}>
-                        <span className={styles.mentionName}>{hit.name || nip05Label(hit.handle)}</span>
+                        <span className={styles.mentionName}>
+                          {hit.nickname ?? (hit.name || nip05Label(hit.handle))}
+                          <OriginalName name={hit.nickname && hit.name !== hit.nickname ? hit.name : null} />
+                        </span>
                         {hit.handle !== "" && (
                           <span className={styles.mentionHandle}>{nip05Label(hit.handle)}</span>
                         )}

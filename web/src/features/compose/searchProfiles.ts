@@ -1,9 +1,17 @@
 import { getProfileContent } from "applesauce-core/helpers/profile";
+import { nicknameOf } from "../../lib/nicknames";
 import { eventStore } from "../../nostr/store";
 import { nip05Label } from "../profile/nip05";
 
 /** メンション候補の 1 行 */
-export type ProfileHit = { pubkey: string; name: string; handle: string; picture?: string };
+export type ProfileHit = {
+  pubkey: string;
+  /** [#1041] 自分が付けたニックネーム（あれば、これを名前として出し、name は元の名前として添える） */
+  nickname?: string;
+  name: string;
+  handle: string;
+  picture?: string;
+};
 
 function firstText(...values: unknown[]): string {
   for (const value of values) {
@@ -32,7 +40,10 @@ export function searchProfiles(prefix: string, limit = 8): ProfileHit[] {
     const c = content as Record<string, unknown>;
     const name = firstText(c.display_name, c.displayName, c.name);
     const handle = firstText(c.nip05);
+    // [#1041] ニックネームでも引ける（前方一致）
+    const nickname = nicknameOf(event.pubkey);
     if (
+      !(nickname?.toLowerCase().startsWith(p) ?? false) &&
       !name.toLowerCase().startsWith(p) &&
       !handle.toLowerCase().startsWith(p) &&
       !nip05Label(handle).toLowerCase().startsWith(p)
@@ -41,12 +52,19 @@ export function searchProfiles(prefix: string, limit = 8): ProfileHit[] {
     const picture = firstText(c.picture);
     hits.push({
       pubkey: event.pubkey,
+      ...(nickname ? { nickname } : {}),
       name,
       handle,
       ...(picture ? { picture } : {}),
       createdAt: event.created_at,
     });
   }
-  hits.sort((a, b) => Number(a.name === "") - Number(b.name === "") || b.createdAt - a.createdAt);
+  // ニックネームを付けた相手を先に、次に名前のあるもの、同順位は kind:0 の新しい順
+  hits.sort(
+    (a, b) =>
+      Number(b.nickname !== undefined) - Number(a.nickname !== undefined) ||
+      Number(a.name === "") - Number(b.name === "") ||
+      b.createdAt - a.createdAt,
+  );
   return hits.slice(0, limit).map(({ createdAt: _, ...hit }) => hit);
 }

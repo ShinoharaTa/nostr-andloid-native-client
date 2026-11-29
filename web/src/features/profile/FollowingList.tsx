@@ -3,8 +3,9 @@ import { Link } from "react-router";
 import { Virtuoso } from "react-virtuoso";
 import { useT } from "../../i18n";
 import { hrefForProfile } from "../../lib/content/labels";
-import { displayName, pictureOf, useProfile } from "../../nostr/loaders";
+import { displayName, originalName, pictureOf, useProfile } from "../../nostr/loaders";
 import { useSession } from "../../signer/session";
+import { OriginalName } from "../../ui/OriginalName";
 import { ScreenHeader } from "../../ui/ScreenHeader";
 import { useFollows } from "../deck/useFollows";
 import { Avatar } from "../timeline/NoteItem";
@@ -65,7 +66,10 @@ export function UserRow({ pubkey, viewer = null }: { pubkey: string; viewer?: Ro
       <Link to={hrefForProfile(pubkey)} className={styles.rowLink}>
         <Avatar key={picture} url={picture} size="lg" seed={name} pubkey={pubkey} />
         <span className={styles.texts}>
-          <span className={styles.name}>{name}</span>
+          <span className={styles.name}>
+            {name}
+            <OriginalName name={originalName(profile, pubkey)} />
+          </span>
           {nip05 && <span className={styles.nip05}>{nip05Label(nip05)}</span>}
         </span>
       </Link>

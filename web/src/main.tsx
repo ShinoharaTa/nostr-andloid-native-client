@@ -7,6 +7,7 @@ import { startJoinedRooms } from "./features/chat/joinedRooms";
 import { startDm } from "./features/dm/dmService";
 import { startOwnLists } from "./features/lists/ownLists";
 import { startMuteList } from "./features/mute/muteSync";
+import { startNicknames } from "./features/nickname/nicknameSync";
 import { initTheme } from "./features/theme/themePrefs";
 import { initLocale } from "./i18n/locale";
 import { startBackgroundPause } from "./nostr/backgroundPause";
@@ -42,6 +43,8 @@ void startPersistence().then(() => {
 startOwnRelayList();
 // ログイン中は自分の kind:10000（ミュート）を購読して表示から除く
 startMuteList();
+// [#1041] 自分が付けたニックネーム（控えから戻し、リレーの最新版に追従する）
+startNicknames();
 // ログイン中は自分の kind:10003（ブックマーク）・kind:10001（固定投稿）を購読する
 startOwnLists();
 // [#856] ログイン中は自分の kind:10005（参加中のパブリックチャット）を購読する

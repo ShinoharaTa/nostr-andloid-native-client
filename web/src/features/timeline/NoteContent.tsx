@@ -8,7 +8,6 @@ import type {
   Root,
   Text,
 } from "applesauce-content/nast";
-import type { ProfileContent } from "applesauce-core/helpers/profile";
 import type { ComponentMap } from "applesauce-react/helpers";
 import { useRenderNast } from "applesauce-react/hooks/use-render-nast";
 import type { NostrEvent } from "nostr-tools/pure";
@@ -23,7 +22,8 @@ import {
 } from "../../lib/content/labels";
 import { parseNoteContent, splitTrailingPunct, withoutLinks, withoutMention } from "../../lib/content/parse";
 import { markProxyBlocked, originOf, proxiedEmoji } from "../../lib/imageProxy";
-import { useProfile } from "../../nostr/loaders";
+import { nicknameOf } from "../../lib/nicknames";
+import { profileName, useProfile } from "../../nostr/loaders";
 import { nyaize, useNyanApplies } from "../../ui/nyan";
 import styles from "./NoteContent.module.css";
 
@@ -99,17 +99,11 @@ function HashtagNode({ node }: { node: Hashtag }) {
   );
 }
 
-/** プロフィールの名前（display_name → displayName → name）。無ければ undefined（npub の短縮は mentionLabel が出す） */
-function profileName(profile: ProfileContent | undefined): string | undefined {
-  for (const value of [profile?.display_name, profile?.displayName, profile?.name]) {
-    if (typeof value === "string" && value.trim() !== "") return value.trim();
-  }
-  return undefined;
-}
-
 function ProfileMention({ pubkey, encoded }: { pubkey: string; encoded: string }) {
   const { variant } = useContext(NoteContentContext);
-  const label = mentionLabel(encoded, profileName(useProfile(pubkey)));
+  // [#1041] ニックネームがあればそれで出す（useProfile がニックネームの変更で描き直す）
+  const profile = useProfile(pubkey);
+  const label = mentionLabel(encoded, nicknameOf(pubkey) ?? profileName(profile));
   if (variant === "quote") return <span className={styles.mention}>{label}</span>;
   return (
     <Link className={styles.mention} to={hrefForProfile(pubkey)}>
