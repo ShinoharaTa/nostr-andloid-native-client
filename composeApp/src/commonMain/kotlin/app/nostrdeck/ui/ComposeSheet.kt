@@ -1176,8 +1176,7 @@ internal fun MentionRow(profile: Profile, onClick: () -> Unit) {
         Avatar(seed = profile.pubkey, pictureUrl = profile.pictureUrl, size = 28.dp)
         Spacer(Modifier.width(DeckSpace.Sm))
         Column {
-            Text(name, color = DeckColors.Text, fontSize = DeckType.Sub, fontWeight = DeckWeight.Name,
-                lineHeight = DeckType.LineTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ProfileNameText(name, profile.realName)   // [#1040] ニックネームがあれば元の名前を添える
             if (profile.handle.isNotBlank()) {
                 Text(Nip05Display.label(profile.handle), color = DeckColors.Text3, fontSize = DeckType.Label,   // [#931]
                     lineHeight = DeckType.LineDesc, maxLines = 1, overflow = TextOverflow.Ellipsis)

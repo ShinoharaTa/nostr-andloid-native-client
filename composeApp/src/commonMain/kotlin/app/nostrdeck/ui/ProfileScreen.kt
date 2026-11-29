@@ -690,6 +690,8 @@ private fun ProfileHeaderCard(
     var confirmMute by remember { mutableStateOf(false) }
     var confirmBlock by remember { mutableStateOf(false) }   // [#963] ブロック / ブロック解除の確認
     var showReport by remember { mutableStateOf(false) }
+    var editNickname by remember { mutableStateOf(false) }   // [#1040]
+    var savingNickname by remember { mutableStateOf(false) }
     // [#1024] 「Yo を送る」はログインしているときだけ。送っている間は押せなくする（結果は App がトーストで知らせる）。
     val loggedIn = repo?.let { r -> remember(r) { r.loggedInPubkey() }.collectAsState(null).value } != null
     val yoSending = repo?.let { r -> remember(r) { r.yoSendingFlow() }.collectAsState().value }.orEmpty()
@@ -765,6 +767,13 @@ private fun ProfileHeaderCard(
                                 }
                             },
                         )
+                        // [#1040] ニックネーム（自分だけに見える呼び名）。自分には付けない。
+                        if (!isMe && loggedIn) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(if (profile?.realName != null) Res.string.nick_change else Res.string.nick_set)) },
+                                onClick = { moreMenu = false; editNickname = true },
+                            )
+                        }
                         // [#1024] Yo を送る（nostr-yo。相手のプロフィールへの `:yo:` のリアクション）。自分と、ブロック中の人には出さない。
                         if (!isMe && loggedIn && !blocked) {
                             DropdownMenuItem(
@@ -821,6 +830,11 @@ private fun ProfileHeaderCard(
                     Spacer(Modifier.width(DeckSpace.Sm))
                     ProfileBadge(stringResource(if (blocked) Res.string.blocked_badge else Res.string.muted_badge))
                 }
+            }
+            // [#1040] ニックネームを付けている相手は、元の名前を薄く添える。
+            profile?.realName?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(DeckSpace.Xs))
+                Text(it, color = DeckColors.Text3, fontSize = DeckType.Sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             profile?.handle?.takeIf { it.isNotBlank() }?.let {
                 Spacer(Modifier.height(DeckSpace.Xs))
@@ -940,6 +954,30 @@ private fun ProfileHeaderCard(
             name = profile?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10),
             lud16 = profile?.lud16.orEmpty(),
             onDismiss = { showZap = false },
+        )
+    }
+    // [#1040] ニックネームの入力。保存できたら閉じる（できなければ開いたまま理由を出す）。
+    if (editNickname) {
+        NicknameDialog(
+            name = profile?.realName ?: profile?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10),
+            current = profile?.realName?.let { profile.name },
+            saving = savingNickname,
+            onSave = { nickname ->
+                savingNickname = true
+                scope.launch {
+                    val result = repo?.setNickname(pubkey, nickname)
+                    savingNickname = false
+                    when (result) {
+                        app.nostrdeck.data.EventRepository.NicknameResult.SAVED -> {
+                            editNickname = false
+                            toast(getString(if (nickname == null) Res.string.nick_removed else Res.string.nick_saved))
+                        }
+                        app.nostrdeck.data.EventRepository.NicknameResult.UNSUPPORTED -> toast(getString(Res.string.nick_unsupported))
+                        else -> toast(getString(Res.string.nick_failed))
+                    }
+                }
+            },
+            onDismiss = { editNickname = false },
         )
     }
     if (showReport) {
@@ -1241,12 +1279,12 @@ private fun UserListRow(
     ) {
         Avatar(profile?.name ?: pubkey, profile?.picture_url, size = 40.dp, pubkey = pubkey)
         Spacer(Modifier.width(DeckSpace.Sm))
+        // [#1040] ここは DB の行をじかに描くので、ニックネームは LocalNicknames から引く。
+        val original = profile?.name?.takeIf { it.isNotBlank() }
+        val nickname = LocalNicknames.current[pubkey]
+        val shown = nickname ?: original ?: pubkey.take(10)
         Column(Modifier.weight(1f)) {
-            Text(
-                profile?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10),
-                color = DeckColors.Text, fontSize = DeckType.Sub, fontWeight = DeckWeight.Name,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            ProfileNameText(shown, if (nickname != null) original else null)
             profile?.handle?.takeIf { it.isNotBlank() }?.let {
                 Text(Nip05Display.label(it), color = DeckColors.Text3, fontSize = DeckType.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)   // [#931]
             }
@@ -1254,10 +1292,7 @@ private fun UserListRow(
         if (following != null) {
             Spacer(Modifier.width(DeckSpace.Sm))
             // 一覧の行は、スクロール中に触って外してしまいやすいので、外す前に確かめる
-            FollowButton(
-                pubkey, following,
-                confirmUnfollowName = profile?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10),
-            )
+            FollowButton(pubkey, following, confirmUnfollowName = shown)
         }
     }
 }

@@ -23,6 +23,12 @@ data class Profile(
     val website: String? = null,   // website
     val lud16: String? = null,     // lightning address (NIP-57)
     val banner: String? = null,    // ヘッダ画像URL
+    /**
+     * [#1040] ニックネームを付けている相手の、元の名前（kind:0 の名前）。付けていなければ null。
+     * ニックネームがあるとき [name] はニックネームになる（名前を出す場所はそのまま [name] を出せばよい）。
+     * 広い場所だけ、これを薄く添える。
+     */
+    val realName: String? = null,
 )
 
 /**

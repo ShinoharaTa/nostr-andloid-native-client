@@ -143,6 +143,10 @@ private fun ProfileHeaderCard(
                     profile?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10),
                     color = DeckColors.Text, fontSize = DeckType.Title, fontWeight = DeckWeight.Name,
                 )
+                // [#1040] ニックネームを付けている相手は、元の名前を薄く添える。
+                profile?.realName?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = DeckColors.Text3, fontSize = DeckType.Caption, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
                 profile?.handle?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.size(DeckSpace.Xs))
                     Nip05Handle(pubkey, it, fontSize = DeckType.Caption)

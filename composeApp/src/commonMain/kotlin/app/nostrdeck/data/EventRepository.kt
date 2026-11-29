@@ -29,6 +29,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import app.nostrdeck.model.EmojiMaker
 import app.nostrdeck.model.MadeEmoji
+import app.nostrdeck.model.Nicknames
 import io.ktor.http.Headers
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -198,6 +199,12 @@ class EventRepository(
      * 接続を作らないので外のイベントが混ざらない。データは [ingestLocal] で入れる。通常は false。
      */
     private val offline: Boolean = false,
+    /**
+     * [#1040] 自分のリストの取り直し・プロフィールの解決で聞きに行くインデクサ。通常は [INDEXER_RELAYS]。
+     * テストは空にする: 取り直しのあいだインデクサに一時接続が残り、そこへも発行が届く（発行先 = write ∪ 接続中）ので、
+     * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
+     */
+    private val indexerRelays: List<String> = INDEXER_RELAYS,
 ) {
     private val q = db.nostrQueries
     private val bootstrapUrls = relayUrls
@@ -226,7 +233,15 @@ class EventRepository(
     }
 
     /** 解決済みプロフィール（pubkey→Profile 行）。各フィードと combine して名前/アバターを反映。 */
+    /**
+     * [#1040] ニックネームの版（変わるたびに進む）。[profilesFlow] を流し直すためだけに使う
+     * （ニックネームの本体 nicknamesRep はこの下で初期化されるので、ここからは参照できない）。
+     */
+    private val nicknameEpoch = MutableStateFlow(0)
+
+    // [#1040] ニックネームが変わったときも流し直す（行は同じ。下流が [nick] で名前を付け替えて組み直す）。
     private val profilesFlow = q.allProfiles().asFlow().mapToList(Dispatchers.Default)
+        .combine(nicknameEpoch) { rows, _ -> rows }
 
     /**
      * [#96] ユーザーリスト（フォロー中/フォロワー一覧）用の共有プロフィールマップ。
@@ -364,7 +379,23 @@ class EventRepository(
         backupKey = PUBLIC_CHATS_KEY, store = ownListStore, json = json,
         derive = PublicChatList::channelIds,
     )
-    private val ownLists: List<OwnReplaceable<*>> get() = listOf(relayListRep, emojiListRep, pinnedRep, publicChatsRep)
+    /**
+     * [#1040] ニックネーム（kind:30078 / d=[Nicknames.D_TAG]）。content は自分宛ての NIP-44 暗号文なので、
+     * ここで持つ「タグ」は**復号した平文のタグの配列**（[Nicknames]）。KV に控えて起動時に復元する
+     * （起動のたびに署名アプリへ復号を頼まない。端末の中のアプリ専用の保存場所で、DM の本文と同じ扱い）。
+     */
+    private val nicknamesRep = OwnReplaceable(
+        kind = Nicknames.KIND, subId = "nicknames", dTag = Nicknames.D_TAG,
+        backupKey = NICKNAMES_KEY, store = ownListStore, json = json,
+        derive = Nicknames::fromTags,
+    )
+    private val ownLists: List<OwnReplaceable<*>> get() =
+        listOf(relayListRep, emojiListRep, pinnedRep, publicChatsRep, nicknamesRep)
+
+    init {
+        // [#1040] ニックネームが変わったら、名前を出しているフィードを組み直す（復元・受信・保存・アカウント切替）。
+        scope.launch { nicknamesRep.state.collect { nicknameEpoch.update { n -> n + 1 } } }
+    }
 
     private var pinnedPublishJob: Job? = null
     /** デバウンス発行が失敗したときに戻す版（未発行の編集が始まった時点の確定版）。発行成功で null。 */
@@ -1196,6 +1227,7 @@ class EventRepository(
     /** KV バックアップを復元する（絵文字リスト / ピン留め / 参加中のルーム。10002 は relay 表が置き場なので対象外）。 */
     private fun restoreOwnLists() {
         emojiListRep.restore()
+        nicknamesRep.restore()   // [#1040]
         if (publicChatsRep.restore()) requestJoinedChannels()   // [#421]
         if (pinnedRep.restore()) {
             // [#393] 未発行のまま終了していた場合に備え、初回受信でローカルが新しければ1回だけ再発行する。
@@ -1208,6 +1240,7 @@ class EventRepository(
         pinnedPublishJob?.cancel()
         pinnedRollback = null
         pinnedRepublishArmed = false
+        nicknamesLockedAt = 0L   // [#1040]
         ownLists.forEach { it.reset() }
     }
 
@@ -1287,7 +1320,7 @@ class EventRepository(
             val needs = filter.authors.filter { authorWriteRelays(it).isEmpty() }
             if (needs.isNotEmpty()) {
                 val f = Filter(kinds = listOf(10002), authors = needs, limit = needs.size)
-                subscribeTargeted("$columnId~relaylist", INDEXER_RELAYS.toSet(), f)
+                subscribeTargeted("$columnId~relaylist", indexerRelays.toSet(), f)
                 subscribeAll("$columnId~relaylist2", f)
                 try {
                     withTimeoutOrNull(10_000) {
@@ -1975,7 +2008,7 @@ class EventRepository(
                         author = Profile(
                             row.pubkey, prof?.name?.takeIf { it.isNotBlank() } ?: row.pubkey.take(10),
                             prof?.handle ?: "", prof?.picture_url, lud16 = prof?.lud16,
-                        ),
+                        ).nick(),
                         isMine = row.pubkey == me,
                         continuation = prev != null && prev.pubkey == row.pubkey && row.created_at - prev.created_at < 300,
                         reactions = reactions[row.id].orEmpty(),
@@ -2499,10 +2532,12 @@ class EventRepository(
     private var profileOpenSeq = 0
 
     fun profileFlow(pubkey: String): Flow<Profile?> =
-        q.profileByPubkey(pubkey).asFlow().mapToList(Dispatchers.Default).map { rows ->
+        // [#1040] ニックネームが変わったら流し直す。
+        q.profileByPubkey(pubkey).asFlow().mapToList(Dispatchers.Default).combine(nicknamesRep.state) { rows, _ ->
             rows.firstOrNull()?.let {
-                Profile(it.pubkey, it.name, it.handle, it.picture_url, it.updated_at, it.about, it.website, it.lud16, it.banner)
-            }
+                Profile(it.pubkey, it.name, it.handle, it.picture_url, it.updated_at, it.about, it.website, it.lud16, it.banner).nick()
+            // プロフィールが未取得でも、ニックネームを付けている相手はそれを名前に出す。
+            } ?: nicknamesRep.state.value[pubkey]?.let { Profile(pubkey, it, "") }
         }
 
     /**
@@ -2544,7 +2579,10 @@ class EventRepository(
 
     /** [M10] 本文メンション解決用に pubkey(hex)→表示名 のマップを流す（名前が空のものは除外）。 */
     fun profileNames(): Flow<Map<String, String>> =
-        profilesFlow.map { rows -> rows.filter { it.name.isNotBlank() }.associate { it.pubkey to it.name } }
+        // [#1040] ニックネームを優先する（プロフィールが未取得の相手にも付けていれば出す）。
+        profilesFlow.map { rows ->
+            rows.filter { it.name.isNotBlank() }.associate { it.pubkey to it.name } + nicknamesRep.state.value
+        }
 
     /** [M11-compose] ログイン中の公開鍵（アバターのシード等に使う。未確定なら null）。 */
     fun loggedInPubkey(): Flow<String?> = myPubkeyFlow
@@ -2565,8 +2603,27 @@ class EventRepository(
         // おり、入力1文字ごとにメインスレッドが数十〜数百ms 止まっていた（キーボードのフリーズ）。
         // 実行も Default へ退避してメインスレッドを塞がない。
         return withContext(Dispatchers.Default) {
-            q.searchProfilesByPrefix(p, limit.toLong()).executeAsList()
-                .map { Profile(it.pubkey, it.name, it.handle, it.picture_url, it.updated_at) }
+            val found = q.searchProfilesByPrefix(p, limit.toLong()).executeAsList()
+                .map { Profile(it.pubkey, it.name, it.handle, it.picture_url, it.updated_at).nick() }
+            // [#1040] ニックネームでも引ける（ニックネームの一致を先に並べる）。
+            (profilesByNickname(p) { name, q0 -> name.startsWith(q0) } + found).distinctBy { it.pubkey }.take(limit)
+        }
+    }
+
+    /**
+     * [#1040] ニックネームが [query]（小文字）に [matches] する相手のプロフィール（ニックネームの順）。
+     * プロフィールが未取得の相手も、ニックネームだけで出す。
+     */
+    private fun profilesByNickname(query: String, matches: (String, String) -> Boolean): List<Profile> {
+        val hits = nicknamesRep.state.value.filter { (_, name) -> matches(name.lowercase(), query) }
+        if (hits.isEmpty()) return emptyList()
+        val rows = q.profilesByPubkeys(hits.keys.toList()).executeAsList().associateBy { it.pubkey }
+        return hits.entries.sortedBy { it.value.lowercase() }.map { (pubkey, _) ->
+            val r = rows[pubkey]
+            Profile(
+                pubkey, r?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10), r?.handle ?: "", r?.picture_url,
+                r?.updated_at ?: 0L, about = r?.about ?: "", website = r?.website, lud16 = r?.lud16, banner = r?.banner,
+            ).nick()
         }
     }
 
@@ -2601,8 +2658,12 @@ class EventRepository(
                     Profile(
                         it.pubkey, it.name, it.handle, it.picture_url, it.updated_at,
                         about = it.about, website = it.website, lud16 = it.lud16, banner = it.banner,
-                    )
+                    ).nick()
                 }
+            }
+            // [#1040] ニックネームでも引ける（部分一致。ニックネームの一致を先に並べる）。
+            .combine(nicknamesRep.state) { found, _ ->
+                (profilesByNickname(q0) { name, text -> text in name } + found.map { it.nick() }).distinctBy { it.pubkey }
             }
             .flowOn(Dispatchers.Default)
     }
@@ -2970,7 +3031,7 @@ class EventRepository(
         val collector = OwnRefetchCollector()
         val mine = withContext(Dispatchers.Default) { q.allRelays().executeAsList().filter { it.read != 0L }.map { it.url } }
         val theirs = withContext(relayDispatcher) { nip65WriteByAuthor[pubkey].orEmpty().take(YO_AUTHOR_RELAYS) }
-        val targets = (mine + INDEXER_RELAYS + theirs).map { normalizeRelayUrl(it) }.filter { it.isNotBlank() }.toSet()
+        val targets = (mine + indexerRelays + theirs).map { normalizeRelayUrl(it) }.filter { it.isNotBlank() }.toSet()
         ownRefetches.update { it + (subId to collector) }
         try {
             subscribeTargeted(subId, targets, Filter(kinds = listOf(0), authors = listOf(pubkey), limit = 1))
@@ -3675,14 +3736,14 @@ class EventRepository(
         val targets = pubkeys.filter { it.isNotBlank() }.distinct()
         if (targets.isEmpty()) return
         scope.launch(relayDispatcher) {
-            INDEXER_RELAYS.forEach { url ->
+            indexerRelays.forEach { url ->
                 val u = normalizeRelayUrl(url)
                 if (!relays.containsKey(u) && hintRelays.size < HINT_RELAY_CAP && hintRelays.add(u)) ensureRelay(u)
             }
         }
         // kind:0（プロフィール）と kind:10002（NIP-65 リレーリスト）をインデクサ集合へ要求。
         val subId = "idx_profiles_${targets.first().take(6)}"
-        subscribeTargeted(subId, INDEXER_RELAYS.toSet(),
+        subscribeTargeted(subId, indexerRelays.toSet(),
             Filter(kinds = listOf(0, 10002), authors = targets, limit = targets.size * 2))
         // [#50] 用が済んだらインデクサへの一時接続を閉じる（リストに無いリレーの常駐を防ぐ）。
         scheduleTransientCleanup(subId)
@@ -4120,7 +4181,7 @@ class EventRepository(
         val me = myPubkey ?: return OwnRefetch.Result.Unreachable
         val subId = "ownref_${kind}_${Random.nextInt(1_000_000)}"
         val collector = OwnRefetchCollector()
-        val targets = (q.allRelays().executeAsList().filter { it.read != 0L || it.write != 0L }.map { it.url } + INDEXER_RELAYS)
+        val targets = (q.allRelays().executeAsList().filter { it.read != 0L || it.write != 0L }.map { it.url } + indexerRelays)
             .map { normalizeRelayUrl(it) }.filter { it.isNotBlank() }.toSet()
         ownRefetches.update { it + (subId to collector) }
         try {
@@ -4286,6 +4347,7 @@ class EventRepository(
             UserStatuses.KIND -> captureStatus(e)   // [#772] NIP-38 ステータス（メモリだけに持つ）
             30078 -> {
                 captureSyncEvent(e) // [#374] NIP-78 アプリデータ（設定/カラム構成の手動同期用の控え）
+                updateNicknames(e)  // [#1040] 自分のニックネーム（復号して控える）
                 // [#288] 配布テーマ（t=nostrism-theme）は **他人の分も** event テーブルへ保存する。
                 // themeEntriesFlow は event テーブルを読むので、保存しないとストア一覧に出ない。
                 // 自分のテーマだけ出ていたのは publishSigned がローカル保存していたから。
@@ -4320,6 +4382,83 @@ class EventRepository(
     }
 
     // ---- NIP-51 ミュートリスト（kind:10000）----
+
+    // ---- [#1040] ニックネーム（相手に付ける、自分だけに見える呼び名）----
+
+    /** 公開鍵 → ニックネーム。名前を出すところはこれを優先する。 */
+    fun nicknamesFlow(): StateFlow<Map<String, String>> = nicknamesRep.state
+
+    /**
+     * ニックネームがあれば [Profile.name] をニックネームにし、元の名前を [Profile.realName] に控える。
+     * Profile を組み立てるところは最後にこれを通す。
+     */
+    private fun Profile.nick(): Profile =
+        nicknamesRep.state.value[pubkey]?.let { if (realName != null) this else copy(name = it, realName = name) } ?: this
+
+    /**
+     * 復号できなかった版の created_at（無ければ 0）。手元の版（[nicknamesRep]）より新しければ「ロック中」で、
+     * その版を読めないまま書き戻すと中身を失うので、編集しない（ミュートリストの nip44Locked と同じ）。
+     */
+    private var nicknamesLockedAt = 0L
+    /** いま発行している版の created_at（発行していなければ 0）。そのエコーは復号しない。 */
+    private var nicknamesPublishingAt = 0L
+    private val nicknameLock = Mutex()
+
+    enum class NicknameResult {
+        /** 保存した（変える必要が無かった場合も含む）。 */
+        SAVED,
+        /** この署名方法では暗号化できない（保存していない）。 */
+        UNSUPPORTED,
+        /** 最新版を取り直せない・復号できない版がある・署名や発行の失敗（保存していない）。 */
+        FAILED,
+    }
+
+    /** ingest から: 自分のニックネームの新しい版を復号して控える。 */
+    private fun updateNicknames(e: NostrEvent) {
+        if (!nicknamesRep.isMine(e, myPubkey)) return
+        // 手元の版以下は見ない。いま自分が発行している版のエコーも見ない（署名アプリへ復号を頼み直さない）。
+        if (e.createdAt <= nicknamesRep.at || e.createdAt <= nicknamesLockedAt) return
+        if (e.createdAt == nicknamesPublishingAt) return
+        scope.launch {
+            val tags = if (e.content.isBlank()) emptyList() else runCatching {
+                parseTags(SignerProvider.current().nip44Decrypt(e.pubkey, e.content))
+            }.getOrNull()
+            // 復号を待つ間に、より新しい版を控えていたら捨てる。
+            if (e.pubkey != myPubkey || e.createdAt <= nicknamesRep.at) return@launch
+            if (tags == null) nicknamesLockedAt = maxOf(nicknamesLockedAt, e.createdAt)
+            else nicknamesRep.commit(tags, e.createdAt)
+        }
+    }
+
+    /**
+     * [pubkey] のニックネームを [nickname] にする（null・空なら消す）。
+     * 直前にリレーから最新版を取り直し（別の端末の変更を消さない。取れなければ保存しない）、その人の分だけ差し替えて
+     * 自分宛てに NIP-44 で暗号化して発行する。知らないタグは残す。
+     */
+    suspend fun setNickname(pubkey: String, nickname: String?): NicknameResult = nicknameLock.withLock {
+        val me = myPubkey ?: return@withLock NicknameResult.FAILED
+        // 取り直せなかったときの知らせは呼び出し側が出す（ニックネーム用の文言）。
+        val reached = refreshOwn(Nicknames.KIND, Nicknames.D_TAG, notify = false) { maxOf(nicknamesRep.at, nicknamesLockedAt) }
+        if (reached is OwnRefetch.Result.Unreachable) return@withLock NicknameResult.FAILED
+        if (nicknamesLockedAt > nicknamesRep.at) return@withLock NicknameResult.FAILED   // 読めない版を上書きしない
+        val next = Nicknames.edit(nicknamesRep.tags, pubkey, nickname) ?: return@withLock NicknameResult.SAVED
+        val content = runCatching { SignerProvider.current().nip44Encrypt(me, tagsToJson(next)) }
+            .getOrElse { return@withLock NicknameResult.UNSUPPORTED }
+        // 置き換えなので、手元の版より必ず後の時刻にする（同じ秒に続けて保存しても、あとの版が残る）。
+        val at = maxOf(currentUnixTime(), nicknamesRep.at + 1)
+        nicknamesPublishingAt = at
+        try {
+            val signed = runCatching {
+                publishSigned(
+                    UnsignedEvent(kind = Nicknames.KIND, content = content, tags = listOf(listOf("d", Nicknames.D_TAG)), createdAt = at),
+                )
+            }.getOrElse { return@withLock NicknameResult.FAILED }
+            nicknamesRep.commit(next, signed.createdAt)
+        } finally {
+            nicknamesPublishingAt = 0L
+        }
+        NicknameResult.SAVED
+    }
 
     private var muteListAt = 0L
     private val muteFlow = MutableStateFlow<MuteList?>(null)
@@ -5052,7 +5191,7 @@ class EventRepository(
         }
         val subId = "contacts_of_${pubkey.take(12)}"
         subscribeAll(subId, Filter(kinds = listOf(3), authors = listOf(pubkey), limit = 1))
-        subscribeTargeted("${subId}_idx", INDEXER_RELAYS.toSet(), Filter(kinds = listOf(3), authors = listOf(pubkey), limit = 1))
+        subscribeTargeted("${subId}_idx", indexerRelays.toSet(), Filter(kinds = listOf(3), authors = listOf(pubkey), limit = 1))
         scope.launch { delay(6000); unsubscribeAll(subId); unsubscribeAll("${subId}_idx") }
     }
 
@@ -5086,7 +5225,7 @@ class EventRepository(
         followerScans[pubkey] = seen
         val subId = "followers_of_${pubkey.take(12)}"
         subscribeTargeted(
-            subId, INDEXER_RELAYS.toSet(),
+            subId, indexerRelays.toSet(),
             Filter(kinds = listOf(3), pTags = listOf(pubkey), limit = pageSize, until = followerCursor),
         )
         try {
@@ -5182,7 +5321,7 @@ class EventRepository(
         if (authors.isEmpty()) return emptyList()
         val subId = "recs_nip65"
         subscribeAll(subId, Filter(kinds = listOf(10002), authors = authors))
-        subscribeTargeted("${subId}_idx", INDEXER_RELAYS.toSet(), Filter(kinds = listOf(10002), authors = authors))
+        subscribeTargeted("${subId}_idx", indexerRelays.toSet(), Filter(kinds = listOf(10002), authors = authors))
         try {
             delay(3500)
         } finally {
@@ -5214,7 +5353,7 @@ class EventRepository(
         if (authors.isEmpty()) return emptyList()
         val subId = "recs_10050"
         subscribeAll(subId, Filter(kinds = listOf(10050), authors = authors))
-        subscribeTargeted("${subId}_idx", INDEXER_RELAYS.toSet(), Filter(kinds = listOf(10050), authors = authors))
+        subscribeTargeted("${subId}_idx", indexerRelays.toSet(), Filter(kinds = listOf(10050), authors = authors))
         try {
             delay(3500)
         } finally {
@@ -5383,7 +5522,7 @@ class EventRepository(
             ?.let { if (it.length > 24) it.take(24) + "…" else it }
         return NoteUi(
             event = NostrEvent(row.id, row.pubkey, row.kind.toInt(), row.created_at, row.content, emptyList(), row.sig),
-            author = Profile(row.pubkey, name, prof?.handle ?: "", prof?.picture_url, lud16 = prof?.lud16),
+            author = Profile(row.pubkey, name, prof?.handle ?: "", prof?.picture_url, lud16 = prof?.lud16).nick(),
             text = text, images = images, isReply = isReply, customEmojis = emojis, contentWarning = cw,
             clientName = client,
             // [#140] event.tags は再コンポーズ最適化のため空で持つ（従来仕様）。表示に必要な
@@ -5575,7 +5714,7 @@ class EventRepository(
         val text = strippedText ?: ""   // [#326] toNoteUi と同じ理由
         return NoteUi(
             event = ev,
-            author = Profile(ev.pubkey, name, prof?.handle ?: "", prof?.picture_url),
+            author = Profile(ev.pubkey, name, prof?.handle ?: "", prof?.picture_url).nick(),
             text = text, images = images,
             imeta = app.nostrdeck.model.imetaInfo(ev.tags),   // [#140]
         )
@@ -5584,7 +5723,7 @@ class EventRepository(
     /** [M8-repost] pubkey → 表示用 Profile（未解決なら短縮 pubkey を名前に）。 */
     private fun profileFor(pubkey: String, byPubkey: Map<String, app.nostrdeck.db.Profile>): Profile {
         val p = byPubkey[pubkey]
-        return Profile(pubkey, p?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10), p?.handle ?: "", p?.picture_url)
+        return Profile(pubkey, p?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10), p?.handle ?: "", p?.picture_url).nick()
     }
 
     /** [M8-repost] NIP-18: kind:6 の content に埋め込まれた元イベント JSON を NostrEvent へ（無ければ null）。 */
@@ -5705,7 +5844,9 @@ class EventRepository(
             // フィードを別に組み立てて見張らない（画面に出たものと読むものを一致させる・重い変換を二重に走らせない）
             mutes = muteFilterFlow(),   // [#951] 保存待ちのブロックも含めて読まない（画面で隠す判定と同じ）
             personName = { pubkey ->
-                withContext(Dispatchers.Default) { q.profileByPubkey(pubkey).executeAsOneOrNull()?.name?.takeIf { it.isNotBlank() } }
+                // [#1040] ニックネームがあればそれで読む。
+                nicknamesRep.state.value[pubkey]
+                    ?: withContext(Dispatchers.Default) { q.profileByPubkey(pubkey).executeAsOneOrNull()?.name?.takeIf { it.isNotBlank() } }
             },
             me = { myPubkey },
         ).also { readerInstance = it }
@@ -6583,7 +6724,7 @@ class EventRepository(
         return app.nostrdeck.model.ZapUi(
             id = row.id, sats = sats, comment = comment, createdAt = row.created_at,
             zapper = Profile(zapper, prof?.name?.takeIf { it.isNotBlank() } ?: zapper.take(10),
-                prof?.handle ?: "", prof?.picture_url, lud16 = prof?.lud16),
+                prof?.handle ?: "", prof?.picture_url, lud16 = prof?.lud16).nick(),
         )
     }
 
@@ -6642,7 +6783,7 @@ class EventRepository(
                                 pubkey = row.pubkey,
                                 name = row.pname?.takeIf { it.isNotBlank() } ?: shortNpub(row.pubkey),
                                 handle = "", pictureUrl = row.ppicture,
-                            )
+                            ).nick()
                         },
                     )
                 }.sortedByDescending { it.people.size }
@@ -6664,7 +6805,7 @@ class EventRepository(
                             pubkey = row.pubkey,
                             name = row.pname?.takeIf { it.isNotBlank() } ?: shortNpub(row.pubkey),
                             handle = "", pictureUrl = row.ppicture,
-                        ),
+                        ).nick(),
                     )
                 }
             }
@@ -6704,7 +6845,7 @@ class EventRepository(
                         pubkey = row.pubkey,
                         name = row.pname?.takeIf { it.isNotBlank() } ?: shortNpub(row.pubkey),
                         handle = "", pictureUrl = row.ppicture,
-                    )
+                    ).nick()
                 }
             }
             .flowOn(Dispatchers.Default)
@@ -6945,7 +7086,7 @@ class EventRepository(
         dmRelaysByAuthor.value[pubkey]?.let { if (it.isNotEmpty()) return it }
         val idxSub = "dmrl_${pubkey.take(6)}"
         val broadSub = "dmrl2_${pubkey.take(6)}"
-        subscribeTargeted(idxSub, INDEXER_RELAYS.toSet(),
+        subscribeTargeted(idxSub, indexerRelays.toSet(),
             Filter(kinds = listOf(10050), authors = listOf(pubkey), limit = 1))
         subscribeAll(broadSub, Filter(kinds = listOf(10050), authors = listOf(pubkey), limit = 1))
         withTimeoutOrNull(2500) {
@@ -7083,7 +7224,7 @@ class EventRepository(
                     author = Profile(
                         row.pubkey, prof?.name?.takeIf { it.isNotBlank() } ?: row.pubkey.take(10),
                         prof?.handle ?: "", prof?.picture_url, lud16 = prof?.lud16,
-                    ),
+                    ).nick(),
                     isMine = row.pubkey == me,
                     continuation = prev != null && prev.pubkey == row.pubkey && row.created_at - prev.created_at < 300,
                     unsent = row.id in unsent,   // [#423] 相手宛の wrap の受理を確認できていない
@@ -7469,6 +7610,7 @@ class EventRepository(
 
         const val EMOJI_LIST_TAGS_KEY = "emoji_list_tags"
         const val EMOJI_MAKER_LAST = "emoji_maker_last"   // [#834] 絵文字作成フォームの前回の設定（端末ごと・同期しない）
+        const val NICKNAMES_KEY = "nicknames_tags"         // [#1040] 復号したニックネームのタグ + created_at（OwnListBackup）
         const val PUBLIC_CHATS_KEY = "public_chats_tags"   // [#421] kind:10005 の生タグ + created_at（OwnListBackup）
         const val PINNED_HASHTAGS_KEY = "pinned_hashtags"   // [#393] kind:30015(d=pinned) の t タグ順キャッシュ
         /** [#122][#374] 30078 の d タグ（このアプリのカラム構成を示す識別子）。#122 発行分と互換。 */

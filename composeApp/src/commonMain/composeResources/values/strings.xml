@@ -1045,4 +1045,14 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="speech_style_reset">Reset to default</string>
     <string name="speech_style_hint">Preview uses the style you choose here. Changes made while reading apply from the next post.</string>
     <string name="speech_legacy_removed">The speech engine was updated. Voices downloaded before can’t be used anymore and were removed. Please download the voice you use again.</string>
+    <!-- [#1040] ニックネーム（相手に付ける、自分だけに見える呼び名） -->
+    <string name="nick_set">Set nickname</string>
+    <string name="nick_change">Change nickname</string>
+    <string name="nick_dialog_title">Nickname</string>
+    <string name="nick_dialog_desc_fmt">Give %1$s a name only you can see. No one else can see it. Save it empty to remove it.</string>
+    <string name="nick_placeholder">Nickname</string>
+    <string name="nick_saved">Nickname saved</string>
+    <string name="nick_removed">Nickname removed</string>
+    <string name="nick_unsupported">This sign-in method can’t save nicknames (it doesn’t support encryption)</string>
+    <string name="nick_failed">Couldn’t save the nickname. Check your connection and try again.</string>
 </resources>
