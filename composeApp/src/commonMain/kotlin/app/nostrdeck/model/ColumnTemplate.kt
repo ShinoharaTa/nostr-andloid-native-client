@@ -32,6 +32,22 @@ enum class ColumnTemplate(
     STATUS(Res.string.tpl_status, hint = Res.string.tpl_status_hint),   // [#772] Web #767 と同じく末尾
 }
 
+/** [#1036] 「日本語」カラムのタイトル（DB に保存する正準キー。表示時に columnDisplayTitle がロケールへマップする）。 */
+const val JAPANESE_COLUMN_TITLE = "日本語"
+
+/**
+ * [#1036] 「日本語」カラムの既定のリレー（rabbit の日本語カラムと同じ顔ぶれ）。
+ * 日本向けに運用されているリレーで、日本国外からの接続を IP アドレスで制限していることがある。
+ */
+val JAPANESE_COLUMN_RELAYS = listOf("wss://r.kojira.io", "wss://yabu.me")
+
+/**
+ * [#1036] 「日本語」カラム（グローバルのおすすめ）。既定のリレーから、かなを含む投稿と、
+ * フォロー中の人の投稿を流す。種別は GLOBAL のまま（知らない版ではリレー 2 つのグローバルに見える）。
+ */
+fun buildJapaneseColumn(): ColumnSpec =
+    ColumnTemplate.GLOBAL.build(relays = JAPANESE_COLUMN_RELAYS, lang = ContentLang.JA, withFollows = true)
+
 /** 通知で選べるイベント種別（永続化されるフィルタ）。 */
 enum class NotifKind(val label: StringResource, val kind: Int) {
     MENTION(Res.string.notif_mention, 1),
@@ -49,6 +65,9 @@ fun ColumnTemplate.build(
     input: String = "",
     notifKinds: List<Int> = NotifKind.entries.map { it.kind },
     relays: List<String> = emptyList(),
+    // [#1036] GLOBAL の絞り込み（「日本語」カラム）。編集で作り直すときは、元のカラムの値を渡して残す。
+    lang: String? = null,
+    withFollows: Boolean = false,
 ): ColumnSpec {
     val id = "col_${name.lowercase()}_${currentUnixTime()}"
     val text = input.trim()
@@ -56,9 +75,10 @@ fun ColumnTemplate.build(
         ColumnTemplate.FOLLOWING -> spec(id, "フォロー中", "following", ColumnKind.FOLLOWING,
             ReqFilter(kinds = listOf(1)))
 
-        ColumnTemplate.GLOBAL -> spec(id, "グローバル",
+        // [#1036] 言語で絞るグローバルは、タイトルを言語名にする（「日本語」。表示時にロケールへマップ）。
+        ColumnTemplate.GLOBAL -> spec(id, if (lang == ContentLang.JA) JAPANESE_COLUMN_TITLE else "グローバル",
             if (relays.isEmpty()) "all relays" else "${relays.size} relays", ColumnKind.GLOBAL,
-            ReqFilter(kinds = listOf(1), relays = relays))
+            ReqFilter(kinds = listOf(1), relays = relays, lang = lang, withFollows = withFollows))
 
         ColumnTemplate.NOTIFICATIONS -> spec(id, "通知",
             "mentions/zaps…", ColumnKind.NOTIFICATIONS,

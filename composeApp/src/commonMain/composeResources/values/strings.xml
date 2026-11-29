@@ -184,6 +184,14 @@
     <string name="tpl_following">Following</string>
     <string name="tpl_global">Global</string>
     <string name="tpl_global_hint">Source relays (none = all relays)</string>
+    <!-- [#1036] 「日本語」カラム（グローバルのおすすめ） -->
+    <string name="tpl_japanese">Japanese</string>
+    <string name="tpl_japanese_desc">Posts containing hiragana or katakana from %1$s, plus posts from people you follow</string>
+    <string name="tpl_japanese_ip_note">These relays are run for users in Japan. Connections from outside Japan may be blocked by IP address.</string>
+    <string name="global_recommended">Recommended</string>
+    <string name="global_pick_relays">Or pick relays</string>
+    <string name="japanese_filter_note">Filter: posts containing hiragana or katakana</string>
+    <string name="japanese_filter_note_follows">Filter: posts containing hiragana or katakana, plus posts from people you follow</string>
     <string name="tpl_notifications">Notifications</string>
     <string name="tpl_profile">Posts by npub</string>
     <string name="tpl_profile_hint">npub or hex</string>

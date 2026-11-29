@@ -26,6 +26,7 @@ fun columnDisplayTitle(title: String): String = when (title) {
     "スレッド" -> stringResource(Res.string.thread_title)
     "DM" -> stringResource(Res.string.nav_dm)
     "ステータス" -> stringResource(Res.string.tpl_status)   // [#772]
+    "日本語" -> stringResource(Res.string.tpl_japanese)   // [#1036] JAPANESE_COLUMN_TITLE
     else -> title
 }
 

@@ -1,5 +1,6 @@
 package app.nostrdeck.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -31,10 +33,13 @@ import androidx.compose.ui.unit.sp
 import app.nostrdeck.model.ColumnConfig
 import app.nostrdeck.model.ColumnSpec
 import app.nostrdeck.model.ColumnTemplate
+import app.nostrdeck.model.JAPANESE_COLUMN_RELAYS
+import app.nostrdeck.model.buildJapaneseColumn
 import app.nostrdeck.model.NotifKind
 import app.nostrdeck.model.acceptsInput
 import app.nostrdeck.model.build
 import app.nostrdeck.theme.DeckColors
+import app.nostrdeck.theme.DeckRadius
 import nostr_deck_client.composeapp.generated.resources.Res
 import nostr_deck_client.composeapp.generated.resources.*
 import app.nostrdeck.i18n.stringResource
@@ -115,7 +120,14 @@ private fun ConfigPane(t: ColumnTemplate, onBack: () -> Unit, onAdd: (ColumnSpec
                     HashtagChipRows(pinned = pinned, used = used, onTap = { text = it })
                 }
             }
-            ColumnConfig.RELAY_SET -> RelaySetEditor(initial = emptyList(), onChange = { relays = it })
+            ColumnConfig.RELAY_SET -> {
+                // [#1036] おすすめ（グローバルの一種）。押すとそのまま追加する。下はリレーを選んで足す従来の形。
+                GlobalRecommendations(onAdd = onAdd)
+                Spacer(Modifier.height(DeckSpace.Lg))
+                SectionCaption(stringResource(Res.string.global_pick_relays))
+                Spacer(Modifier.height(DeckSpace.Xs))
+                RelaySetEditor(initial = emptyList(), onChange = { relays = it })
+            }
             ColumnConfig.NOTIF_FILTER -> Column {
                 SectionCaption(stringResource(Res.string.add_column_kinds))
                 NotifKind.entries.forEach { k ->
@@ -149,6 +161,50 @@ private fun ConfigPane(t: ColumnTemplate, onBack: () -> Unit, onAdd: (ColumnSpec
         }
     }
 }
+
+/**
+ * [#1036] グローバルのおすすめ。条件つきのグローバルを 1 タップで足す（いまは「日本語」だけ）。
+ * 日本語以外の UI では、日本向けのリレーが国外からの接続を IP アドレスで制限することがある旨を添える。
+ */
+@Composable
+private fun GlobalRecommendations(onAdd: (ColumnSpec) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        SectionCaption(stringResource(Res.string.global_recommended))
+        Spacer(Modifier.height(DeckSpace.Xs))
+        // 下の「リレーを選んで追加」と混ざらないよう、1 件ずつ面で囲む。
+        Column(
+            Modifier.fillMaxWidth()
+                .background(DeckColors.Surface2, RoundedCornerShape(DeckRadius.Md))
+                .padding(DeckSpace.Md),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = DeckSpace.Md)) {
+                    Text(stringResource(Res.string.tpl_japanese), color = DeckColors.Text, fontSize = DeckType.Body, lineHeight = DeckType.LineTitle)
+                    Text(
+                        stringResource(Res.string.tpl_japanese_desc, japaneseColumnRelayHosts()),
+                        color = DeckColors.Text3, fontSize = DeckType.Label, lineHeight = DeckType.LineDesc,
+                    )
+                }
+                DeckButton(stringResource(Res.string.common_add), onClick = { onAdd(buildJapaneseColumn()) })
+            }
+            if (!isJapaneseUi()) {
+                Spacer(Modifier.height(DeckSpace.Sm))
+                Text(
+                    stringResource(Res.string.tpl_japanese_ip_note),
+                    color = DeckColors.Text2, fontSize = DeckType.Label, lineHeight = DeckType.LineDesc,
+                )
+            }
+        }
+    }
+}
+
+/** [#1036] 「日本語」カラムの既定のリレーをホスト名で並べた表示（"r.kojira.io, yabu.me"）。 */
+internal fun japaneseColumnRelayHosts(): String =
+    JAPANESE_COLUMN_RELAYS.joinToString(", ") { it.removePrefix("wss://") }
+
+/** [#1036] UI が日本語か（端末の言語で見る。文言のリソースは ja とそれ以外の 2 つ）。 */
+@Composable
+internal fun isJapaneseUi(): Boolean = androidx.compose.ui.text.intl.Locale.current.language == "ja"
 
 /** テンプレ → アイコン用の ColumnKind（表示のみ）。 */
 private fun ColumnTemplate.toKindForIcon() = when (this) {
