@@ -182,6 +182,75 @@
   accent-color: var(--accent);
 }
 
+/* [#1037] グローバルのおすすめ（「日本語」カラム。ネイティブ GlobalRecommendations）。下のリレー選択と混ざらないよう面で囲む */
+.recommend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.recommend .caption,
+.form > .caption {
+  margin: 0;
+  font-weight: inherit;
+}
+
+.recommendCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.recommendRow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.recommendText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.recommendLabel {
+  color: var(--text);
+  font-size: var(--type-body);
+}
+
+.recommendDesc {
+  color: var(--text-3);
+  font-size: var(--type-label);
+}
+
+.recommendAdd {
+  flex: none;
+}
+
+/* 日本向けのリレーが国外からの接続を制限することがある旨（日本語以外の UI） */
+.recommendNote {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--type-label);
+}
+
+/* 編集画面: いま何で絞っているか（保存しても残る条件） */
+.filterNote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  color: var(--text-2);
+  font-size: var(--type-label);
+}
+
+.filterNote p {
+  margin: 0;
+}
+
 /* グローバルカラムの配信先リレー（ネイティブ RelaySetEditor） */
 .relaySet {
   display: flex;

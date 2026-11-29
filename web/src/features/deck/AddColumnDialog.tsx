@@ -48,6 +48,7 @@ export function AddColumnDialog() {
           <ColumnConfigForm
             key={selected.template}
             template={selected}
+            recommend
             submitLabel={t("common_add")}
             cancelLabel={t("common_back")}
             onCancel={() => setSelected(null)}
