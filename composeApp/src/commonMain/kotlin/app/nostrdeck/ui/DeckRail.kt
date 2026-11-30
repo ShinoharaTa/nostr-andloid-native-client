@@ -176,8 +176,9 @@ private fun RailColumn(state: DeckState, compact: Boolean, scrollWhole: Boolean)
             // 代わりにここから開く（AppScaffold の ContentWithCompose はデッキのとき FAB を出さない）。`n` は今まで通り。
             // [#1019] その上に自分のステータスを更新するボタン（ログイン中だけ）。シングルカラム（[compact]）では、
             // どちらも右下に出すのでレールには置かない。
+            // [#1044] 置き場所の設定が「自分のアイコンのメニュー」なら、ステータスのボタンは出さない（メニューの項目から開く）。
             if (!compact) {
-                if (myPubkey != null) {
+                if (myPubkey != null && StatusButtonSetting.showButton) {
                     NavIcon(Icons.Outlined.Mood, stringResource(Res.string.status_edit_title), active = false) { state.showStatusEditor = true }
                 }
                 RailComposeButton { state.showCompose = true }

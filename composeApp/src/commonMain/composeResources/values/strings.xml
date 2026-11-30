@@ -218,6 +218,10 @@
     <string name="status_ref_article">View article</string>
     <string name="status_ref_open">Open</string>
     <string name="status_edit_title">Update status</string>
+    <string name="status_place_title">Status button</string>
+    <string name="status_place_desc">Choose where “Update status” opens from. With “Menu on my icon”, the button is hidden and the item appears in the menu that opens from your own icon.</string>
+    <string name="status_place_button">Above the post button</string>
+    <string name="status_place_menu">Menu on my icon</string>
     <string name="status_edit_desc">A short line shown on your profile and in status columns. It is public.</string>
     <string name="status_edit_placeholder">What are you up to?</string>
     <string name="status_edit_expiry">Expires</string>

@@ -310,6 +310,10 @@ fun App(
         val yoStyle by (repository?.yoStyleFlow()?.collectAsState()
             ?: remember { mutableStateOf(app.nostrdeck.model.YoStyle.COLOR) })
         app.nostrdeck.ui.YoStyleSetting.apply(yoStyle)
+        // [#1044] 「ステータスを更新」の置き場所（右下・レールのボタンか、自分のアイコンのメニューか）。
+        val statusButtonPlace by (repository?.statusButtonPlaceFlow()?.collectAsState()
+            ?: remember { mutableStateOf(app.nostrdeck.model.StatusButtonPlace.BUTTON) })
+        app.nostrdeck.ui.StatusButtonSetting.apply(statusButtonPlace)
         val density = LocalDensity.current
         // [#196] スケール込み density を1つ作り、LocalDensity と（Dialog へ伝播させる用の）
         // LocalDeckDensity の両方へ供給する。Dialog/Popup 内では DeckScaled で再適用する。

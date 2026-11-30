@@ -161,6 +161,20 @@ enum class YoStyle(val id: String) {
 }
 
 /**
+ * [#1044] 「ステータスを更新」をどこから開くか（設定 > 表示）。既定は今までどおりボタン。
+ * - BUTTON: 投稿ボタンの上のボタン（スマホ表示は右下、デッキ表示は左のナビ）
+ * - MENU: ボタンを出さず、自分のアイコンのメニューに項目を出す
+ */
+enum class StatusButtonPlace(val id: String) {
+    BUTTON("button"),
+    MENU("menu");
+
+    companion object {
+        fun fromId(id: String?): StatusButtonPlace = entries.firstOrNull { it.id == id } ?: BUTTON
+    }
+}
+
+/**
  * [#152] テーマ（設定 > 表示）。既定はダーク（従来挙動そのまま）。
  * SYSTEM は OS のダークモード設定に追従する。
  */
