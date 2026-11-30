@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { KANSAI_KEY, setKansaiMode, setLocaleSetting, useLocale } from "../../i18n/locale";
 import { NYAN_MODE_KEY, useNyanMode } from "../../ui/nyan";
+import { reloadSingleColumnNavForTest, SINGLE_COLUMN_NAV_KEY } from "../../ui/singleColumnNav";
 import { DEFAULT_EMBED_PREFS, EMBED_PREFS_KEY, useEmbedPrefs } from "../linkcard/embedPrefs";
 import { REACTION_COUNTS_KEY, useReactionCountsPref } from "../reactions/reactionCountsPref";
 import { reloadStatusButtonPlaceForTest, STATUS_BUTTON_PLACE_KEY } from "../status/statusButtonPlace";
@@ -248,6 +249,24 @@ it("[#1045] ステータスの更新ボタン: 既定は「投稿ボタンの上
   reloadStatusButtonPlaceForTest();
   render(<DisplaySection />);
   expect(screen.getByRole("button", { name: "投稿ボタンの上" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("[#1058] シングルカラムのナビゲーション: 既定は「幅に合わせる」。選ぶと保存する。ステータスの更新ボタンの下・Yo の表示の上", async () => {
+  localStorage.removeItem(SINGLE_COLUMN_NAV_KEY);
+  reloadSingleColumnNavForTest();
+  const { container } = render(<DisplaySection />);
+  expect(screen.getByRole("button", { name: "幅に合わせる" })).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(screen.getByRole("button", { name: "下のバー" }));
+  expect(localStorage.getItem(SINGLE_COLUMN_NAV_KEY)).toBe("bottom");
+  expect(screen.getByRole("button", { name: "下のバー" })).toHaveAttribute("aria-pressed", "true");
+  const text = container.textContent ?? "";
+  const positions = ["ステータスの更新ボタン", "シングルカラムのナビゲーション", "Yo の表示"].map((label) =>
+    text.indexOf(label),
+  );
+  expect(positions.every((p) => p >= 0)).toBe(true);
+  expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+  localStorage.removeItem(SINGLE_COLUMN_NAV_KEY);
+  reloadSingleColumnNavForTest();
 });
 
 it("[#1045] ステータスの更新ボタンは、ネイティブと同じく 時刻の表示 の下・Yo の表示 の上", () => {
