@@ -9,6 +9,7 @@ import { ThemeSettings } from "../theme/ThemeSettings";
 import { setDensity, useThemePrefs } from "../theme/themePrefs";
 import { ReactionCountsSettings } from "./ReactionCountsSettings";
 import styles from "./SettingsSections.module.css";
+import { StatusButtonSettings } from "./StatusButtonSettings";
 import { TimeDisplaySettings } from "./TimeDisplaySettings";
 import { YoEmojiSettings } from "./YoEmojiSettings";
 import { YoStyleSettings } from "./YoStyleSettings";
@@ -27,6 +28,7 @@ export function DisplaySection() {
         <ThemeSettings />
       </div>
       <TimeDisplaySettings />
+      <StatusButtonSettings />
       <YoStyleSettings />
       <YoEmojiSettings />
       <NyanModeBlock />

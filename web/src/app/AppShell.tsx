@@ -13,6 +13,7 @@ import { KeyboardShortcuts } from "../features/keyboard/KeyboardShortcuts";
 import { NotificationsScreen } from "../features/notifications/NotificationsScreen";
 import { SearchScreen } from "../features/search/SearchScreen";
 import { SettingsScreen } from "../features/settings/SettingsScreen";
+import { useStatusButtonPlace } from "../features/status/statusButtonPlace";
 import { openStatusEditor } from "../features/status/statusEditorStore";
 import { useT } from "../i18n";
 import { notificationsColumnId, pinnedColumns, useDeck } from "../store/deck";
@@ -70,6 +71,8 @@ export function AppShell() {
   // [#1020] 投稿とステータスのボタンをレールに置くのは、デッキの表示（Expanded）だけ。1 カラムの表示（Compact / Rail）
   // では右下に出す（ネイティブ AppScaffold と同じ）
   const railActions = mode === "expanded";
+  // [#1045] 置き場所の設定が「自分のアイコンのメニュー」なら、レールのステータスのボタンは出さない（メニューの項目から開く）
+  const statusButton = useStatusButtonPlace() === "button";
   const handle = routeHandleOf(useMatches());
   const params = useParams();
   const { key: locationKey } = useLocation();
@@ -147,7 +150,7 @@ export function AppShell() {
           onOpenColumn={openColumn}
           onAddColumn={() => useDeck.getState().setShowAddColumn(true)}
           onCompose={railActions ? () => openCompose({ mode: "new" }) : undefined}
-          onStatus={railActions ? openStatusEditor : undefined}
+          onStatus={railActions && statusButton ? openStatusEditor : undefined}
         />
       )}
       <main className={styles.content} id="main">

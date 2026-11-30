@@ -8,6 +8,7 @@ import { saveDraft } from "../features/compose/storage";
 import { NOTIFICATIONS_SCREEN_SCROLL_ID, registerColumnScroll } from "../features/deck/columnScroll";
 import { useDmSeen } from "../features/dm/dmSeen";
 import { useDm } from "../features/dm/dmStore";
+import { reloadStatusButtonPlaceForTest, setStatusButtonPlace } from "../features/status/statusButtonPlace";
 import { closeStatusEditor } from "../features/status/statusEditorStore";
 import type { ColumnSpec } from "../lib/columns";
 import { DEFAULT_COLUMNS, roomColumnFor } from "../lib/columns";
@@ -43,6 +44,7 @@ const NOTE = noteEncode("5c83da77af1dec6d7289834998ad7aafbd9e2191396d75ec3cc27f5
 
 beforeEach(() => {
   localStorage.clear();
+  reloadStatusButtonPlaceForTest();
   window.history.replaceState(null, "");
   useDeck.setState({
     columns: structuredClone([...DEFAULT_COLUMNS]),
@@ -633,6 +635,20 @@ describe("投稿ボタン", () => {
       act(() => closeStatusEditor());
       cleanup();
     }
+  });
+
+  it("[#1045] 置き場所の設定が「自分のアイコンのメニュー」なら、ステータスのボタンは右下にもレールにも出さない（投稿は出す）", () => {
+    act(() => setStatusButtonPlace("menu"));
+    for (const width of [400, 700, 1400]) {
+      renderAt(["/"], width);
+      expect(screen.queryByRole("button", { name: "ステータスを更新" })).toBeNull();
+      expect(screen.getByRole("button", { name: "投稿" })).toBeInTheDocument();
+      cleanup();
+    }
+    // 「投稿ボタンの上」に戻すと、また出る
+    act(() => setStatusButtonPlace("button"));
+    renderAt(["/"], 400);
+    expect(screen.getByRole("button", { name: "ステータスを更新" })).toBeInTheDocument();
   });
 
   it("検索では出さない", async () => {
