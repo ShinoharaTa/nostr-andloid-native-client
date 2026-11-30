@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import coil3.PlatformContext
 
 /**
  * [#277] NIP-30 カスタム絵文字の画像表示（GIF/アニメ WebP 対応）。
@@ -25,6 +26,24 @@ expect fun AnimatedEmoji(url: String, contentDescription: String?, modifier: Mod
 
 /** [#861] カスタム絵文字をプロキシに縮めさせるときの高さ（px）。表示の高さ（最大で EmojiLg 22sp × 端末の倍率）を賄える大きさ。 */
 internal const val EMOJI_PROXY_HEIGHT_PX = 96
+
+/**
+ * [#1049] カスタム絵文字を取りに行く URL（プロキシ・高さ基準・アニメーション保持）。
+ * **回線の種類で変えない**（以前はモバイル回線で高さと品質を落としていたので、Wi‑Fi と行き来するたびに
+ * URL が変わってキャッシュが外れ、ピッカーを開くたびに取り直していた）。
+ */
+internal fun emojiProxyUrl(url: String): String =
+    ImageProxy.proxied(url, height = EMOJI_PROXY_HEIGHT_PX, quality = 80, animated = true, saver = false)
+
+/**
+ * [#1049] カスタム絵文字の画像のキャッシュ（投稿の画像とは別枠。タイムラインの画像に押し出されないように分ける）。
+ *  - Android: 絵文字専用の Coil の ImageLoader（メモリ + ディスク）
+ *  - iOS / Desktop: 自前の取得（メモリ + ディスク）
+ */
+expect object EmojiImageCache {
+    /** メモリとディスクの両方を消す（アカウントの削除）。 */
+    suspend fun clear(context: PlatformContext)
+}
 
 /**
  * [#861] カスタム絵文字の縦横比（幅 / 高さ）。読み込めた画像から記録し、表示の幅を決めるのに使う（高さは呼び出し側で固定）。

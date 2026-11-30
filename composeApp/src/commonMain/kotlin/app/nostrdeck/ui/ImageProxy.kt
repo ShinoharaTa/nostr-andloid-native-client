@@ -36,8 +36,13 @@ object ImageProxy {
      * [animated]=true なら `n=-1` で全フレームを保持する（GIF/アニメ WebP を動かす）。
      * wsrv.nl は既定で先頭1フレームのみ返すため、アニメを残すには n=-1 が必須。
      * 既にプロキシ拒否と分かっているホストは、プロキシを介さず元 URL を返す。
+     * [saver] = 従量制回線向けに幅（高さ）と品質を落とすか。既定は今の回線（[dataSaver]）。
+     * [#1049] カスタム絵文字は false で呼ぶ（小さいので落とす意味が薄く、回線で URL が変わるとキャッシュが外れる）。
      */
-    fun proxied(url: String, width: Int = 600, quality: Int = 75, animated: Boolean = false, height: Int? = null): String {
+    fun proxied(
+        url: String, width: Int = 600, quality: Int = 75, animated: Boolean = false, height: Int? = null,
+        saver: Boolean = dataSaver,
+    ): String {
         // kind:0 の picture/banner URL には前後空白が混ざることがある（例: yabu.me のアイコン）。
         // そのままだと wsrv が空白込み URL を取得できず画像が出ないため、必ず trim する。
         val clean = url.trim()
@@ -47,10 +52,10 @@ object ImageProxy {
         // 手元のサーバー（開発中のメディアサーバー・ストア用スクリーンショットのデモ画像）は公開プロキシから取れないので通さない。
         if (host == "localhost" || host == "127.0.0.1" || host == "[::1]") return clean
         val enc = clean.encodeURLParameter()
-        val q = if (dataSaver) minOf(quality, 60) else quality
+        val q = if (saver) minOf(quality, 60) else quality
         // 縮める基準（幅 w= か高さ h=）。縦横比は保たれる。
-        val size = if (height != null) "h=${if (dataSaver) height * 2 / 3 else height}"
-        else "w=${if (dataSaver) width * 2 / 3 else width}"
+        val size = if (height != null) "h=${if (saver) height * 2 / 3 else height}"
+        else "w=${if (saver) width * 2 / 3 else width}"
         // we = 拡大しない（元が小さければそのまま）
         val frames = if (animated) "&n=-1" else ""
         return "$HOST?url=$enc&$size&output=webp&q=$q&we$frames"
