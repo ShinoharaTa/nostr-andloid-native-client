@@ -553,10 +553,10 @@ class EventRepository(
         discardDeveloperOutbox()   // [#961]
         loadYoStyle()   // [#1024]
         loadStatusButtonPlace()   // [#1044]
-        loadHiddenChats()   // [#1061]
         loadYoEmojiUrl()   // [#1024]
         loadNyanMode()   // [#378]
         loadTimeDisplay()   // [#930]
+        loadHiddenChats()   // [#1061]
         loadNostrConnectRelay()   // [#886]
         loadTtsVoice()   // [#948]
         loadDeveloperMode()   // [#351]
@@ -7654,10 +7654,10 @@ class EventRepository(
         const val DEVELOPER_MODE_KEY = "developer_mode"   // [#351]
         const val YO_STYLE_KEY = "ui:yo_style"   // [#1024] Yo の通知の見た目（block/color）
         const val STATUS_BUTTON_PLACE_KEY = "ui:status_button_place"   // [#1044] ステータスの更新の入口（button/menu）
-        const val HIDDEN_CHATS_KEY = "feed:hidden_chats"   // [#1061] フォロー中に出さないパブリックチャット（端末ごと）
         const val YO_EMOJI_URL_KEY = "ui:yo_emoji_url"   // [#1024] Yo に付ける絵文字の画像の URL
         const val NYAN_MODE_KEY = "ui:nyan_mode"   // [#378] にゃにゃにゃウイルス（off/self/all）
         const val TIME_DISPLAY_KEY = "ui:time_display"   // [#930] 時刻の表示（relative/absolute/absolute_seconds）
+        const val HIDDEN_CHATS_KEY = "feed:hidden_chats"   // [#1061] フォロー中に出さないパブリックチャット（端末ごと）
         const val NOSTRCONNECT_RELAY_KEY = "nip46:relay"   // [#886] nostrconnect:// の中継リレー（wss:// の URL）
         const val TTS_VOICE_KEY = "tts:voice"   // [#948] 読み上げの声（marine/hashiro/kai/kikka）
         const val TTS_TONE_KEY = "tts:tone"     // [#1008] 読み上げのトーン（neutral/happy/sad/angry/apologetic）
