@@ -27,7 +27,8 @@ import { blockUser, unblockUser } from "../mute/block";
 import { useUserMuteState } from "../mute/muteList";
 import { MuteListError, muteUser, unmuteUser } from "../mute/muteSync";
 import { followsFromContacts } from "../profile/contacts";
-import { FollowError, toggleFollow } from "../profile/follow";
+import { FollowError } from "../profile/follow";
+import { setFollowing } from "../profile/followPending";
 import { acquireReactionCount, releaseReactionCount, useReactionCount } from "../reactions/reactionCounts";
 import { useShowReactionCounts } from "../reactions/reactionCountsPref";
 import { useDeveloperMode } from "../settings/devMode";
@@ -345,7 +346,8 @@ export function NoteMoreMenu({ event }: { event: NostrEvent }) {
 
   function follow(action: "follow" | "unfollow") {
     if (!me) return;
-    toggleFollow(me, event.pubkey, action).catch((e) => {
+    // [#1033] 処理中の相手への 2 回目は何もしない（setFollowing が "busy" を返す）
+    setFollowing(me, event.pubkey, action).catch((e) => {
       showToast(
         e instanceof FollowError && e.reason === "no-contacts"
           ? t("web_follow_no_list")

@@ -1,5 +1,5 @@
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { EMPTY, throwError } from "rxjs";
+import { EMPTY, Observable, throwError } from "rxjs";
 import { beforeEach, expect, it, vi } from "vitest";
 import { INDEXER_RELAYS } from "../../lib/columnRequest";
 import { requestOnce } from "../../nostr/pool";
@@ -131,4 +131,54 @@ it("発行（署名）の失敗は同じ reason の FollowError にする", asyn
 
   expect(error).toBeInstanceOf(FollowError);
   expect(error).toMatchObject({ reason: "sign-failed" });
+});
+
+it("[#1033] 続けて呼ばれたら 1 つずつ順に行う（あとの発行が先のフォローを消さない）", async () => {
+  // 1 回目の取り直しを止めておく。その間に 2 回目を呼ぶ
+  let finishFirst: () => void = () => {};
+  vi.mocked(requestOnce)
+    .mockReturnValueOnce(
+      new Observable((subscriber) => {
+        finishFirst = () => subscriber.complete();
+      }),
+    )
+    .mockReturnValue(EMPTY);
+  // 発行は実物と同じく、署名できた時点でストアに入れる
+  vi.mocked(publishEvent).mockImplementation(async (template) => {
+    const signed = finalizeEvent({ ...template, created_at: template.created_at ?? 2_000 }, meKey);
+    eventStore.add(signed);
+    return signed as never;
+  });
+  addOwnContacts([]);
+
+  const first = toggleFollow(me, A, "follow");
+  const second = toggleFollow(me, B, "follow");
+  await Promise.resolve();
+  // 2 回目は 1 回目が終わるまで取り直しも始めない
+  expect(vi.mocked(requestOnce)).toHaveBeenCalledTimes(1);
+
+  finishFirst();
+  await expect(first).resolves.toBe("done");
+  await expect(second).resolves.toBe("done");
+
+  expect(vi.mocked(publishEvent).mock.calls.map(([t]) => t.tags)).toEqual([
+    [["p", A]],
+    [
+      ["p", A],
+      ["p", B],
+    ],
+  ]);
+});
+
+it("[#1033] 前の操作が失敗しても、次の操作は行う", async () => {
+  vi.mocked(requestOnce)
+    .mockReturnValueOnce(throwError(() => new Error("timeout")))
+    .mockReturnValue(EMPTY);
+  vi.mocked(publishEvent).mockImplementation(async () => ({}) as never);
+
+  const first = toggleFollow(me, A, "follow").catch((e: unknown) => e);
+  const second = toggleFollow(me, B, "follow");
+
+  expect(await first).toMatchObject({ reason: "no-contacts" });
+  await expect(second).resolves.toBe("done");
 });

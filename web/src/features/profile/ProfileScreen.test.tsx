@@ -414,10 +414,15 @@ describe("フォロー", () => {
     expect(button).toHaveAttribute("aria-pressed", "false");
     await user.click(button);
     expect(vi.mocked(toggleFollow)).toHaveBeenCalledWith(me, them, "follow");
-    expect(button).toBeDisabled();
+    // [#1033] 終わるまでは「処理中」（押せない）。「フォロー」のボタンは出ない
+    const pending = screen.getByRole("button", { name: "処理中" });
+    expect(pending).toBeDisabled();
+    expect(pending).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: "フォロー" })).not.toBeInTheDocument();
 
     await act(async () => finish("done"));
-    expect(button).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "処理中" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "フォロー" })).toBeEnabled();
   });
 
   it("自分の kind:3 に相手がいれば「フォロー中」。押すと unfollow", async () => {
@@ -469,6 +474,46 @@ describe("フォロー", () => {
 
     await user.click(screen.getByRole("button", { name: "戻る" }));
     expect(screen.getByRole("heading", { level: 2, name: "Alice" })).toBeInTheDocument();
+  });
+
+  it("[#1033] フォロー中の一覧の行にフォローのボタンが出る（自分の行には出さない）。外すときは確認を出す", async () => {
+    const user = userEvent.setup();
+    alice();
+    const followed = getPublicKey(generateSecretKey());
+    const stranger = getPublicKey(generateSecretKey());
+    addContacts(meKey, [followed]);
+    vi.mocked(useContactsOf).mockReturnValue([me, followed, stranger]);
+    renderScreen();
+    await user.click(screen.getByRole("button", { name: /フォロー中/ }));
+
+    // 行は 3 つ、ボタンは自分以外の 2 つ（フォロー中の人・していない人）
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+    const following = screen.getByRole("button", { name: "フォロー中" });
+    const follow = screen.getByRole("button", { name: "フォロー" });
+
+    // していない人は確認なしでフォローする
+    await user.click(follow);
+    expect(vi.mocked(toggleFollow)).toHaveBeenLastCalledWith(me, stranger, "follow");
+
+    // フォロー中の人は確認を出し、「解除する」で外す
+    await user.click(following);
+    expect(vi.mocked(toggleFollow)).toHaveBeenCalledTimes(1);
+    const dialog = screen.getByRole("dialog", { name: "フォローを解除しますか？" });
+    await user.click(within(dialog).getByRole("button", { name: "解除する" }));
+    expect(vi.mocked(toggleFollow)).toHaveBeenLastCalledWith(me, followed, "unfollow");
+  });
+
+  it("[#1033] 自分の kind:3 が未取得の間・ログインしていないときは、一覧の行にボタンを出さない", async () => {
+    const user = userEvent.setup();
+    alice();
+    const other = getPublicKey(generateSecretKey());
+    vi.mocked(useContactsOf).mockReturnValue([other]);
+    renderScreen();
+    await user.click(screen.getByRole("button", { name: /フォロー中/ }));
+
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "フォロー" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "フォロー中" })).not.toBeInTheDocument();
   });
 
   it("自分のプロフィール: 「編集」があり「フォロー」は無い。押すと設定のプロフィール編集を積む（戻るでプロフィールへ。#807）", async () => {
