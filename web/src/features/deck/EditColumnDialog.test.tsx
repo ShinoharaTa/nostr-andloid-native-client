@@ -2,7 +2,8 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { afterEach, beforeAll, expect, it } from "vitest";
-import { buildColumn, DEFAULT_COLUMNS } from "../../lib/columns";
+import { buildColumn, buildJapaneseColumn, DEFAULT_COLUMNS, encodeReqFilter } from "../../lib/columns";
+import { resetRelays, useRelays } from "../../nostr/pool";
 import { addVerified } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { useDeck } from "../../store/deck";
@@ -22,6 +23,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  resetRelays();
   localStorage.clear();
   useSession.setState({ status: "loading", method: null, pubkey: null });
 });
@@ -60,4 +62,37 @@ it("ハッシュタグのフィルター編集にも 2 段のチップを出し�
 
   await user.click(screen.getByRole("button", { name: "保存" }));
   expect(useDeck.getState().columns.find((c) => c.id === column.id)?.filter.hashtags).toEqual(["bitcoin"]);
+});
+
+it("[#1037] 日本語カラムの編集: 何で絞っているかを出し、リレーを変えて保存しても条件とタイトルは残る", async () => {
+  // 読むリレーの綴りは末尾に / が付く。同じリレーが 2 行に分かれない
+  useRelays.setState({
+    read: ["wss://a.example", "wss://yabu.me/"],
+    write: ["wss://a.example"],
+    source: "nip65",
+  });
+  const column = buildJapaneseColumn(new Set(), 1);
+  useDeck.setState({ columns: [...DEFAULT_COLUMNS, column], editingColumnId: column.id });
+  const user = userEvent.setup();
+  render(<EditColumnDialog />);
+
+  expect(screen.getByRole("heading", { name: /日本語/ })).toBeInTheDocument();
+  expect(
+    screen.getByText("絞り込み: ひらがな・カタカナを含む投稿と、フォロー中の人の投稿"),
+  ).toBeInTheDocument();
+  // 編集では「おすすめ」は出さない
+  expect(screen.queryByRole("region", { name: "おすすめ" })).not.toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "wss://r.kojira.io" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "wss://yabu.me" })).toBeChecked();
+  expect(screen.queryByRole("checkbox", { name: "wss://yabu.me/" })).not.toBeInTheDocument();
+  expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+
+  await user.click(screen.getByRole("checkbox", { name: "wss://r.kojira.io" }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
+
+  const saved = useDeck.getState().columns.find((c) => c.id === column.id);
+  expect(saved).toMatchObject({ kind: "GLOBAL", title: "日本語" });
+  expect(saved && encodeReqFilter(saved.filter)).toBe(
+    JSON.stringify({ relays: ["wss://yabu.me"], lang: "ja", withFollows: true }),
+  );
 });

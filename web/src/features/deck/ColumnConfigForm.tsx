@@ -1,14 +1,18 @@
 import { type FormEvent, useId, useState } from "react";
 import { useT } from "../../i18n";
+import { baseLocale, useLocale } from "../../i18n/locale";
 import {
   buildColumn,
+  buildJapaneseColumn,
   type ColumnSpec,
   type ColumnTemplate,
+  JAPANESE_COLUMN_RELAYS,
   NOTIF_KINDS,
   notifKindLabel,
   templateHint,
   templateLabel,
 } from "../../lib/columns";
+import { LANG_JA } from "../../lib/contentLang";
 import { unixNow } from "../../lib/time";
 import { useReadRelays } from "../../nostr/pool";
 import { useSession } from "../../signer/session";
@@ -23,6 +27,11 @@ function normalizeCustomRelay(value: string): string | null {
   return url.startsWith("wss://") ? url : null;
 }
 
+/** 末尾の / を除いて同じ URL か */
+function sameRelay(a: string, b: string): boolean {
+  return a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+}
+
 /**
  * テンプレの設定入力（カラム追加・フィルター編集で共通。ネイティブの ConfigPane / EditColumnDialog の中身）。
  * TEXT = 1 行入力、NOTIF_FILTER = 種別のチェック、RELAY_SET = リレー URL を 1 行 1 つ。
@@ -32,6 +41,8 @@ export function ColumnConfigForm({
   initialText = "",
   initialRelays = [],
   initialKinds,
+  keep,
+  recommend = false,
   submitLabel,
   cancelLabel,
   onCancel,
@@ -42,6 +53,10 @@ export function ColumnConfigForm({
   initialRelays?: readonly string[];
   /** 通知種別の初期値（無ければすべて on） */
   initialKinds?: readonly number[];
+  /** [#1037] 編集で作り直しても残す絞り込みの条件（元のカラムの lang / withFollows）。あれば何で絞っているかを出す */
+  keep?: { lang: string | null; withFollows: boolean };
+  /** [#1037] RELAY_SET の上に「おすすめ」（日本語カラム）を出す（カラム追加のときだけ） */
+  recommend?: boolean;
   submitLabel: string;
   cancelLabel: string;
   onCancel: () => void;
@@ -59,12 +74,16 @@ export function ColumnConfigForm({
     () => new Set(initialKinds ?? NOTIF_KINDS.map((k) => k.kind)),
   );
   const [invalid, setInvalid] = useState(false);
+  // [#1037] 日本語以外の UI では、日本向けのリレーが国外からの接続を IP アドレスで制限することがある旨を添える
+  const japaneseUi = useLocale((l) => baseLocale(l.resolved) === "ja");
   const errorId = useId();
   const canSubmit = template.config !== "TEXT" || text.trim() !== "";
   // 購読中の読むリレー（候補）+ 選択済みだが候補に無い URL（カスタム追加分）。ネイティブと同じ並び
   const readRelays = useReadRelays();
-  const relayRows = [...readRelays, ...relays.filter((r) => !readRelays.includes(r))].filter(
-    (r, i, all) => all.indexOf(r) === i,
+  // [#1037] 末尾の / だけが違う URL は同じリレー（読むリレーは "wss://yabu.me/"、日本語カラムは "wss://yabu.me"）。
+  // 2 行に分かれないよう、選択済みの綴りを優先して 1 行にする
+  const relayRows = [...readRelays.map((r) => relays.find((s) => sameRelay(s, r)) ?? r), ...relays].filter(
+    (r, i, all) => all.findIndex((x) => sameRelay(x, r)) === i,
   );
 
   const submit = (e: FormEvent) => {
@@ -77,6 +96,8 @@ export function ColumnConfigForm({
         text,
         notifKinds: NOTIF_KINDS.filter((k) => kinds.has(k.kind)).map((k) => k.kind),
         relays: [...relays],
+        lang: keep?.lang ?? null,
+        withFollows: keep?.withFollows ?? false,
       },
       existing,
       unixNow(),
@@ -160,6 +181,45 @@ export function ColumnConfigForm({
             </label>
           ))}
         </fieldset>
+      )}
+      {template.config === "RELAY_SET" && recommend && (
+        <section className={styles.recommend} aria-label={t("global_recommended")}>
+          <h3 className={styles.caption}>{t("global_recommended")}</h3>
+          <div className={styles.recommendCard}>
+            <div className={styles.recommendRow}>
+              <div className={styles.recommendText}>
+                <span className={styles.recommendLabel}>{t("tpl_japanese")}</span>
+                <span className={styles.recommendDesc}>
+                  {t(
+                    "tpl_japanese_desc",
+                    JAPANESE_COLUMN_RELAYS.map((r) => r.replace("wss://", "")).join(", "),
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                className={`${styles.primary} ${styles.recommendAdd}`}
+                aria-label={t("web_columnform_add_named", t("tpl_japanese"))}
+                onClick={() => {
+                  const existing = new Set(useDeck.getState().columns.map((c) => c.id));
+                  onSubmit(buildJapaneseColumn(existing, unixNow()));
+                }}
+              >
+                {t("common_add")}
+              </button>
+            </div>
+            {!japaneseUi && <p className={styles.recommendNote}>{t("tpl_japanese_ip_note")}</p>}
+          </div>
+        </section>
+      )}
+      {template.config === "RELAY_SET" && keep?.lang === LANG_JA && (
+        <div className={styles.filterNote}>
+          <p>{keep.withFollows ? t("japanese_filter_note_follows") : t("japanese_filter_note")}</p>
+          {!japaneseUi && <p className={styles.recommendNote}>{t("tpl_japanese_ip_note")}</p>}
+        </div>
+      )}
+      {template.config === "RELAY_SET" && recommend && (
+        <h3 className={styles.caption}>{t("global_pick_relays")}</h3>
       )}
       {template.config === "RELAY_SET" && (
         <fieldset className={styles.relaySet}>

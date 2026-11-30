@@ -3,6 +3,7 @@ import type { NostrEvent } from "nostr-tools/pure";
 import { rootOf } from "../features/compose/tags";
 import { isStatusVisible, STATUS_KIND, STATUS_MAX_AGE_SEC } from "../features/status/statusModel";
 import type { ColumnKind, ColumnSpec, ReqFilter } from "./columns";
+import { matchesLang } from "./contentLang";
 import { unixNow } from "./time";
 
 /**
@@ -153,6 +154,18 @@ export function requestFor(spec: ColumnSpec, ctx: Ctx): RequestPlan {
 }
 
 /**
+ * [#1037] フォロー中の人の投稿も出すカラム（「日本語」）で、カラムの REQ とは別に読むリレーへ張る REQ。
+ * 指定リレーに無い投稿も届くようにする（ネイティブ subscribeColumn の `~follows`）。対象外・フォローが無ければ null。
+ * カラムの遡り・取得範囲の計算には混ぜない
+ */
+export function followsFilterFor(spec: ColumnSpec, ctx: Ctx): Filter | null {
+  if (spec.kind !== "GLOBAL" || !spec.filter.withFollows) return null;
+  const authors = ctx.follows ?? [];
+  if (authors.length === 0) return null;
+  return { kinds: [1], authors: [...authors], limit: COLUMN_LIMIT };
+}
+
+/**
  * [#955] リレーごとの取得範囲を数え、リレーごとに自分の境界から遡るカラムの REQ（plan.filters の 1 つ）。
  * フォロー中の投稿と、通常のカラム（検索・通知・ふぁぼ・ステータス以外。ネイティブ subscribeColumn / subscribeFollowing）。
  * 対象外は null（いちばん古い投稿の時刻から全リレーへ聞く）。フォロー中に混ぜる通知・自分のリアクションは数えない
@@ -221,6 +234,17 @@ export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
           words.some((w) => content.includes(w)) || e.tags.some((t) => t[0] === "t" && hashtags.has(t[1]))
         );
       },
+    };
+  }
+  // [#1037] 言語で絞るグローバル（「日本語」）: かなを含む投稿と、フォロー中の人の投稿（かなが無くても出す）。
+  // 母集合はストアの kind:1 全部（どのリレーから届いたかは見ない。ほかのグローバルと同じ）
+  if (spec.kind === "GLOBAL" && f.lang !== null && f.search === null) {
+    const lang = f.lang;
+    const follows = f.withFollows ? new Set(ctx.follows ?? []) : null;
+    const { limit: _l, search: _s, ...filter } = toProtocol(f, 0);
+    return {
+      filters: [filter],
+      predicate: (e) => matchesLang(lang, e.content) || (follows?.has(e.pubkey) ?? false),
     };
   }
   // EventStore のメモリ DB は search 付きのフィルタに常に空を返す（matchFilters は無視する）ので外し、

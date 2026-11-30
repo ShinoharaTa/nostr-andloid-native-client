@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { setLocaleSetting } from "../../i18n/locale";
 import { DEFAULT_COLUMNS, decodeDeckColumns, encodeReqFilter } from "../../lib/columns";
 import { resetRelays, useRelays } from "../../nostr/pool";
 import { addVerified } from "../../nostr/store";
@@ -42,6 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setLocaleSetting("ja");
   localStorage.clear();
   resetRelays();
   useSession.setState({ status: "loading", method: null, pubkey: null });
@@ -274,4 +276,44 @@ it("キーワード・タグ: タグのチップは出さない（ネイティ�
   expect(screen.queryByText("📌 ピン留め")).not.toBeInTheDocument();
   expect(screen.queryByText("最近のタグ")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "#zap" })).not.toBeInTheDocument();
+});
+
+it("[#1037] グローバル: 「おすすめ」の「日本語」を押すと、そのまま日本語カラムが増えて閉じる", async () => {
+  const user = userEvent.setup();
+  render(<AddColumnDialog />);
+
+  await user.click(screen.getByRole("button", { name: /^グローバル/ }));
+  const recommend = screen.getByRole("region", { name: "おすすめ" });
+  expect(within(recommend).getByText("日本語")).toBeInTheDocument();
+  expect(
+    within(recommend).getByText(
+      "r.kojira.io, yabu.me から、ひらがな・カタカナを含む投稿と、フォロー中の人の投稿を流します",
+    ),
+  ).toBeInTheDocument();
+  // 日本語の UI では、国外からの接続の注意は出さない
+  expect(within(recommend).queryByText(/IP アドレス/)).not.toBeInTheDocument();
+  expect(screen.getByText("リレーを選んで追加")).toBeInTheDocument();
+
+  await user.click(within(recommend).getByRole("button", { name: "日本語 を追加" }));
+  const added = useDeck.getState().columns.at(-1);
+  expect(added).toMatchObject({ kind: "GLOBAL", title: "日本語" });
+  expect(added && encodeReqFilter(added.filter)).toBe(
+    JSON.stringify({ relays: ["wss://r.kojira.io", "wss://yabu.me"], lang: "ja", withFollows: true }),
+  );
+  expect(useDeck.getState().showAddColumn).toBe(false);
+});
+
+it("[#1037] 日本語以外の UI では、日本向けのリレーが国外からの接続を制限することがある旨を出す", async () => {
+  setLocaleSetting("en");
+  const user = userEvent.setup();
+  render(<AddColumnDialog />);
+
+  await user.click(screen.getByRole("button", { name: /^Global/ }));
+  const recommend = screen.getByRole("region", { name: "Recommended" });
+  expect(within(recommend).getByText("Japanese")).toBeInTheDocument();
+  expect(
+    within(recommend).getByText(
+      "These relays are run for users in Japan. Connections from outside Japan may be blocked by IP address.",
+    ),
+  ).toBeInTheDocument();
 });

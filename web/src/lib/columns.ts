@@ -6,6 +6,7 @@ import {
   columnDisplaySubtitle,
   columnDisplayTitle,
 } from "../i18n/columnTitles";
+import { LANG_JA } from "./contentLang";
 
 /**
  * デッキのカラム定義（ネイティブの Models.kt の ColumnSpec / ReqFilter と ColumnTemplate.kt の写し）。
@@ -68,6 +69,13 @@ export type ReqFilter = {
   eventId: string | null;
   /** キーワード・タグフィードの単語（1 語 = 1 フィルタ） */
   words: string[];
+  /**
+   * [#1037] 本文の言語による絞り込み（表示側で行う。リレーには文字種で絞る手段が無い）。
+   * "ja" = ひらがな・カタカナ・長音（ー）を含む投稿だけ（「日本語」カラム。ネイティブ #1036）
+   */
+  lang: string | null;
+  /** [#1037] true なら、lang の条件に合わなくても、自分がフォローしているアカウントの投稿は出す */
+  withFollows: boolean;
 };
 
 export function defaultFilter(): ReqFilter {
@@ -81,6 +89,8 @@ export function defaultFilter(): ReqFilter {
     search: null,
     eventId: null,
     words: [],
+    lang: null,
+    withFollows: false,
   };
 }
 
@@ -119,6 +129,8 @@ function filterFields(f: ReqFilter): Partial<ReqFilter> {
   if (f.search !== null) fields.search = f.search;
   if (f.eventId !== null) fields.eventId = f.eventId;
   if (f.words.length > 0) fields.words = f.words;
+  if (f.lang !== null) fields.lang = f.lang;
+  if (f.withFollows) fields.withFollows = true;
   return fields;
 }
 
@@ -158,11 +170,15 @@ export function decodeReqFilter(json: unknown): ReqFilter | null {
     if (since !== null && !Number.isInteger(since)) return null;
     f.since = since as number | null;
   }
-  for (const key of ["channelId", "search", "eventId"] as const) {
+  for (const key of ["channelId", "search", "eventId", "lang"] as const) {
     if (!Object.hasOwn(o, key)) continue;
     const value = o[key];
     if (value !== null && typeof value !== "string") return null;
     f[key] = value;
+  }
+  if (Object.hasOwn(o, "withFollows")) {
+    if (typeof o.withFollows !== "boolean") return null;
+    f.withFollows = o.withFollows;
   }
   return f;
 }
@@ -419,7 +435,14 @@ function npubShort(text: string): string {
  */
 export function buildColumn(
   template: TemplateId,
-  input: { text?: string; notifKinds?: number[]; relays?: string[] },
+  // lang / withFollows は GLOBAL の絞り込み（「日本語」カラム）。編集で作り直すときは元のカラムの値を渡して残す
+  input: {
+    text?: string;
+    notifKinds?: number[];
+    relays?: string[];
+    lang?: string | null;
+    withFollows?: boolean;
+  },
   existing: ReadonlySet<string>,
   nowSec: number,
 ): ColumnSpec | null {
@@ -431,7 +454,14 @@ export function buildColumn(
     case "GLOBAL": {
       const relays = input.relays ?? [];
       const subtitle = relays.length === 0 ? "all relays" : `${relays.length} relays`;
-      return feedColumn(id, CANONICAL_TITLE.global, subtitle, "GLOBAL", { relays });
+      const lang = input.lang ?? null;
+      // [#1037] 言語で絞るグローバルは、タイトルを言語名にする（「日本語」。表示時に辞書を引く）
+      const title = lang === LANG_JA ? CANONICAL_TITLE.japanese : CANONICAL_TITLE.global;
+      return feedColumn(id, title, subtitle, "GLOBAL", {
+        relays,
+        lang,
+        withFollows: input.withFollows ?? false,
+      });
     }
     case "NOTIFICATIONS": {
       const kinds = input.notifKinds ?? [];
@@ -517,6 +547,27 @@ export function buildListColumn(title: string, members: readonly string[], nowSe
     pinned: false,
     order: 0,
   };
+}
+
+/**
+ * [#1037] 「日本語」カラムの既定のリレー（rabbit の日本語カラムと同じ顔ぶれ。ネイティブ JAPANESE_COLUMN_RELAYS）。
+ * 日本向けに運用されているリレーで、日本国外からの接続を IP アドレスで制限していることがある
+ */
+export const JAPANESE_COLUMN_RELAYS: readonly string[] = ["wss://r.kojira.io", "wss://yabu.me"];
+
+/**
+ * [#1037] 「日本語」カラム（グローバルのおすすめ。ネイティブ buildJapaneseColumn）。既定のリレーから、かなを含む投稿と
+ * フォロー中の人の投稿を流す。種別は GLOBAL のまま（知らない版ではリレー 2 つのグローバルに見える）
+ */
+export function buildJapaneseColumn(existing: ReadonlySet<string>, nowSec: number): ColumnSpec {
+  const spec = buildColumn(
+    "GLOBAL",
+    { relays: [...JAPANESE_COLUMN_RELAYS], lang: LANG_JA, withFollows: true },
+    existing,
+    nowSec,
+  );
+  if (spec === null) throw new Error("unreachable: GLOBAL always builds");
+  return spec;
 }
 
 /** 「フィルターを編集」に使うテンプレ（設定を持たないカラムは null） */
