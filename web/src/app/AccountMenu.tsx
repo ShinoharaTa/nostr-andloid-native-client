@@ -1,6 +1,8 @@
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router";
 import { useOpenSettingsSection } from "../features/settings/useOpenSettingsSection";
+import { useStatusButtonPlace } from "../features/status/statusButtonPlace";
+import { openStatusEditor } from "../features/status/statusEditorStore";
 import { useT } from "../i18n";
 import { useRelayConnections } from "../nostr/pool";
 import { useSession } from "../signer/session";
@@ -9,6 +11,7 @@ import {
   BlockIcon,
   BookmarkBorderIcon,
   CloudIcon,
+  EditNoteIcon,
   Icon,
   LogoutIcon,
   MailOutlineIcon,
@@ -19,8 +22,8 @@ import {
 import { MenuButton, type MenuEntry } from "../ui/MenuButton";
 import styles from "./AccountMenu.module.css";
 import {
-  ACCOUNT_MENU_ITEMS,
   type AccountMenuItem,
+  accountMenuItems,
   accountMenuLabel,
   accountMenuSection,
   accountMenuTarget,
@@ -34,6 +37,9 @@ function ItemIcon({ item }: { item: AccountMenuItem }) {
   switch (item) {
     case "profile":
       return <Icon name="person" />;
+    case "status":
+      // ボタンの顔の絵（MoodIcon）は下の「絵文字」と同じなので、ここでは別の絵にする
+      return <EditNoteIcon />;
     case "dm":
       return <MailOutlineIcon />;
     case "favs":
@@ -90,6 +96,7 @@ export function AccountMenu({
   const openSection = useOpenSettingsSection();
   const afterMenuClosed = useAfterMenuClosed();
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const statusPlace = useStatusButtonPlace();
 
   const label = t("web_nav_account_menu");
   const triggerLabel = dmUnread > 0 ? t("web_nav_unread_label", label, dmUnread) : label;
@@ -117,6 +124,11 @@ export function AccountMenu({
     }
     // 画面を移るのは、メニューが積んだ履歴の印が消えてから（history.ts useAfterMenuClosed）
     afterMenuClosed(() => {
+      // [#1045] 右下・レールのボタンと同じ画面を開く（いまの画面はそのまま）
+      if (item === "status") {
+        openStatusEditor();
+        return;
+      }
       const section = accountMenuSection(item);
       if (section) {
         openSection(section);
@@ -127,7 +139,7 @@ export function AccountMenu({
     });
   }
 
-  const entries: MenuEntry[] = ACCOUNT_MENU_ITEMS.flatMap((item): MenuEntry[] => {
+  const entries: MenuEntry[] = accountMenuItems(statusPlace).flatMap((item): MenuEntry[] => {
     const name = accountMenuLabel(item);
     const count = badgeCount(item, dmUnread);
     const entry: MenuEntry = {

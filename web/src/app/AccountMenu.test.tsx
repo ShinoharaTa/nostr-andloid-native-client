@@ -6,6 +6,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { useDmSeen } from "../features/dm/dmSeen";
 import { useDm } from "../features/dm/dmStore";
 import { settingsSectionTarget } from "../features/settings/sections";
+import { reloadStatusButtonPlaceForTest, setStatusButtonPlace } from "../features/status/statusButtonPlace";
+import { closeStatusEditor } from "../features/status/statusEditorStore";
 import type { ColumnSpec } from "../lib/columns";
 import { DEFAULT_COLUMNS } from "../lib/columns";
 import { useSession } from "../signer/session";
@@ -15,6 +17,7 @@ import { OTHER_PUBKEY, PUBKEY, resetSession } from "../test/fakeNostr";
 import { clearViewport, mockViewport } from "../test/viewport";
 import {
   ACCOUNT_MENU_ITEMS,
+  accountMenuItems,
   accountMenuSection,
   accountMenuTarget,
   badgeCount,
@@ -56,6 +59,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
+  reloadStatusButtonPlaceForTest();
   window.history.replaceState(null, "");
   useDeck.setState({
     columns: structuredClone([...DEFAULT_COLUMNS]),
@@ -132,8 +136,10 @@ function seedUnreadDm(n: number) {
 
 describe("並びと区切り線（ネイティブ menu_order_and_dividers）", () => {
   it("10 行。区切り線は よく使う / 絵文字・ハッシュタグ・リレー / 設定 / ログアウト の境目の 3 か所", async () => {
+    // [#1045] 「ステータスを更新」は「プロフィール」のすぐ下（出すのは、置き場所の設定がメニューのときだけ）
     expect(ACCOUNT_MENU_ITEMS).toEqual([
       "profile",
+      "status",
       "dm",
       "favs",
       "bookmarks",
@@ -170,6 +176,27 @@ describe("並びと区切り線（ネイティブ menu_order_and_dividers）", (
       "リレーN / M 接続中",
       "設定",
     ]);
+  });
+
+  it("[#1045] 「ステータスを更新」は、置き場所の設定がメニューのときだけ「プロフィール」の下に出す", async () => {
+    // 既定（ボタン）では今までの 10 行のまま
+    expect(accountMenuItems("button")).toEqual(ACCOUNT_MENU_ITEMS.filter((i) => i !== "status"));
+    expect(accountMenuItems("button")).toHaveLength(10);
+    expect(accountMenuItems("menu")).toEqual(ACCOUNT_MENU_ITEMS);
+
+    act(() => setStatusButtonPlace("menu"));
+    renderAt(["/"]);
+    const menu = await openMenu();
+    const names = within(menu)
+      .getAllByRole("menuitem")
+      .map((el) => el.textContent);
+    expect(names.slice(0, 3)).toEqual(["プロフィール", "ステータスを更新", "DM"]);
+    expect(names).toHaveLength(11);
+    // 絵は「絵文字」の顔の絵と別のもの
+    const icon = (name: string) =>
+      within(menu).getByRole("menuitem", { name }).querySelector("svg path")?.getAttribute("d");
+    expect(icon("ステータスを更新")).toBeTruthy();
+    expect(icon("ステータスを更新")).not.toBe(icon("カスタム絵文字"));
   });
 
   it("各項目にモノクロのアイコン（文字色）。ログアウトだけ Warn 色の印", async () => {
@@ -221,6 +248,16 @@ describe("各項目の行き先", () => {
     await choose("プロフィール", `/p/${npubEncode(PUBKEY)}`);
     expect(router.state.historyAction).toBe("PUSH");
     expect(screen.getByRole("region", { name: "プロフィール" })).toBeInTheDocument();
+  });
+
+  it("[#1045] ステータスを更新: 右下のボタンと同じ画面を開く（見ていた画面は移らない）", async () => {
+    act(() => setStatusButtonPlace("menu"));
+    const router = renderAt(["/search"]);
+    const menu = await openMenu();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "ステータスを更新" }));
+    expect(await screen.findByRole("dialog", { name: "ステータスを更新" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/search");
+    act(() => closeStatusEditor());
   });
 
   it("DM: パブリックチャットを開いていても、詳細を重ねていても、常に DM（置き換え）", async () => {

@@ -5,6 +5,7 @@ import { KANSAI_KEY, setKansaiMode, setLocaleSetting, useLocale } from "../../i1
 import { NYAN_MODE_KEY, useNyanMode } from "../../ui/nyan";
 import { DEFAULT_EMBED_PREFS, EMBED_PREFS_KEY, useEmbedPrefs } from "../linkcard/embedPrefs";
 import { REACTION_COUNTS_KEY, useReactionCountsPref } from "../reactions/reactionCountsPref";
+import { reloadStatusButtonPlaceForTest, STATUS_BUTTON_PLACE_KEY } from "../status/statusButtonPlace";
 import { DEFAULT_THEME_PREFS, THEME_KEY, useThemePrefs } from "../theme/themePrefs";
 import { reloadYoEmojiForTest } from "../yo/yoEmoji";
 import { reloadYoStyleForTest, YO_STYLE_KEY } from "../yo/yoStyle";
@@ -20,6 +21,7 @@ afterEach(() => {
   reloadTimeDisplayForTest();
   reloadYoStyleForTest();
   reloadYoEmojiForTest();
+  reloadStatusButtonPlaceForTest();
 });
 
 it("埋め込み表示の 6 項目は既定ですべて ON", () => {
@@ -214,6 +216,46 @@ it("[#1025] Yo の表示は既定で紫。白黒（強調）を選ぶと保存�
   reloadYoStyleForTest();
   render(<DisplaySection />);
   expect(screen.getByRole("button", { name: "紫" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("[#1045] ステータスの更新ボタン: 既定は「投稿ボタンの上」。選ぶと保存し、開き直しても同じ。知らない値は既定へ", async () => {
+  const user = userEvent.setup();
+  const { unmount } = render(<DisplaySection />);
+  expect(screen.getByRole("heading", { name: "ステータスの更新ボタン" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "投稿ボタンの上" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "自分のアイコンのメニュー" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+
+  await user.click(screen.getByRole("button", { name: "自分のアイコンのメニュー" }));
+  expect(localStorage.getItem(STATUS_BUTTON_PLACE_KEY)).toBe("menu");
+  expect(screen.getByRole("button", { name: "自分のアイコンのメニュー" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  unmount();
+
+  reloadStatusButtonPlaceForTest();
+  const second = render(<DisplaySection />);
+  expect(screen.getByRole("button", { name: "自分のアイコンのメニュー" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  second.unmount();
+
+  localStorage.setItem(STATUS_BUTTON_PLACE_KEY, "somewhere");
+  reloadStatusButtonPlaceForTest();
+  render(<DisplaySection />);
+  expect(screen.getByRole("button", { name: "投稿ボタンの上" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("[#1045] ステータスの更新ボタンは、ネイティブと同じく 時刻の表示 の下・Yo の表示 の上", () => {
+  const { container } = render(<DisplaySection />);
+  const text = container.textContent ?? "";
+  const positions = ["時刻の表示", "ステータスの更新ボタン", "Yo の表示"].map((label) => text.indexOf(label));
+  expect(positions.every((p) => p >= 0)).toBe(true);
+  expect([...positions].sort((a, b) => a - b)).toEqual(positions);
 });
 
 it("[#1025] Yo の表示・Yo の絵文字は、ネイティブと同じく 時刻の表示 の下・にゃにゃにゃ の上", () => {

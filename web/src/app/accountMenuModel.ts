@@ -1,3 +1,4 @@
+import type { StatusButtonPlace } from "../features/status/statusButtonPlace";
 import { t } from "../i18n";
 import { hrefForProfile } from "../lib/content/labels";
 import type { Dest } from "./navState";
@@ -12,6 +13,7 @@ import type { Dest } from "./navState";
 /** メニューの項目（表示順） */
 export type AccountMenuItem =
   | "profile"
+  | "status"
   | "dm"
   | "favs"
   | "bookmarks"
@@ -25,6 +27,8 @@ export type AccountMenuItem =
 export const ACCOUNT_MENU_ITEMS: readonly AccountMenuItem[] = [
   // よく使う（設定の一覧には並べず、ここからだけ開く）
   "profile",
+  // [#1045] 置き場所の設定が「自分のアイコンのメニュー」のときだけ出す（accountMenuItems）
+  "status",
   "dm",
   "favs",
   "bookmarks",
@@ -37,6 +41,14 @@ export const ACCOUNT_MENU_ITEMS: readonly AccountMenuItem[] = [
   "settings",
   "logout",
 ];
+
+/**
+ * [#1045] メニューに出す項目（表示順）。「ステータスを更新」は、置き場所の設定がメニューのときだけ出す
+ * （ボタンで開く人のメニューは増やさない。ネイティブ accountMenuItems #1044）
+ */
+export function accountMenuItems(place: StatusButtonPlace): readonly AccountMenuItem[] {
+  return ACCOUNT_MENU_ITEMS.filter((item) => item !== "status" || place === "menu");
+}
 
 /** 直後に区切り線を引く項目（よく使う / 絵文字・ハッシュタグ・リレー / 設定 / ログアウト の境目） */
 export function endsGroup(item: AccountMenuItem): boolean {
@@ -93,6 +105,8 @@ export function accountMenuLabel(item: AccountMenuItem): string {
   switch (item) {
     case "profile":
       return t("tile_profile");
+    case "status":
+      return t("status_edit_title");
     case "dm":
       return t("nav_dm");
     case "favs":
