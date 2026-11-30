@@ -1,4 +1,4 @@
-import { finalizeEvent, generateSecretKey, type NostrEvent } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
 import { expect, it } from "vitest";
 import { profileSearchFilter, rankUsers } from "./searchUsers";
 
@@ -72,4 +72,20 @@ it("[#939] rankUsers: `_@domain` は表示どおりドメインの前方一致�
   expect(hits.map((h) => h.pubkey)).toEqual([root.pubkey, other.pubkey]);
   expect(hits[0].handle).toBe("_@Example.com");
   expect(rankUsers([other, root], "example").map((h) => h.pubkey)).toEqual([root.pubkey, other.pubkey]);
+});
+
+it("[#1041] rankUsers: ニックネームの部分一致でも引ける（前方一致は上位）。ヒットにニックネームを載せる", () => {
+  const key = generateSecretKey();
+  const friend = profile({ name: "kojira" }, 100, key);
+  const other = profile({ name: "someone", about: "ともだち募集" }, 200);
+  const nicknames = new Map([[getPublicKey(key), "ともだちのこじら"]]);
+
+  const hits = rankUsers([friend, other], "ともだち", 50, nicknames);
+  // ニックネームが前方一致の人が先（自己紹介の部分一致より上）
+  expect(hits.map((h) => h.pubkey)).toEqual([friend.pubkey, other.pubkey]);
+  expect(hits[0]).toMatchObject({ nickname: "ともだちのこじら", name: "kojira" });
+  expect(hits[1].nickname).toBeUndefined();
+  // 部分一致・元の名前でも引ける
+  expect(rankUsers([friend, other], "こじら", 50, nicknames).map((h) => h.pubkey)).toEqual([friend.pubkey]);
+  expect(rankUsers([friend, other], "koj", 50, nicknames)[0]).toMatchObject({ nickname: "ともだちのこじら" });
 });

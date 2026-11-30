@@ -1,0 +1,7 @@
+/* [#1041] ニックネームの横に添える元の名前（ネイティブ ProfileNameText の realName） */
+.original {
+  margin-left: var(--sp-1);
+  color: var(--text-3);
+  font-size: var(--type-label);
+  font-weight: var(--w-body, normal);
+}

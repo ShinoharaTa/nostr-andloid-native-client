@@ -15,6 +15,7 @@ import {
   VideocamIcon,
 } from "../../ui/icons";
 import { MenuButton } from "../../ui/MenuButton";
+import { OriginalName } from "../../ui/OriginalName";
 import { showToast } from "../../ui/toast";
 import { EmojiInsertButton } from "../actions/EmojiInsertButton";
 import { plainTextOf } from "../actions/noteLinks";
@@ -274,7 +275,10 @@ export function ChatComposer({
                 onClick={() => update(completeMention(value, npubEncode(hit.pubkey)))}
               >
                 <ProfileAvatar pubkey={hit.pubkey} size={28} />
-                <span className={styles.mentionName}>{hit.name || nip05Label(hit.handle)}</span>
+                <span className={styles.mentionName}>
+                  {hit.nickname ?? (hit.name || nip05Label(hit.handle))}
+                  <OriginalName name={hit.nickname && hit.name !== hit.nickname ? hit.name : null} />
+                </span>
               </button>
             ))}
           </div>

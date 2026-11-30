@@ -7,6 +7,7 @@ import { use$ } from "applesauce-react/hooks/use-$";
 import { type NostrEvent, verifyEvent } from "nostr-tools/pure";
 import { useEffect, useMemo, useState } from "react";
 import { catchError, type Observable, of } from "rxjs";
+import { nicknameOf, useNickname } from "../lib/nicknames";
 import { shortNpub } from "../lib/npub";
 import { pool, readRelays$ } from "./pool";
 import { eventStore, verifiedStoreActions } from "./store";
@@ -32,6 +33,8 @@ eventStore.eventLoader = (pointer) =>
 
 /** pubkey のプロフィール（kind:0）。ストアに無ければ addressLoader でまとめて取りに行く */
 export function useProfile(pubkey: string | undefined): ProfileContent | undefined {
+  // [#1041] ニックネームが変わったら描き直す（名前は displayName がニックネームを優先して返す）
+  useNickname(pubkey);
   return use$(() => {
     if (!pubkey) return undefined;
     // 壊れた kind:0 で解析が例外を投げても、画面は「プロフィール無し」として描く
@@ -41,8 +44,17 @@ export function useProfile(pubkey: string | undefined): ProfileContent | undefin
   }, [pubkey]);
 }
 
+/** プロフィール（kind:0）の名前（display_name → displayName → name の順）。無ければ undefined */
+export function profileName(profile: ProfileContent | undefined): string | undefined {
+  for (const value of [profile?.display_name, profile?.displayName, profile?.name]) {
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return undefined;
+}
+
 /**
- * 表示名（display_name → name の順）。無ければ hex の先頭 10 字（ネイティブの toNoteUi / profileFor と同じ）。
+ * 表示名。[#1041] 自分が付けたニックネームがあればそれ。無ければ kind:0 の名前（display_name → name の順）、
+ * それも無ければ hex の先頭 10 字（ネイティブの toNoteUi / profileFor と同じ）。
  * fallback = "npub" は npub の短縮（ネイティブのリアクションした人の一覧・投稿画面と同じ）。
  * kind:0 の中身は任意の JSON なので、文字列でない値は無視する。
  */
@@ -51,10 +63,23 @@ export function displayName(
   pubkey: string,
   fallback: "hex" | "npub" = "hex",
 ): string {
-  for (const value of [profile?.display_name, profile?.displayName, profile?.name]) {
-    if (typeof value === "string" && value.trim() !== "") return value.trim();
-  }
-  return fallback === "npub" ? shortNpub(pubkey) : pubkey.slice(0, 10);
+  return (
+    nicknameOf(pubkey) ??
+    profileName(profile) ??
+    (fallback === "npub" ? shortNpub(pubkey) : pubkey.slice(0, 10))
+  );
+}
+
+/**
+ * [#1041] ニックネームを付けている相手の、元の名前（kind:0 の名前）。付けていない・名前が無い・同じなら null。
+ * 広い場所（投稿の見出し・プロフィール・ユーザーの一覧）で、ニックネームの横に薄く添える
+ * （ネイティブ Profile.realName）。
+ */
+export function originalName(profile: ProfileContent | undefined, pubkey: string): string | null {
+  const nickname = nicknameOf(pubkey);
+  if (nickname === undefined) return null;
+  const name = profileName(profile);
+  return name !== undefined && name !== nickname ? name : null;
 }
 
 /** プロフィール画像の URL（文字列でなければ undefined） */

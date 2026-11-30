@@ -6,6 +6,7 @@ import { buildSearchColumn } from "../../lib/columns";
 import { hrefForProfile, oneLine } from "../../lib/content/labels";
 import { unixNow } from "../../lib/time";
 import { useDeck } from "../../store/deck";
+import { OriginalName } from "../../ui/OriginalName";
 import { useColumnFeed } from "../deck/useColumnFeed";
 import { nip05Label } from "../profile/nip05";
 import { Avatar, NoteItem } from "../timeline/NoteItem";
@@ -122,11 +123,14 @@ function UserRow({ hit }: { hit: UserHit }) {
         key={hit.picture}
         url={hit.picture}
         size="lg"
-        seed={hit.name || hit.pubkey}
+        seed={hit.nickname ?? (hit.name || hit.pubkey)}
         pubkey={hit.pubkey}
       />
       <span className={styles.userTexts}>
-        <span className={styles.userName}>{hit.name || hit.pubkey.slice(0, 10)}</span>
+        <span className={styles.userName}>
+          {hit.nickname ?? (hit.name || hit.pubkey.slice(0, 10))}
+          <OriginalName name={hit.nickname && hit.name !== hit.nickname ? hit.name : null} />
+        </span>
         {hit.handle && <span className={styles.userHandle}>{nip05Label(hit.handle)}</span>}
         {hit.about && <span className={styles.userAbout}>{oneLine(hit.about)}</span>}
       </span>

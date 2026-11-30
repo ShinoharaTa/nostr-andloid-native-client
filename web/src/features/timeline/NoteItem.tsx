@@ -11,9 +11,17 @@ import { clientNameOf, contentWarningOf, quotePointerOf, replyParentPointerOf } 
 import { isDataSaver, markProxyBlocked, originOf, proxied } from "../../lib/imageProxy";
 import { extractMedia } from "../../lib/media";
 import { timeLabel } from "../../lib/time";
-import { displayName, pictureOf, useEventByPointer, useProfile, useRepostedEvent } from "../../nostr/loaders";
+import {
+  displayName,
+  originalName,
+  pictureOf,
+  useEventByPointer,
+  useProfile,
+  useRepostedEvent,
+} from "../../nostr/loaders";
 import { CatEars } from "../../ui/CatEars";
 import { useNyanApplies } from "../../ui/nyan";
+import { OriginalName } from "../../ui/OriginalName";
 import { NoteActionButtons, NoteMoreMenu } from "../actions/NoteActionButtons";
 import { ArticleCards } from "../article/ArticleCard";
 import { ChatChannelLine } from "../chat/ChatChannelLine";
@@ -225,6 +233,7 @@ function NoteBody({
             <span className={styles.author}>
               <Link className={styles.name} to={profileHref}>
                 {name}
+                <OriginalName name={originalName(profile, event.pubkey)} />
               </Link>
               {nip05 && <span className={styles.handle}>{nip05Label(nip05)}</span>}
             </span>

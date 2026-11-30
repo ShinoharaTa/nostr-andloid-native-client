@@ -4,9 +4,10 @@ import type { NostrEvent } from "nostr-tools/pure";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { markProxyBlocked, originOf, proxied } from "../../lib/imageProxy";
-import { displayName, pictureOf, useProfile } from "../../nostr/loaders";
+import { displayName, originalName, pictureOf, useProfile } from "../../nostr/loaders";
 import { eventStore } from "../../nostr/store";
 import { BoltIcon, ContentCopyIcon } from "../../ui/icons";
+import { OriginalName } from "../../ui/OriginalName";
 import { showToast } from "../../ui/toast";
 import { Lightbox } from "../media/Lightbox";
 import { useUserMuteState } from "../mute/muteList";
@@ -182,7 +183,10 @@ export function ProfileHeaderCard({
           </p>
         )}
         <div className={styles.nameRow}>
-          <h2 className={styles.name}>{name}</h2>
+          <h2 className={styles.name}>
+            {name}
+            <OriginalName name={originalName(profile, pubkey)} />
+          </h2>
           {followsMe && <span className={styles.badge}>{t("follows_you")}</span>}
           {/* [#963] ブロック中 / ミュート中を分ける */}
           {muteState === "blocked" && <span className={styles.badge}>{t("blocked_badge")}</span>}

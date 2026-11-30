@@ -12,6 +12,7 @@ import { displayName, pictureOf, useProfile } from "../../nostr/loaders";
 import { retryUnsentNow, useIsUnsent } from "../../nostr/publish";
 import { currentSigner } from "../../signer/session";
 import { ArrowBackIcon, CloseIcon, ImageIcon, PlayArrowIcon, ReplyIcon, SendIcon } from "../../ui/icons";
+import { OriginalName } from "../../ui/OriginalName";
 import { showToast } from "../../ui/toast";
 import { EmojiInsertButton } from "../actions/EmojiInsertButton";
 import { ReplyQuote } from "../chat/ChannelRoom";
@@ -376,7 +377,10 @@ function Composer({
               >
                 <ProfileAvatar pubkey={hit.pubkey} size={28} />
                 <span className={styles.mentionText}>
-                  <span className={styles.mentionName}>{hit.name || nip05Label(hit.handle)}</span>
+                  <span className={styles.mentionName}>
+                    {hit.nickname ?? (hit.name || nip05Label(hit.handle))}
+                    <OriginalName name={hit.nickname && hit.name !== hit.nickname ? hit.name : null} />
+                  </span>
                   {hit.handle !== "" && (
                     <span className={styles.mentionHandle}>{nip05Label(hit.handle)}</span>
                   )}

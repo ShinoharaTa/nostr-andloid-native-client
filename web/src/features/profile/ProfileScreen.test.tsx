@@ -6,6 +6,7 @@ import type { ReactElement } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { commitNicknames, resetNicknames } from "../../lib/nicknames";
 import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { useDeck } from "../../store/deck";
@@ -15,6 +16,7 @@ import { reportUser } from "../actions/reactions";
 import { blockUser, unblockUser } from "../mute/block";
 import { EMPTY_MUTE_LIST, EMPTY_MUTE_MATCHER, setMuteList, useMute } from "../mute/muteList";
 import { muteUser, unmuteUser } from "../mute/muteSync";
+import { NicknameError, setNickname } from "../nickname/nicknameSync";
 import { sendYo } from "../yo/sendYo";
 import { FollowError, toggleFollow } from "./follow";
 import type { FollowersState } from "./followers";
@@ -54,6 +56,12 @@ vi.mock("./useProfileLists", () => ({ useProfileLists: vi.fn(() => ({ loading: f
 
 // ミュートの発行・通報は署名・送信しない
 // [#1025] Yo は送らない（押したことだけ見る）
+// ニックネームの保存は署名・送信しない（取り直し・暗号化は nicknameSync.test.ts）
+vi.mock("../nickname/nicknameSync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../nickname/nicknameSync")>()),
+  setNickname: vi.fn(async () => "done" as const),
+}));
+
 vi.mock("../yo/sendYo", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../yo/sendYo")>()),
   sendYo: vi.fn(),
@@ -754,6 +762,67 @@ describe("フォロワー", () => {
     await user.click(screen.getByRole("button", { name: "フォロワーを確認" }));
     expect(screen.getByText("見つかりませんでした")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "さらに読み込む" })).not.toBeInTheDocument();
+  });
+});
+
+describe("[#1041] ニックネーム", () => {
+  afterEach(resetNicknames);
+
+  it("他人の ⋯ に「ニックネームを付ける」。入力して保存すると、その人に付けて閉じる", async () => {
+    const user = userEvent.setup();
+    alice();
+    renderScreen();
+    await user.click(screen.getByRole("button", { name: "メニュー" }));
+    await user.click(screen.getByRole("menuitem", { name: "ニックネームを付ける" }));
+
+    const dialog = screen.getByRole("dialog", { name: "ニックネーム" });
+    expect(dialog).toHaveTextContent("Alice さんに、自分だけに見える呼び名を付けます。");
+    await user.type(within(dialog).getByRole("textbox", { name: "ニックネーム" }), "ありすさん");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    expect(vi.mocked(setNickname)).toHaveBeenCalledWith(me, them, "ありすさん");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "ニックネーム" })).not.toBeInTheDocument(),
+    );
+    expect(useToast.getState().queue).toContain("ニックネームを保存しました");
+  });
+
+  it("付いていれば名前はニックネーム、元の名前を横に添える。⋯ は「ニックネームを変える」で、空にして保存すると消す", async () => {
+    const user = userEvent.setup();
+    alice();
+    act(() => commitNicknames([["p", them, "", "ありすさん"]], 1));
+    renderScreen();
+
+    const heading = screen.getByRole("heading", { level: 2, name: /ありすさん/ });
+    expect(heading).toHaveTextContent("ありすさんAlice");
+
+    await user.click(screen.getByRole("button", { name: "メニュー" }));
+    await user.click(screen.getByRole("menuitem", { name: "ニックネームを変える" }));
+    const dialog = screen.getByRole("dialog", { name: "ニックネーム" });
+    const input = within(dialog).getByRole("textbox", { name: "ニックネーム" });
+    expect(input).toHaveValue("ありすさん");
+    await user.clear(input);
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect(vi.mocked(setNickname)).toHaveBeenLastCalledWith(me, them, null);
+    await waitFor(() => expect(useToast.getState().queue).toContain("ニックネームを消しました"));
+  });
+
+  it("暗号化できない署名方法では、その旨を出して開いたままにする", async () => {
+    const user = userEvent.setup();
+    alice();
+    vi.mocked(setNickname).mockRejectedValueOnce(new NicknameError("no-cipher"));
+    renderScreen();
+    await user.click(screen.getByRole("button", { name: "メニュー" }));
+    await user.click(screen.getByRole("menuitem", { name: "ニックネームを付ける" }));
+    const dialog = screen.getByRole("dialog", { name: "ニックネーム" });
+    await user.type(within(dialog).getByRole("textbox", { name: "ニックネーム" }), "ありす");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(useToast.getState().queue).toContain(
+        "この署名方法では、ニックネームを保存できません（暗号化に対応していません）",
+      ),
+    );
+    expect(screen.getByRole("dialog", { name: "ニックネーム" })).toBeInTheDocument();
   });
 });
 

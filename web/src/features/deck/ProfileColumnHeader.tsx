@@ -1,8 +1,9 @@
 import { npubEncode } from "nostr-tools/nip19";
 import { useMemo, useState } from "react";
 import { useT } from "../../i18n";
-import { displayName, pictureOf, useProfile } from "../../nostr/loaders";
+import { displayName, originalName, pictureOf, useProfile } from "../../nostr/loaders";
 import { useSession } from "../../signer/session";
+import { OriginalName } from "../../ui/OriginalName";
 import { showToast } from "../../ui/toast";
 import { Lightbox } from "../media/Lightbox";
 import { FollowButton } from "../profile/FollowButton";
@@ -63,7 +64,10 @@ export function ProfileColumnHeader({ pubkey }: { pubkey: string }) {
           <Avatar key={picture} url={picture} size="xl" seed={name} pubkey={pubkey} />
         )}
         <div className={styles.texts}>
-          <p className={styles.name}>{name}</p>
+          <p className={styles.name}>
+            {name}
+            <OriginalName name={originalName(profile, pubkey)} />
+          </p>
           {nip05 && <Nip05Handle pubkey={pubkey} nip05={nip05} size="caption" />}
         </div>
         {me && <FollowButton me={me} target={pubkey} following={following} onError={showToast} />}
