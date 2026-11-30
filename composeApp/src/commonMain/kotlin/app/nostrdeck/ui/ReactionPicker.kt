@@ -38,6 +38,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +53,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
 import app.nostrdeck.crypto.Nip19
-import app.nostrdeck.model.CustomEmoji
 import app.nostrdeck.model.NoteUi
 import app.nostrdeck.model.UsedEmoji
 import app.nostrdeck.theme.DeckColors
@@ -69,9 +69,11 @@ import kotlinx.coroutines.flow.flowOf
 /**
  * リアクション送信ピッカー（NIP-25/30）。
  *  - 検索（日英キーワード）で Unicode 絵文字＋自分のカスタム絵文字を絞り込み
- *  - 「最近」= 過去に飛ばした絵文字（used_emoji、最近/よく使う順）
- *  - 「カスタム」= NIP-51(kind:10030/30030) の自分の絵文字リスト（:shortcode:）
+ *  - 「最近」= 過去に飛ばした絵文字（used_emoji、最後に使った順）。[#1049] 3 行まで。1 行に満たなければ定番で埋める
+ *  - 「カスタム」= NIP-51(kind:10030/30030) の自分の絵文字リスト（:shortcode:）。[#1049] リストの順（並べ替えない）
  *  - Unicode はカテゴリ別グリッド
+ * [#1049] カスタム絵文字も「最近」も行に分けて LazyColumn に渡す（[PickerLayout]）。以前は 1 つの FlowRow に全部
+ * 並べていたので、絵文字リストが大きいと開いた時点で全部の画像を読みに行っていた。
  * 選択で [onPick]（content と、カスタムなら画像URL）を呼んで kind:7 を送る。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -133,30 +135,43 @@ fun ReactionPickerSheet(
             // [#868] 標準の絵文字すべて（約 1,900 個）を並べるので、見えている行だけ組み立てる（LazyColumn）。
             // Unicode の絵文字は固定幅のボタンなので、幅から 1 行の個数を決めて行ごとに分ける。
             val cell = 40.dp.scaledByText()
+            val imageHeight = DeckType.Display.asEmojiSize()
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val perRow = ((maxWidth + EMOJI_GAP) / (cell + EMOJI_GAP)).toInt().coerceAtLeast(1)
                 val q = query.trim()
+                // [#1049] ボタンの幅（[EmojiCell] と同じ決め方）。標準の絵文字は正方形、カスタム絵文字は画像の縦横比で広がる。
+                // 縦横比（[EmojiAspect]）は画像を読めた時点で分かるので、分かったら行を詰め直す（derivedStateOf）。
+                val rowWidth = maxWidth
+                fun widthOf(e: UsedEmoji): Float =
+                    if (e.imageUrl == null) cell.value
+                    else maxOf(cell.value, imageHeight.value * EmojiAspect.of(e.imageUrl) + DeckSpace.Xs.value * 2)
+                val topRows by remember(recents, rowWidth, cell, imageHeight) {
+                    derivedStateOf { PickerLayout.topRows(recents, rowWidth.value, EMOJI_GAP.value, cell.value, ::widthOf) }
+                }
+                val shownCustoms = remember(customs, q) {
+                    (if (q.isEmpty()) customs else customs.filter { it.shortcode.contains(q, ignoreCase = true) })
+                        .map { UsedEmoji(":${it.shortcode}:", it.url) }
+                }
+                val customRows by remember(shownCustoms, rowWidth, cell, imageHeight) {
+                    derivedStateOf { PickerLayout.packRows(shownCustoms, rowWidth.value, EMOJI_GAP.value, ::widthOf) }
+                }
+                val pick: (UsedEmoji) -> Unit = { e -> onPick(e.content, e.imageUrl); onDismiss() }
                 LazyColumn(Modifier.fillMaxSize()) {
                     if (q.isNotEmpty()) {
-                        // 検索: カスタム（shortcode 部分一致）＋ Unicode（キーワード）
-                        val matchedCustom = customs.filter { it.shortcode.contains(q, ignoreCase = true) }
+                        // 検索: カスタム（shortcode 部分一致。[shownCustoms]）＋ Unicode（キーワード）
                         val matchedUnicode = EmojiPickerCatalog.search(q)
                         // [#869] 打った文字が絵文字だけで、一覧に同じものが無ければ、そのまま選べるように先頭に出す
                         val typed = TypedEmoji.parse(query)?.takeIf { t -> matchedUnicode.none { it.char == t } }
-                        if (typed == null && matchedCustom.isEmpty() && matchedUnicode.isEmpty()) {
+                        if (typed == null && customRows.isEmpty() && matchedUnicode.isEmpty()) {
                             item("empty") { EmptyHint(stringResource(Res.string.picker_no_match)) }
                         } else {
                             if (typed != null) {
                                 item("typed_label") { SectionLabel(stringResource(Res.string.picker_typed_emoji)) }
                                 item("typed") { EmojiFlow { UnicodeEmojiButton(typed) { onPick(typed, null); onDismiss() } } }
                             }
-                            if (matchedCustom.isNotEmpty()) {
+                            if (customRows.isNotEmpty()) {
                                 item("custom_label") { SectionLabel(stringResource(Res.string.picker_custom)) }
-                                item("custom") {
-                                    EmojiFlow {
-                                        matchedCustom.forEach { CustomEmojiButton(it) { onPick(":${it.shortcode}:", it.url); onDismiss() } }
-                                    }
-                                }
+                                pickerRows("custom", customRows, pick)
                             }
                             if (matchedUnicode.isNotEmpty()) {
                                 item("unicode_label") { SectionLabel(stringResource(Res.string.picker_emoji)) }
@@ -164,21 +179,16 @@ fun ReactionPickerSheet(
                             }
                         }
                     } else {
-                        if (recents.isNotEmpty()) {
-                            item("recent_label") { SectionLabel(stringResource(Res.string.picker_recent)) }
-                            item("recent") {
-                                EmojiFlow {
-                                    recents.forEach { r -> RecentEmojiButton(r) { onPick(r.content, r.imageUrl); onDismiss() } }
-                                }
+                        // [#1049] 先頭は「最近」（3 行まで）。まだ使った絵文字が無ければ定番を 1 行。
+                        if (topRows.isNotEmpty()) {
+                            item("recent_label") {
+                                SectionLabel(stringResource(if (recents.isEmpty()) Res.string.picker_popular else Res.string.picker_recent))
                             }
+                            pickerRows("recent", topRows, pick)
                         }
-                        if (customs.isNotEmpty()) {
+                        if (customRows.isNotEmpty()) {
                             item("customs_label") { SectionLabel(stringResource(Res.string.picker_custom_emoji)) }
-                            item("customs") {
-                                EmojiFlow {
-                                    customs.forEach { c -> CustomEmojiButton(c) { onPick(":${c.shortcode}:", c.url); onDismiss() } }
-                                }
-                            }
+                            pickerRows("customs", customRows, pick)
                         }
                         EmojiPickerCatalog.categories.forEachIndexed { i, cat ->
                             item("cat_label_$i") { SectionLabel(cat.title?.let { stringResource(it) } ?: cat.fallbackTitle) }
@@ -320,6 +330,18 @@ private fun LazyListScope.emojiRows(keyPrefix: String, emojis: List<EmojiEntry>,
     }
 }
 
+/**
+ * [#1049]「最近」とカスタム絵文字を、あらかじめ分けた行（[PickerLayout.packRows]）ごとに LazyColumn の行として並べる
+ * （見えている行だけ組み立てる = 見えている絵文字の画像だけ読む）。
+ */
+private fun LazyListScope.pickerRows(keyPrefix: String, rows: List<List<UsedEmoji>>, onClick: (UsedEmoji) -> Unit) {
+    items(rows.size, key = { "$keyPrefix:$it" }) { i ->
+        Row(Modifier.fillMaxWidth().padding(bottom = EMOJI_GAP), horizontalArrangement = Arrangement.spacedBy(EMOJI_GAP)) {
+            rows[i].forEach { e -> RecentEmojiButton(e) { onClick(e) } }
+        }
+    }
+}
+
 @Composable
 internal fun EmojiCell(onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
@@ -334,11 +356,6 @@ internal fun EmojiCell(onClick: () -> Unit, content: @Composable () -> Unit) {
 @Composable
 private fun UnicodeEmojiButton(char: String, onClick: () -> Unit) {
     EmojiCell(onClick) { Text(char, fontSize = DeckType.Display) }
-}
-
-@Composable
-private fun CustomEmojiButton(emoji: CustomEmoji, onClick: () -> Unit) {
-    EmojiCell(onClick) { EmojiImage(emoji.url, emoji.shortcode) }
 }
 
 @Composable

@@ -274,7 +274,7 @@ class MainActivity : ComponentActivity() {
  * 一時的失敗(429/5xx/タイムアウト等)は今回だけ元 URL で取り直し、プロキシは使い続ける
  * （= 一時的な失敗で圧縮を無駄に諦めない）。
  */
-private object ProxyFallbackInterceptor : Interceptor {
+internal object ProxyFallbackInterceptor : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         val result = try {
             chain.proceed()

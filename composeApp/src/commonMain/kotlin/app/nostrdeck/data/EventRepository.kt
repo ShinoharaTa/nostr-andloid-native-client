@@ -40,6 +40,7 @@ import io.ktor.util.encodeBase64
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.put
@@ -54,6 +55,8 @@ import app.nostrdeck.model.ContentLang
 import app.nostrdeck.model.ColumnRenderer
 import app.nostrdeck.model.ColumnSpec
 import app.nostrdeck.model.CustomEmoji
+import app.nostrdeck.model.CustomEmojiOrder
+import app.nostrdeck.model.dTag
 import app.nostrdeck.model.EmojiListEdit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.async
@@ -1229,6 +1232,7 @@ class EventRepository(
     /** KV バックアップを復元する（絵文字リスト / ピン留め / 参加中のルーム。10002 は relay 表が置き場なので対象外）。 */
     private fun restoreOwnLists() {
         emojiListRep.restore()
+        restoreEmojiSets()       // [#1049]
         nicknamesRep.restore()   // [#1040]
         if (publicChatsRep.restore()) requestJoinedChannels()   // [#421]
         if (pinnedRep.restore()) {
@@ -1244,6 +1248,9 @@ class EventRepository(
         pinnedRepublishArmed = false
         nicknamesLockedAt = 0L   // [#1040]
         ownLists.forEach { it.reset() }
+        // [#1049] 絵文字セットの控えもアカウント別（custom_emoji 表は呼び出し側が消す）。
+        emojiSets.value = emptyMap()
+        saveEmojiSets()
     }
 
     // ---- カラム = REQ ライフサイクル ----
@@ -5102,7 +5109,7 @@ class EventRepository(
         val basedOnAt = emojiListRep.at
         val r = refreshOwn(10030) { emojiListRep.at } as? OwnRefetch.Result.Reached ?: return false
         if (OwnRefetch.isStale(r.latest, basedOnAt)) { ownListErrors.tryEmit(OwnListError.STALE); return false }
-        return publishEmojiListNow(EmojiListEdit.edit(emojiListRep.tags, r.latest?.content.orEmpty(), emojis), emojis)
+        return publishEmojiListNow(EmojiListEdit.edit(emojiListRep.tags, r.latest?.content.orEmpty(), emojis))
     }
 
     /** [#775] 絵文字を 1 つ自分の絵文字リストに足した結果。 */
@@ -5119,45 +5126,104 @@ class EventRepository(
         val r = refreshOwn(10030, notify = false) { emojiListRep.at } as? OwnRefetch.Result.Reached
             ?: return EmojiAppend.UNREACHABLE
         val next = EmojiListEdit.append(emojiListRep.tags, r.latest?.content.orEmpty(), emoji) ?: return EmojiAppend.DUPLICATE
-        return if (publishEmojiListNow(next, emojiListRep.state.value + emoji)) EmojiAppend.SAVED else EmojiAppend.FAILED
+        return if (publishEmojiListNow(next)) EmojiAppend.SAVED else EmojiAppend.FAILED
     }
 
     /**
-     * [#838] [EmojiListEdit] で組み立てた [next] を発行する。custom_emoji 表は今までどおり画面の一覧 [emojis] に合わせる
-     * （[emojis] を upsert し、手元の版の一覧から消えた shortcode を消す）。
+     * [#838] [EmojiListEdit] で組み立てた [next] を発行する。
+     * [#1049] custom_emoji 表は発行した版のタグから並べ直す（[rebuildCustomEmojis]）。
      */
-    private suspend fun publishEmojiListNow(next: UnsignedEvent, emojis: List<CustomEmoji>): Boolean = runCatching {
+    private suspend fun publishEmojiListNow(next: UnsignedEvent): Boolean = runCatching {
         val tags = next.tags
-        val removed = emojiListRep.state.value.map { it.shortcode }.toSet() - emojis.map { it.shortcode }.toSet()
         val signed = publishSigned(next)
         // 自分の最新版として記録（State/at/KV を同時に確定）し、購読エコーで古い扱いされないようにする。
         emojiListRep.commit(tags, signed.createdAt)
-        val now = currentUnixTime()
-        emojis.forEach { q.upsertCustomEmoji(it.shortcode, it.url, now) }
-        removed.forEach { q.deleteCustomEmoji(it) }
+        // 発行は済んでいるので、並べ直しに失敗しても保存は成功として返す（やり直しは裏で）。
+        withContext(relayDispatcher) { runCatching { rebuildCustomEmojis() } }.onFailure { scheduleEmojiRebuild() }
         true
     }.getOrDefault(false)
 
     private fun updateEmojiList(e: NostrEvent) {
         // [#396] 受信ゲート（自分の・手元の版以上）と State/at/KV の更新は共通処理。
         if (!emojiListRep.accept(e, myPubkey)) return
-        importEmojiTags(e)
-        e.tags.filter { it.size >= 2 && it[0] == "a" && it[1].startsWith("30030:") }.forEach { t ->
-            val author = t[1].split(":").getOrNull(1) ?: return@forEach
-            if (author.isNotBlank()) {
-                subscribeAll("emojiset_$author", Filter(kinds = listOf(30030), authors = listOf(author)))
-            }
+        // [#1049] 参照しなくなったセットの控えを捨ててから、リストの順に並べ直す。
+        val coords = CustomEmojiOrder.setCoords(e.tags)
+        val kept = emojiSets.value.filterKeys { it in coords }
+        if (kept.size != emojiSets.value.size) { emojiSets.value = kept; saveEmojiSets() }
+        scheduleEmojiRebuild()
+        // 参照しているセットだけを、作者ごとに d で絞って取りに行く。
+        coords.mapNotNull(CustomEmojiOrder::authorAndD).groupBy({ it.first }, { it.second }).forEach { (author, ds) ->
+            subscribeAll("emojiset_$author", Filter(kinds = listOf(CustomEmojiOrder.SET_KIND), authors = listOf(author), dTags = ds.distinct()))
         }
     }
 
-    /** kind:30030 絵文字セット。`emoji` タグ(shortcode/url)を取り込む。 */
-    private fun updateEmojiSet(e: NostrEvent) = importEmojiTags(e)
+    /**
+     * kind:30030 絵文字セット。[#1049] 自分の絵文字リストが参照しているセットの、手元より新しい版だけを取り込む
+     * （以前は届いたセットを全部・版も見ずに取り込んでいた）。
+     */
+    private fun updateEmojiSet(e: NostrEvent) {
+        val coord = CustomEmojiOrder.coordOf(e.pubkey, e.dTag())
+        if (coord !in CustomEmojiOrder.setCoords(emojiListRep.tags)) return
+        val known = emojiSets.value[coord]
+        if (known != null && e.createdAt <= known.at) return
+        emojiSets.update { it + (coord to EmojiSetCache(e.createdAt, EmojiListEdit.emojis(e.tags).map { c -> listOf(c.shortcode, c.url) })) }
+        saveEmojiSets()
+        scheduleEmojiRebuild()
+    }
 
-    /** NIP-30 `["emoji", shortcode, url]` タグを custom_emoji へ upsert。 */
-    private fun importEmojiTags(e: NostrEvent) {
+    /** [#1049] 届いている絵文字セットの控え 1 件（[at] = その版の created_at、[emojis] = [shortcode, url] をセットの中の順で）。 */
+    @kotlinx.serialization.Serializable
+    private data class EmojiSetCache(val at: Long = 0L, val emojis: List<List<String>> = emptyList())
+
+    /**
+     * [#1049] 自分の絵文字リストが参照しているセットの控え（座標 `30030:<pubkey>:<d>` → 中身）。KV に保存して起動時に復元する。
+     * リストの順に並べるには、リストのタグ（[emojiListRep]）とセットの中身の両方が要る。
+     */
+    private val emojiSets = MutableStateFlow<Map<String, EmojiSetCache>>(emptyMap())
+    private val emojiSetsSerializer = MapSerializer(String.serializer(), EmojiSetCache.serializer())
+
+    private fun saveEmojiSets() = putSettingAsync(EMOJI_SETS_KEY, json.encodeToString(emojiSetsSerializer, emojiSets.value))
+
+    private fun restoreEmojiSets() {
+        val raw = q.getSetting(EMOJI_SETS_KEY).executeAsOneOrNull() ?: return
+        emojiSets.value = runCatching { json.decodeFromString(emojiSetsSerializer, raw) }.getOrDefault(emptyMap())
+    }
+
+    /**
+     * [#1049] custom_emoji 表を、絵文字リストの順（[CustomEmojiOrder]）に入れ直す。並べ替えない。
+     * 参照しているセットがまだ届いていないあいだ（列を足す前の DB・ログイン直後）は、表に残っている絵文字を消さずに
+     * 末尾に今の順で残す（届いた時点で正しい位置に入る）。全部届いていれば、表はリストとセットの中身だけになる。
+     *
+     * 必ず [relayDispatcher] の上で呼ぶ（取り込みの中からは [scheduleEmojiRebuild]）。取り込みのトランザクションの
+     * 中で入れ子にすると、Desktop（スレッドごとに接続を持つ）では設定の保存と書き込みがぶつかったときに
+     * 取り込みごと巻き戻る。読むのはトランザクションの外、トランザクションは書き込みから始める
+     * （読んでから書くと、他の書き込みと重なったときに待てずに失敗する）。
+     */
+    private fun rebuildCustomEmojis() {
+        val built = CustomEmojiOrder.build(
+            emojiListRep.tags,
+            emojiSets.value.mapValues { (_, set) -> set.emojis.filter { it.size >= 2 }.map { CustomEmoji(it[0], it[1]) } },
+        )
+        val current = q.allCustomEmojis().executeAsList().map { CustomEmoji(it.shortcode, it.image_url) }
+        val listed = built.emojis.map { it.shortcode }.toSet()
+        val next = built.emojis + (if (built.missing) current.filter { it.shortcode !in listed } else emptyList())
+        // 変わっていなければ書かない（セットが届くたびに一覧を流し直さない）。
+        if (current == next) return
         val now = currentUnixTime()
-        e.tags.filter { it.size >= 3 && it[0] == "emoji" && it[1].isNotBlank() && it[2].isNotBlank() }
-            .forEach { q.upsertCustomEmoji(it[1], it[2], now) }
+        q.transaction {
+            q.clearCustomEmojis()
+            next.forEachIndexed { i, e -> q.upsertCustomEmoji(e.shortcode, e.url, now, i.toLong()) }
+        }
+    }
+
+    /** [#1049] 取り込みの中から: 並べ直しを [relayDispatcher] に回す（失敗したら少し待ってやり直す）。 */
+    private fun scheduleEmojiRebuild() {
+        scope.launch(relayDispatcher) {
+            repeat(3) { attempt ->
+                if (runCatching { rebuildCustomEmojis() }.isSuccess) return@launch
+                delay(300L * (attempt + 1))
+            }
+        }
     }
 
     /** 自分の kind:3 から p タグ（フォロー先）を取り出す。古い版は無視（created_at で判定）。 */
@@ -7655,6 +7721,7 @@ class EventRepository(
 
 
         const val EMOJI_LIST_TAGS_KEY = "emoji_list_tags"
+        const val EMOJI_SETS_KEY = "emoji_sets"   // [#1049] 参照している絵文字セット（kind:30030）の控え
         const val EMOJI_MAKER_LAST = "emoji_maker_last"   // [#834] 絵文字作成フォームの前回の設定（端末ごと・同期しない）
         const val NICKNAMES_KEY = "nicknames_tags"         // [#1040] 復号したニックネームのタグ + created_at（OwnListBackup）
         const val PUBLIC_CHATS_KEY = "public_chats_tags"   // [#421] kind:10005 の生タグ + created_at（OwnListBackup）

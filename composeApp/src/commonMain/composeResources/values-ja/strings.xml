@@ -678,6 +678,7 @@
     <string name="picker_custom">カスタム</string>
     <string name="picker_emoji">絵文字</string>
     <string name="picker_recent">最近</string>
+    <string name="picker_popular">定番</string>
     <string name="picker_custom_emoji">カスタム絵文字</string>
     <string name="zap_desc_fmt">%1$s へ投げ銭します。金額を選び、ウォレットで支払ってください。</string>
     <string name="zap_custom_amount">カスタム額 (sats)</string>

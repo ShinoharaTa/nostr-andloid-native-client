@@ -712,22 +712,22 @@ clearUsedEmojis:
 DELETE FROM used_emoji;
 
 -- ============ custom_emoji: NIP-51 自分の絵文字リスト（kind:10030 + 参照 kind:30030） ============
--- shortcode→画像URL。リスト/セット受信のたびに upsert。鍵切替で全消し（アカウント別）。
+-- shortcode→画像URL。鍵切替で全消し（アカウント別）。
+-- [#1049] position = 絵文字リストの順（kind:10030 のタグの順。a タグはその位置にセットの絵文字が入る）。
+-- リストかセットが届くたびに、順番どおりに入れ直す（EventRepository.rebuildCustomEmojis）。
 CREATE TABLE custom_emoji (
     shortcode  TEXT NOT NULL PRIMARY KEY,
     image_url  TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    position   INTEGER NOT NULL DEFAULT 0
 );
 
 upsertCustomEmoji:
-INSERT OR REPLACE INTO custom_emoji(shortcode, image_url, updated_at) VALUES (?, ?, ?);
+INSERT OR REPLACE INTO custom_emoji(shortcode, image_url, updated_at, position) VALUES (?, ?, ?, ?);
 
--- [#287] 絵文字エディタでリストから外したときの削除。
-deleteCustomEmoji:
-DELETE FROM custom_emoji WHERE shortcode = ?;
-
+-- [#1049] 並べ替えない（リストの順）。position が同じ行（列を足す前から残っている行）だけ shortcode 順。
 allCustomEmojis:
-SELECT * FROM custom_emoji ORDER BY shortcode ASC;
+SELECT * FROM custom_emoji ORDER BY position ASC, shortcode ASC;
 
 clearCustomEmojis:
 DELETE FROM custom_emoji;
