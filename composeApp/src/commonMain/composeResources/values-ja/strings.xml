@@ -289,6 +289,14 @@
     <string name="cat_public_chat">パブリックチャットの発言</string>
     <string name="feed_chat_in_channel_fmt">#%1$s で発言</string>
     <string name="feed_chat_in_channel_unknown">チャットで発言</string>
+    <string name="chat_hide_in_following">このチャットをフォロー中に出さない</string>
+    <string name="chat_following_hide">フォロー中に出さない</string>
+    <string name="chat_following_show">フォロー中に出す</string>
+    <string name="chat_following_hidden_toast_fmt">「%1$s」の発言をフォロー中に出さないようにしました</string>
+    <string name="chat_following_shown_toast_fmt">「%1$s」の発言をフォロー中に出すようにしました</string>
+    <string name="hidden_chats_title">フォロー中に出さないパブリックチャット</string>
+    <string name="hidden_chats_desc">ここにあるチャットの発言は、フォロー中のタイムラインに出しません。ルームは今までどおり開けます。この端末だけの設定で、ミュートリストには入りません。</string>
+    <string name="hidden_chats_empty">ありません。フォロー中に出ている発言の ⋯ か、ルームの ⋯ から追加できます。</string>
     <string name="col_width">カラム幅</string>
     <string name="width_narrow">狭</string>
     <string name="width_default">標準</string>
