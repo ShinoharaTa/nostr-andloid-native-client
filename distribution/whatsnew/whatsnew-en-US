@@ -1,9 +1,10 @@
-- Status button: set a one-line status, or share what you're listening to (Now Playing) as a status or a post
-- Yo (nostr-yo): shows in notifications, Yo back, send from a profile, pick the emoji
-- Request deletion of your own public chat messages
-- Choose the nostrconnect relay
-- Fixed timeline rows disappearing; read-aloud skips old posts
-- No reconnecting in the background (Android)
+- Nicknames: give anyone a name only you can see (profile ⋯). Synced across your devices
+- "Japanese" column: add from Add column → Global (posts with kana, plus people you follow)
+- Follow buttons show "Working" until done; buttons in follow lists
+- Choose where the status button goes (Settings → Display)
+- Status and Now Playing
+- Yo (nostr-yo) in notifications
+- Request deletion of your own chat messages
 - Read aloud (ZEN-TTS)
 - Block and report from ⋯
 - Pick a wallet on each zap
