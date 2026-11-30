@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { UI_SCALE_FACTOR, useThemePrefs } from "../features/theme/themePrefs";
 import { HOVER_FINE_QUERY, isHoverCapable } from "./platform";
+import { singleColumnNavStore } from "./singleColumnNav";
 
 export type LayoutMode = "compact" | "rail" | "expanded";
 
@@ -79,16 +80,21 @@ function subscribe(onChange: () => void): () => void {
   const unsubscribeCompact = subscribeAtBreakpoint(COMPACT_BREAKPOINT_DP, onChange);
   const unsubscribeExpanded = subscribeAtBreakpoint(EXPANDED_BREAKPOINT_DP, onChange);
   const unsubscribeHover = subscribeHoverCapable(onChange);
+  // [#1058] シングルカラムのナビゲーションの設定が変わったら決め直す
+  const unsubscribeNav = singleColumnNavStore.subscribe(onChange);
   return () => {
     unsubscribeCompact();
     unsubscribeExpanded();
     unsubscribeHover();
+    unsubscribeNav();
   };
 }
 
 function getSnapshot(): LayoutMode {
   if (!isHoverCapable() && !getMatchesAtBreakpoint(COMPACT_BREAKPOINT_DP)) return "compact";
-  if (!getMatchesAtBreakpoint(EXPANDED_BREAKPOINT_DP)) return "rail";
+  // [#1058] シングルカラムで、設定が「下のバー」なら左のレールにしない（内容は compact と rail で同じ）
+  if (!getMatchesAtBreakpoint(EXPANDED_BREAKPOINT_DP))
+    return singleColumnNavStore.getState().nav === "bottom" ? "compact" : "rail";
   return "expanded";
 }
 
@@ -96,6 +102,7 @@ function getSnapshot(): LayoutMode {
  * [#661] 器の切替（3 段階）。判定はここ 1 か所だけ。CSS はメディアクエリを使わず、data-layout 属性で
  * 切り替える。matchMedia が無い環境（jsdom 等）は常に compact。
  * - compact: ホバー無し かつ 幅 < 600 × uiScale → タブ列 + ページャ + 下部ナビ
+ *   （[#1058] 設定「シングルカラムのナビゲーション」が「下のバー」なら、rail になる幅・端末でも compact）
  * - rail: それ以外で、幅 < 「レール + カラム M×3 + ガター2本」× uiScale → 左レール + 1 カラム
  *   （内容は compact と同じタブ列 + ページャ。ホバーできる端末は幅を問わずここ以上になる）
  * - expanded: 幅がその閾値以上 → 左レール + 横並びのデッキ + 中央のオーバーレイ
