@@ -9,6 +9,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.outlined.Person
@@ -32,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import app.nostrdeck.data.SampleData
 import app.nostrdeck.i18n.stringResource
+import app.nostrdeck.model.StatusButtonPlace
 import app.nostrdeck.nostr.RelayConn
 import app.nostrdeck.nostr.RelayConnState
 import app.nostrdeck.state.DeckState
@@ -55,6 +57,7 @@ import nostr_deck_client.composeapp.generated.resources.section_relays
 import nostr_deck_client.composeapp.generated.resources.section_signer
 import nostr_deck_client.composeapp.generated.resources.section_wallet
 import nostr_deck_client.composeapp.generated.resources.settings_title
+import nostr_deck_client.composeapp.generated.resources.status_edit_title
 import nostr_deck_client.composeapp.generated.resources.tile_profile
 import org.jetbrains.compose.resources.StringResource
 
@@ -77,6 +80,9 @@ import org.jetbrains.compose.resources.StringResource
 internal enum class AccountMenuItem(val label: StringResource, val icon: ImageVector, val section: String? = null) {
     // よく使う（設定の一覧には並べず、ここからだけ開く）
     PROFILE(Res.string.tile_profile, Icons.Outlined.Person),
+    // [#1044] 置き場所の設定が「自分のアイコンのメニュー」のときだけ出す（[accountMenuItems]）。
+    // ボタンの顔の絵（Mood）は下の「絵文字」と同じなので、ここでは別の絵にする。
+    STATUS(Res.string.status_edit_title, Icons.Outlined.EditNote),
     DM(Res.string.nav_dm, Icons.Outlined.MailOutline),
     FAVS(Res.string.section_favs, Icons.Outlined.StarBorder, "favs"),
     BOOKMARKS(Res.string.section_bookmarks, Icons.Outlined.BookmarkBorder, "bookmarks"),
@@ -93,6 +99,13 @@ internal enum class AccountMenuItem(val label: StringResource, val icon: ImageVe
 /** [#806] 直後に区切り線を引く項目（よく使う / 絵文字・ハッシュタグ・リレー / 設定 / ログアウト の境目）。 */
 internal val AccountMenuItem.endsGroup: Boolean
     get() = this == AccountMenuItem.MUTE || this == AccountMenuItem.RELAYS || this == AccountMenuItem.SETTINGS
+
+/**
+ * [#1044] メニューに出す項目（表示順）。「ステータスを更新」は、置き場所の設定がメニューのときだけ出す
+ * （ボタンで開く人のメニューは増やさない）。
+ */
+internal fun accountMenuItems(place: StatusButtonPlace): List<AccountMenuItem> =
+    AccountMenuItem.entries.filter { it != AccountMenuItem.STATUS || place == StatusButtonPlace.MENU }
 
 /** [#794] 項目に出す件数（0 なら出さない）。未読 DM の件数は「DM」にだけ出す。 */
 internal fun AccountMenuItem.badgeCount(dmUnread: Int): Int = if (this == AccountMenuItem.DM) dmUnread else 0
@@ -113,6 +126,8 @@ internal fun DeckState.onAccountIconClick(me: String?, openMenu: () -> Unit) {
 internal fun DeckState.openFromAccountMenu(item: AccountMenuItem, me: String) {
     when (item) {
         AccountMenuItem.PROFILE -> openProfile(me)
+        // [#1044] 右下・レールのボタンと同じ画面を開く（いまの画面はそのまま）。
+        AccountMenuItem.STATUS -> showStatusEditor = true
         // 常に DM（会話一覧。開いていた会話はそのまま）。
         AccountMenuItem.DM -> { clearDetail(); navDest = NavDest.DM }
         AccountMenuItem.SETTINGS -> openSettingsHub()
@@ -179,7 +194,7 @@ internal fun AccountMenu(
  */
 @Composable
 internal fun ColumnScope.AccountMenuItems(conns: List<RelayConn>, dmUnread: Int, onSelect: (AccountMenuItem) -> Unit) {
-    AccountMenuItem.entries.forEach { item ->
+    accountMenuItems(StatusButtonSetting.place).forEach { item ->
         when (item) {
             AccountMenuItem.DM -> {
                 val dmBadge = item.badgeCount(dmUnread)

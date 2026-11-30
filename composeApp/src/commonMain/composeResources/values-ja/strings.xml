@@ -206,6 +206,10 @@
     <string name="status_ref_article">記事を見る</string>
     <string name="status_ref_open">開く</string>
     <string name="status_edit_title">ステータスを更新</string>
+    <string name="status_place_title">ステータスの更新ボタン</string>
+    <string name="status_place_desc">「ステータスを更新」をどこから開くかを選びます。「自分のアイコンのメニュー」にすると、ボタンを出さず、自分のアイコンを押して開くメニューに項目を出します。</string>
+    <string name="status_place_button">投稿ボタンの上</string>
+    <string name="status_place_menu">自分のアイコンのメニュー</string>
     <string name="status_edit_desc">プロフィールやステータスのカラムに出る、ひとことです。公開されます。</string>
     <string name="status_edit_placeholder">いま何してる？</string>
     <string name="status_edit_expiry">期限</string>

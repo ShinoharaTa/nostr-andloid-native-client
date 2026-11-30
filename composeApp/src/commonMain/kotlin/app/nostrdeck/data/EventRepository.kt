@@ -518,6 +518,7 @@ class EventRepository(
         loadPendingBlocks()   // [#951]
         discardDeveloperOutbox()   // [#961]
         loadYoStyle()   // [#1024]
+        loadStatusButtonPlace()   // [#1044]
         loadYoEmojiUrl()   // [#1024]
         loadNyanMode()   // [#378]
         loadTimeDisplay()   // [#930]
@@ -6032,6 +6033,19 @@ class EventRepository(
         yoStyleState.value = app.nostrdeck.model.YoStyle.fromId(q.getSetting(YO_STYLE_KEY).executeAsOneOrNull())
     }
 
+    // ---- [#1044] 「ステータスを更新」をどこから開くか（投稿ボタンの上 / 自分のアイコンのメニュー。既定はボタン）----
+    // 端末ローカル設定（Yo の見た目と同じく、SettingsSync ホワイトリストには入れない）。
+    private val statusButtonPlaceState = MutableStateFlow(app.nostrdeck.model.StatusButtonPlace.BUTTON)
+    fun statusButtonPlaceFlow(): StateFlow<app.nostrdeck.model.StatusButtonPlace> = statusButtonPlaceState
+    fun setStatusButtonPlace(place: app.nostrdeck.model.StatusButtonPlace) {
+        statusButtonPlaceState.value = place
+        putSettingAsync(STATUS_BUTTON_PLACE_KEY, place.id)
+    }
+    private fun loadStatusButtonPlace() {
+        statusButtonPlaceState.value =
+            app.nostrdeck.model.StatusButtonPlace.fromId(q.getSetting(STATUS_BUTTON_PLACE_KEY).executeAsOneOrNull())
+    }
+
     // ---- [#1024] Yo に付ける絵文字の画像（標準は nostr-yo の絵。自分のカスタム絵文字に替えられる）----
     // 端末ローカル設定。値は画像の URL（ショートコードは Yo の決まりで `yo` のまま）。使えない URL は標準に戻す。
     private val yoEmojiUrlState = MutableStateFlow(Yo.IMAGE_URL)
@@ -7405,6 +7419,7 @@ class EventRepository(
         const val BOLD_TEXT_KEY = "appearance_bold_text"   // [#327]       // [#appearance] 表示サイズ（s/m/l）
         const val DEVELOPER_MODE_KEY = "developer_mode"   // [#351]
         const val YO_STYLE_KEY = "ui:yo_style"   // [#1024] Yo の通知の見た目（block/color）
+        const val STATUS_BUTTON_PLACE_KEY = "ui:status_button_place"   // [#1044] ステータスの更新の入口（button/menu）
         const val YO_EMOJI_URL_KEY = "ui:yo_emoji_url"   // [#1024] Yo に付ける絵文字の画像の URL
         const val NYAN_MODE_KEY = "ui:nyan_mode"   // [#378] にゃにゃにゃウイルス（off/self/all）
         const val TIME_DISPLAY_KEY = "ui:time_display"   // [#930] 時刻の表示（relative/absolute/absolute_seconds）
