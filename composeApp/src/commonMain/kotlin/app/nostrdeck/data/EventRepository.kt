@@ -54,8 +54,6 @@ import app.nostrdeck.model.ContentLang
 import app.nostrdeck.model.ColumnRenderer
 import app.nostrdeck.model.ColumnSpec
 import app.nostrdeck.model.CustomEmoji
-import app.nostrdeck.model.HiddenChat
-import app.nostrdeck.model.HiddenChats
 import app.nostrdeck.model.EmojiListEdit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.async
@@ -70,6 +68,8 @@ import app.nostrdeck.model.ImageCompressionPrefs
 import app.nostrdeck.model.VideoCompressionPrefs
 import app.nostrdeck.model.DmConversation
 import app.nostrdeck.model.DmSource
+import app.nostrdeck.model.HiddenChat
+import app.nostrdeck.model.HiddenChats
 import app.nostrdeck.model.MuteMatcher
 import app.nostrdeck.model.MuteCategory
 import app.nostrdeck.model.EmbedPrefs
