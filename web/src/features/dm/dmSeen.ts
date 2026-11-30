@@ -80,6 +80,27 @@ export function markSeen(me: string, peer: string, newestFromPeer: number, now =
   write(me, { first: state.first, peers });
 }
 
+/**
+ * 未読のある会話をすべて既読にする（#1054。ネイティブ markAllDmSeen）。「フォロー中」も「その他」もまとめて。
+ * 基準は markSeen と同じ（「今」と相手の最新の発言の大きい方）。既読にした会話の数を返す。
+ * me の既読を読み込んでいなければ何もしない。
+ */
+export function markAllSeen(
+  me: string,
+  conversations: readonly { peer: string; unread: number; lastIncomingAt: number }[],
+  now = unixNow(),
+): number {
+  const state = useDmSeen.getState();
+  if (state.me !== me) return 0;
+  const unread = conversations.filter((c) => c.unread > 0);
+  if (unread.length === 0) return 0;
+  const peers = { ...state.peers };
+  for (const c of unread) peers[c.peer] = Math.max(now, c.lastIncomingAt, peers[c.peer] ?? 0);
+  useDmSeen.setState({ peers });
+  write(me, { first: state.first, peers });
+  return unread.length;
+}
+
 /** 保存値を消す（ログアウト・アカウントの切り替え。誰と DM しているかを残さない） */
 export function clearSeen(me: string): void {
   try {

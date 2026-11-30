@@ -1,5 +1,5 @@
 import { npubEncode } from "nostr-tools/nip19";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { parseProfileRef } from "../../app/overlays/refs";
 import { useT } from "../../i18n";
@@ -12,7 +12,7 @@ import { type Channel, ensureChannels, useChannel, useChannels } from "../chat/c
 import { channelHref } from "../chat/chatMessage";
 import { pinRoom, usePinnedRoomIds } from "../chat/pin";
 import { useMuteMatcher } from "../mute/muteList";
-import { ConversationList } from "./ConversationList";
+import { ConversationList, type DmTab } from "./ConversationList";
 import { ConversationView } from "./ConversationView";
 import { startDecrypting } from "./dmService";
 import styles from "./MessagesScreen.module.css";
@@ -51,6 +51,9 @@ function DmPanes({ mode }: { mode: LayoutMode }) {
   const { peer: param } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  // [#1054] 一覧で開いているタブ（undefined = まだ選んでいない）。スマホ幅では会話を開くと一覧がアンマウントされるので、
+  // ここで持って、会話から戻っても同じタブを開く。メッセージ画面を離れたら消える（次は「フォロー中」から）
+  const [tab, setTab] = useState<DmTab | undefined>(undefined);
   // undefined = 未選択、null = 読めない
   const peer = useMemo(
     () => (param === undefined ? undefined : (parseProfileRef(param)?.pubkey ?? null)),
@@ -89,7 +92,7 @@ function DmPanes({ mode }: { mode: LayoutMode }) {
     return (
       <div className={styles.single}>
         {peer === undefined ? (
-          <ListPane selectedPeer={null} onSelect={select} />
+          <ListPane selectedPeer={null} onSelect={select} tab={tab} onTabChange={setTab} />
         ) : (
           <ConversationPane peer={peer} onBack={back} />
         )}
@@ -99,7 +102,7 @@ function DmPanes({ mode }: { mode: LayoutMode }) {
   return (
     <div className={styles.twoPane}>
       <div className={styles.listPane}>
-        <ListPane selectedPeer={peer ?? null} onSelect={select} />
+        <ListPane selectedPeer={peer ?? null} onSelect={select} tab={tab} onTabChange={setTab} />
       </div>
       <div className={styles.detailPane}>
         {peer === undefined ? (
@@ -112,7 +115,17 @@ function DmPanes({ mode }: { mode: LayoutMode }) {
   );
 }
 
-function ListPane({ selectedPeer, onSelect }: { selectedPeer: string | null; onSelect(peer: string): void }) {
+function ListPane({
+  selectedPeer,
+  onSelect,
+  tab,
+  onTabChange,
+}: {
+  selectedPeer: string | null;
+  onSelect(peer: string): void;
+  tab: DmTab | undefined;
+  onTabChange(tab: DmTab): void;
+}) {
   const t = useT();
   return (
     <div className={styles.list}>
@@ -124,6 +137,8 @@ function ListPane({ selectedPeer, onSelect }: { selectedPeer: string | null; onS
           showBanners
           showNewRow
           scope="tabs"
+          tab={tab}
+          onTabChange={onTabChange}
         />
       </div>
     </div>

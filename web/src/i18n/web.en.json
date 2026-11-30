@@ -52,6 +52,8 @@
   "web_dm_banner_paused": "Decryption paused (the signing request was rejected or got no response)",
   "web_dm_banner_resume": "Resume",
   "web_dm_cannot_send": "You can’t send DMs with this login method",
+  "web_dm_mark_all_read": "Mark all as read",
+  "web_dm_marked_all_read": "Marked all as read",
   "web_dm_new_peer_label": "Recipient’s npub or hex",
   "web_dm_no_nip04": "This extension doesn’t support NIP-04, so this message can’t be sent",
   "web_dm_no_nip44": "This extension doesn’t support NIP-44, so this message can’t be sent",
