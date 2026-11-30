@@ -20,6 +20,9 @@ import {
 } from "../../ui/icons";
 import { MenuButton } from "../../ui/MenuButton";
 import { showToast } from "../../ui/toast";
+import { useChatChannelName } from "../chat/ChatChannelLine";
+import { channelIdOf } from "../chat/chatMessage";
+import { toggleChatHiddenWithToast, useIsChatHidden } from "../chat/hiddenChats";
 import { openCompose } from "../compose/composeStore";
 import { ACTION_BUTTON_CLASS, ActionButton } from "../compose/NoteFooter";
 import { OwnListError, toggleBookmark, togglePinned, useIsBookmarked, useIsPinned } from "../lists/ownLists";
@@ -343,6 +346,10 @@ export function NoteMoreMenu({ event }: { event: NostrEvent }) {
   const [dialog, setDialog] = useState<"unfollow" | "mute" | "block" | "delete" | "report" | "json" | null>(
     null,
   );
+  // [#1062] パブリックチャットの発言なら、そのチャットをフォロー中に出さないようにできる（このブラウザだけの設定）
+  const chatId = event.kind === 42 ? channelIdOf(event) : null;
+  const chatName = useChatChannelName(event.kind === 42 ? event : null);
+  const chatHidden = useIsChatHidden(chatId);
 
   function follow(action: "follow" | "unfollow") {
     if (!me) return;
@@ -414,6 +421,10 @@ export function NoteMoreMenu({ event }: { event: NostrEvent }) {
     nevent: links.nevent,
     developerMode,
     translationVisible: canTranslate ? (translation?.visible ?? false) : null,
+    hideChat:
+      chatId !== null && !chatHidden
+        ? () => toggleChatHiddenWithToast(chatId, chatName === "" ? null : chatName, true)
+        : null,
     on: {
       follow: () => follow("follow"),
       unfollow: () => setDialog("unfollow"),

@@ -7,6 +7,7 @@ import { publishEvent } from "../../nostr/publish";
 import { currentSigner, useSession } from "../../signer/session";
 import { createCipherSigner } from "../../test/cipherSigner";
 import { useToast } from "../../ui/toast";
+import { HIDDEN_CHATS_KEY, reloadHiddenChatsForTest, setChatHiddenFromFollowing } from "../chat/hiddenChats";
 import { blockNoticeText, notifyDeveloper } from "../mute/developerNotice";
 import { EMPTY_MUTE_LIST, type MuteList, setMuteList } from "../mute/muteList";
 import { addMuteWord, MuteListError, saveMuteList } from "../mute/muteSync";
@@ -63,6 +64,8 @@ beforeEach(() => {
 
 afterEach(() => {
   setMuteList(null);
+  localStorage.removeItem(HIDDEN_CHATS_KEY);
+  reloadHiddenChatsForTest();
   useToast.setState({ queue: [] });
   useSession.setState({ status: "loading", method: null, pubkey: null });
 });
@@ -318,4 +321,34 @@ it("ワードの追加は表示している版の id を付けてその場で発
   await user.click(screen.getByRole("button", { name: "追加" }));
   expect(addMuteWord).toHaveBeenCalledWith(me, "/^buy/", "shown-version");
   await waitFor(() => expect(useToast.getState().queue).toContain("ミュートワードを追加しました"));
+});
+
+it("[#1062] フォロー中に出さないパブリックチャット: ミュートリストが読めていなくても出し、「フォロー中に出す」で外す", async () => {
+  const cats = "1".repeat(64);
+  const dogs = "2".repeat(64);
+  render(<MuteSection />);
+  const section = screen.getByRole("region", { name: "フォロー中に出さないパブリックチャット" });
+  expect(within(section).getByRole("heading")).toHaveTextContent(
+    "フォロー中に出さないパブリックチャット (0)",
+  );
+  expect(within(section).getByText(/ありません。/)).toBeInTheDocument();
+  expect(within(section).getByText(/このブラウザだけの設定/)).toBeInTheDocument();
+
+  act(() => {
+    setChatHiddenFromFollowing(cats, "ねこ部屋", true);
+    setChatHiddenFromFollowing(dogs, null, true);
+  });
+  expect(within(section).getByRole("heading")).toHaveTextContent("(2)");
+  expect(
+    within(section)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(["#ねこ部屋フォロー中に出す", "#22222222…フォロー中に出す"]);
+
+  await userEvent.click(within(section).getAllByRole("button", { name: "フォロー中に出す" })[0]);
+  expect(within(section).getAllByRole("listitem")).toHaveLength(1);
+  expect(JSON.parse(localStorage.getItem(HIDDEN_CHATS_KEY) ?? "null")).toEqual([{ id: dogs, name: "" }]);
+  // ミュートリスト（kind:10000）は発行しない
+  expect(vi.mocked(saveMuteList)).not.toHaveBeenCalled();
+  expect(vi.mocked(publishEvent)).not.toHaveBeenCalled();
 });
