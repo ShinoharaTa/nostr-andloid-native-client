@@ -1041,4 +1041,14 @@
     <string name="speech_style_reset">標準に戻す</string>
     <string name="speech_style_hint">試聴は、選んでいる話し方で読みます。読み上げ中に変えたときは、次の投稿から変わります。</string>
     <string name="speech_legacy_removed">読み上げのエンジンを新しくしました。前の声のデータは使えなくなったので消しました。使う声をもう一度ダウンロードしてください。</string>
+    <!-- [#1040] ニックネーム（相手に付ける、自分だけに見える呼び名） -->
+    <string name="nick_set">ニックネームを付ける</string>
+    <string name="nick_change">ニックネームを変える</string>
+    <string name="nick_dialog_title">ニックネーム</string>
+    <string name="nick_dialog_desc_fmt">%1$s さんに、自分だけに見える呼び名を付けます。ほかの人には見えません。空にして保存すると消えます。</string>
+    <string name="nick_placeholder">ニックネーム</string>
+    <string name="nick_saved">ニックネームを保存しました</string>
+    <string name="nick_removed">ニックネームを消しました</string>
+    <string name="nick_unsupported">この署名方法では、ニックネームを保存できません（暗号化に対応していません）</string>
+    <string name="nick_failed">ニックネームを保存できませんでした。通信状態を確認して、もう一度試してください。</string>
 </resources>

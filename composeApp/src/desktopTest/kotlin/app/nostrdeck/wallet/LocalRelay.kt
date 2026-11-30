@@ -31,6 +31,9 @@ class LocalRelay {
     private val lock = Any()
     private var server: EmbeddedServer<*, *>? = null
 
+    /** 受け取って保持しているイベント（受け取った順）。発行された中身をテストから確かめる。 */
+    fun stored(): List<JsonObject> = synchronized(lock) { events.toList() }
+
     /** `ws://127.0.0.1:<port>`。[start] 後に決まる。 */
     var url: String = ""
         private set

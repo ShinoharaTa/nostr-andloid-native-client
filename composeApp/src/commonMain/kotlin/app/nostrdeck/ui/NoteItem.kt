@@ -863,11 +863,10 @@ internal fun DefaultReactionButton(content: String, active: Boolean, onClick: ()
 private fun NoteMetaLine(note: NoteUi, authorTap: Modifier, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.Bottom) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
-            Text(
-                note.author.name, color = DeckColors.Text,
-                fontSize = DeckType.Sub, fontWeight = DeckWeight.Name,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).then(authorTap),
+            // [#1040] ニックネームがあれば「ニックネーム 元の名前」。幅が足りなければ元の名前から省く。
+            ProfileNameText(
+                note.author.name, note.author.realName,
+                modifier = Modifier.weight(1f, fill = false), nameModifier = authorTap,
             )
             Spacer(Modifier.width(DeckSpace.Xs))
             Text(

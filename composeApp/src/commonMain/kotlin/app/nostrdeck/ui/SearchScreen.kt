@@ -394,11 +394,7 @@ private fun SearchUserRow(profile: app.nostrdeck.model.Profile, onClick: () -> U
         Avatar(profile.name.ifBlank { profile.pubkey }, profile.pictureUrl, size = 40.dp)
         Spacer(Modifier.width(DeckSpace.Sm))
         Column(Modifier.weight(1f)) {
-            Text(
-                profile.name.takeIf { it.isNotBlank() } ?: profile.pubkey.take(10),
-                color = DeckColors.Text, fontSize = DeckType.Sub, fontWeight = DeckWeight.Name,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            ProfileNameText(profile)   // [#1040] ニックネームがあれば元の名前を添える
             profile.handle.takeIf { it.isNotBlank() }?.let {
                 Text(Nip05Display.label(it), color = DeckColors.Text3, fontSize = DeckType.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)   // [#931]
             }

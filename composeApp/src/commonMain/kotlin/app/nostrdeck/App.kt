@@ -104,6 +104,9 @@ fun App(
         // 本文メンション(@npub…)解決用の pubkey→name マップを供給（実データ時のみ）。
         val names by (repository?.profileNames()?.collectAsState(emptyMap<String, String>())
             ?: remember { mutableStateOf(emptyMap<String, String>()) })
+        // [#1040] 自分が付けたニックネーム（DB の行をじかに描く画面が引く）
+        val nicknames by (repository?.nicknamesFlow()?.collectAsState()
+            ?: remember { mutableStateOf(emptyMap<String, String>()) })
         // 本文リンクのタップ遷移: @→プロフィール / #→ハッシュタグカラム / note・nevent→スレッド
         // （[#791] パブリックチャットの kind:40/42 はルームを重ねる）。
         val navScope = rememberCoroutineScope()
@@ -319,6 +322,7 @@ fun App(
         CompositionLocalProvider(
             LocalRepository provides repository,
             LocalProfileNames provides names,
+            app.nostrdeck.ui.LocalNicknames provides nicknames,
             LocalNoteNav provides noteNav,
             LocalDensity provides scaledDensity,
             LocalDeckDensity provides scaledDensity,

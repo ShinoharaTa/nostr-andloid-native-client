@@ -36,7 +36,7 @@ class NowPlayingStatusTest {
         try {
             SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(secret) }))
             val db = createDatabase(DriverFactory(File.createTempFile("now-playing-status", ".db").apply { deleteOnExit() }))
-            val repo = EventRepository(db, scope, listOf(relay.url))
+            val repo = EventRepository(db, scope, listOf(relay.url), indexerRelays = emptyList())
             repo.start()
             val me = withTimeout(5_000) { repo.loggedInPubkey().first { it != null } }!!
             suspend fun status(type: UserStatuses.Type) =

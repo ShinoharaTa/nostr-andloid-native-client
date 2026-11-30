@@ -15,6 +15,12 @@ val LocalRepository = staticCompositionLocalOf<EventRepository?> { null }
 val LocalProfileNames = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
 
 /**
+ * [#1040] 自分が付けたニックネーム（pubkey(hex)→ニックネーム）。Repository が組み立てる Profile には反映済み
+ * （[app.nostrdeck.model.Profile.realName]）。DB の行をじかに描く画面（ユーザーの一覧など）がこれを引く。
+ */
+val LocalNicknames = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
+
+/**
  * 本文内リンクのタップ遷移ハンドラ。@メンション→プロフィール / #タグ→ハッシュタグカラム /
  * note・nevent→スレッド（[#791] パブリックチャットの kind:40/42 はルーム）。
  * null（既定）ならリンクは強調表示のみでタップ不可（プレビュー用途）。
