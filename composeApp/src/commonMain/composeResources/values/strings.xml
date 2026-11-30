@@ -615,6 +615,8 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="note_repost">Repost</string>
     <string name="note_quote_repost">Quote repost</string>
     <string name="note_follow">Follow</string>
+    <string name="follow_pending">Working</string>
+    <string name="follow_failed">Couldn’t update your follows. Please try again.</string>
     <string name="note_unfollow">Unfollow</string>
     <string name="note_bookmark">Bookmark</string>
     <string name="note_unbookmark">Remove bookmark</string>

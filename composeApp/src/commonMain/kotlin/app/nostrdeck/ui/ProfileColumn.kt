@@ -148,7 +148,7 @@ private fun ProfileHeaderCard(
                     Nip05Handle(pubkey, it, fontSize = DeckType.Caption)
                 }
             }
-            FollowButton(isFollowing, onFollowToggle)
+            FollowButton(pubkey, isFollowing, onFollowToggle)
         }
         npub?.let {
             Spacer(Modifier.size(DeckSpace.Sm))
@@ -162,11 +162,4 @@ private fun ProfileHeaderCard(
     }
 }
 
-@Composable
-private fun FollowButton(isFollowing: Boolean, onClick: () -> Unit) {
-    if (isFollowing) {
-        DeckGhostButton(stringResource(Res.string.tpl_following), onClick = onClick)
-    } else {
-        DeckButton(stringResource(Res.string.note_follow), onClick = onClick)
-    }
-}
+

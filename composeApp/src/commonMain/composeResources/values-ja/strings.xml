@@ -612,6 +612,8 @@
     <string name="note_quote_repost">引用リポスト</string>
     <string name="note_follow">フォロー</string>
     <string name="note_unfollow">フォロー解除</string>
+    <string name="follow_pending">処理中</string>
+    <string name="follow_failed">フォローを更新できませんでした。もう一度試してください。</string>
     <string name="note_bookmark">ブックマーク</string>
     <string name="note_unbookmark">ブックマークを解除</string>
     <string name="note_pin_profile">プロフィールに固定</string>

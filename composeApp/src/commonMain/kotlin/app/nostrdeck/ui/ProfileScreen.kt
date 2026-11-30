@@ -239,9 +239,8 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
             emptyMap()
         }
 
-    val onFollowToggle: () -> Unit = {
-        scope.launch { if (following) repo?.unfollow(pubkey) else repo?.follow(pubkey) }
-    }
+    // [#1032] 切り替えは Repository に頼む（処理中の表示・二重押しの無視は FollowButton と Repository が持つ）
+    val onFollowToggle: () -> Unit = { repo?.setFollowing(pubkey, follow = !following) }
     val onAuthorClick: (String) -> Unit = { state.openProfile(it) }
     val onNoteClick: (NoteUi) -> Unit = { state.openThreadDetail(it.event.id) }
     val onReply: (NoteUi) -> Unit = { state.replyTo = it.event; state.showCompose = true }
@@ -799,7 +798,7 @@ private fun ProfileHeaderCard(
                     }
                 }
                 Spacer(Modifier.width(DeckSpace.Xs))
-                if (isMe) DeckGhostButton(stringResource(Res.string.edit), onClick = onEdit) else FollowButton(following, onFollowToggle)
+                if (isMe) DeckGhostButton(stringResource(Res.string.edit), onClick = onEdit) else FollowButton(pubkey, following, onFollowToggle)
             }
         }
         zoomUrl?.let { url -> Lightbox(listOf(url), 0) { zoomUrl = null } }
@@ -1101,15 +1100,6 @@ private fun ProfileBanner(url: String?, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-private fun FollowButton(following: Boolean, onClick: () -> Unit) {
-    if (following) {
-        DeckGhostButton(stringResource(Res.string.tpl_following), onClick = onClick)
-    } else {
-        DeckButton(stringResource(Res.string.note_follow), onClick = onClick)
-    }
-}
-
-@Composable
 private fun ProfileTabs(selected: ProfileTab, tabs: List<ProfileTab>, onSelect: (ProfileTab) -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(DeckColors.Surface),
@@ -1189,9 +1179,20 @@ private fun UserListScreen(
                 val profiles by remember(repo) {
                     repo?.profilesMapSampled() ?: kotlinx.coroutines.flow.flowOf(emptyMap())
                 }.collectAsState(emptyMap())
+                // [#1032] 行のフォローボタン用: 自分（自分の行には出さない。ログインしていなければ出さない）と、フォロー中の集合
+                val me by remember(repo) {
+                    repo?.loggedInPubkey() ?: kotlinx.coroutines.flow.flowOf<String?>(null)
+                }.collectAsState(null)
+                val followList by remember(repo) {
+                    repo?.followsFlow() ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+                }.collectAsState()
+                val followSet = remember(followList) { followList.toHashSet() }
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(pubkeys, key = { it }) { pk ->
-                        UserListRow(pk, profiles[pk], onClick = { onOpen(pk) })
+                        UserListRow(
+                            pk, profiles[pk], onClick = { onOpen(pk) },
+                            following = if (me == null || me == pk) null else pk in followSet,
+                        )
                         HorizontalDivider(color = DeckColors.Border)
                     }
                     // [#followers-oom] ページング: 続きがあり得る間だけ「さらに読み込む」を出す。
@@ -1219,9 +1220,17 @@ private fun UserListScreen(
     }
 }
 
-/** ユーザーリストの1行。プロフィール未取得なら表示されたときに kind:0 を要求する。 */
+/**
+ * ユーザーリストの1行。プロフィール未取得なら表示されたときに kind:0 を要求する。
+ * [#1032] [following] が null でなければ、右にフォローのボタンを出す（null = 自分の行・ログインしていない）。
+ */
 @Composable
-private fun UserListRow(pubkey: String, profile: app.nostrdeck.db.Profile?, onClick: () -> Unit) {
+private fun UserListRow(
+    pubkey: String,
+    profile: app.nostrdeck.db.Profile?,
+    onClick: () -> Unit,
+    following: Boolean? = null,
+) {
     val repo = LocalRepository.current
     // 可視化されたタイミングで取得を促す（バッチ REQ に乗るので大量でも先頭から順に埋まる）。
     androidx.compose.runtime.LaunchedEffect(pubkey) { if (profile == null) repo?.loadProfile(pubkey) }
@@ -1241,6 +1250,14 @@ private fun UserListRow(pubkey: String, profile: app.nostrdeck.db.Profile?, onCl
             profile?.handle?.takeIf { it.isNotBlank() }?.let {
                 Text(Nip05Display.label(it), color = DeckColors.Text3, fontSize = DeckType.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)   // [#931]
             }
+        }
+        if (following != null) {
+            Spacer(Modifier.width(DeckSpace.Sm))
+            // 一覧の行は、スクロール中に触って外してしまいやすいので、外す前に確かめる
+            FollowButton(
+                pubkey, following,
+                confirmUnfollowName = profile?.name?.takeIf { it.isNotBlank() } ?: pubkey.take(10),
+            )
         }
     }
 }

@@ -457,7 +457,7 @@ fun NoteItem(
                                 onClick = {
                                     moreMenu = false
                                     if (isFollowing) confirmUnfollow = true
-                                    else scope.launch { repo?.follow(note.event.pubkey) }
+                                    else repo?.setFollowing(note.event.pubkey, follow = true)   // [#1032] 処理中の 2 回目は無視される
                                 },
                             )
                         }
@@ -641,7 +641,7 @@ fun NoteItem(
           title = stringResource(Res.string.unfollow_title),
           text = stringResource(Res.string.unfollow_text_fmt, note.author.name),
           confirmLabel = stringResource(Res.string.unfollow_confirm), destructive = true,
-          onConfirm = { confirmUnfollow = false; scope.launch { repo?.unfollow(note.event.pubkey) } },
+          onConfirm = { confirmUnfollow = false; repo?.setFollowing(note.event.pubkey, follow = false) },
           onDismiss = { confirmUnfollow = false },
       )
   }
