@@ -477,6 +477,8 @@ fun rememberColumnMenuActions(spec: ColumnSpec, state: DeckState): ColumnMenuAct
     val dmShowOthers = if (isDm && repoForMenu != null) repoForMenu.dmShowOthersColumns().collectAsState().value else emptySet()
     // [#421] ルームのカラムだけ「参加する／参加をやめる」を出す。
     val joinItem = if (spec.kind == ColumnKind.CHANNEL_ROOM) rememberChannelJoinItem(spec.filter.channelId) else null
+    // [#1061] ルームのカラムだけ「フォロー中に出さない／出す」を出す。
+    val followingItem = if (spec.kind == ColumnKind.CHANNEL_ROOM) rememberChannelFollowingItem(spec.filter.channelId, spec.title) else null
     val index = state.columns.indexOfFirst { it.id == spec.id }
     // [#346] 並べ替えはモード側の実行係（同一フレームでスクロール補正＋FLIPアニメ）を優先。
     val reorder = LocalColumnReorder.current
@@ -497,7 +499,7 @@ fun rememberColumnMenuActions(spec: ColumnSpec, state: DeckState): ColumnMenuAct
         // [#772] ステータスカラムだけ「表示」（すべて / Now Playing / ステータス）を出す。
         statusType = if (isStatus && repoForMenu != null) repoForMenu.columnStatusTypesFlow().collectAsState().value[spec.id] else null,
         onSetStatusType = if (isStatus && repoForMenu != null) ({ t: UserStatuses.Type? -> repoForMenu.setColumnStatusType(spec.id, t) }) else null,
-        extraItems = listOfNotNull(joinItem),
+        extraItems = listOfNotNull(joinItem, followingItem),
         // [#970] DM カラムだけ「フォローしていない人の DM も出す」を出す（既定は出さない）。
         dmShowOthers = if (isDm && repoForMenu != null) spec.id in dmShowOthers else null,
         onToggleDmShowOthers = if (isDm && repoForMenu != null)
