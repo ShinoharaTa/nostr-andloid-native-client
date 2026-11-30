@@ -1278,6 +1278,13 @@ private fun themeModeLabel(m: app.nostrdeck.model.ThemeMode): String = when (m) 
     app.nostrdeck.model.ThemeMode.CUSTOM -> stringResource(Res.string.theme_custom)
 }
 
+// [#1044] ステータスの更新ボタンの置き場所のラベル。
+@Composable
+private fun statusPlaceLabel(p: app.nostrdeck.model.StatusButtonPlace): String = when (p) {
+    app.nostrdeck.model.StatusButtonPlace.BUTTON -> stringResource(Res.string.status_place_button)
+    app.nostrdeck.model.StatusButtonPlace.MENU -> stringResource(Res.string.status_place_menu)
+}
+
 // [#1024] Yo の表示のラベル。
 @Composable
 private fun yoStyleLabel(s: app.nostrdeck.model.YoStyle): String = when (s) {
@@ -1541,6 +1548,28 @@ private fun AppearanceSettings() {
         Row(horizontalArrangement = Arrangement.spacedBy(DeckSpace.Sm)) {
             app.nostrdeck.model.TimeDisplay.entries.forEach { m ->
                 ChoiceChip(timeDisplayLabel(m), selected = timeDisplay == m) { repo.setTimeDisplay(m) }
+            }
+        }
+    }
+    Spacer(Modifier.size(DeckSpace.Xl))
+
+    // [#1044] 「ステータスを更新」をどこから開くか（投稿ボタンの上 / 自分のアイコンのメニュー）。既定はボタン。
+    SectionCaption(stringResource(Res.string.status_place_title))
+    Spacer(Modifier.height(DeckSpace.Xs))
+    Text(
+        stringResource(Res.string.status_place_desc),
+        color = DeckColors.Text3, fontSize = DeckType.Label,
+    )
+    Spacer(Modifier.size(DeckSpace.Md))
+    run {
+        val place by repo.statusButtonPlaceFlow().collectAsState()
+        // 文言が長いので、幅が足りなければ折り返す
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(DeckSpace.Sm),
+            verticalArrangement = Arrangement.spacedBy(DeckSpace.Sm),
+        ) {
+            app.nostrdeck.model.StatusButtonPlace.entries.forEach { p ->
+                ChoiceChip(statusPlaceLabel(p), selected = place == p) { repo.setStatusButtonPlace(p) }
             }
         }
     }

@@ -5,6 +5,7 @@ import app.nostrdeck.model.ColumnKind
 import app.nostrdeck.model.ColumnRenderer
 import app.nostrdeck.model.ColumnSpec
 import app.nostrdeck.model.ReqFilter
+import app.nostrdeck.model.StatusButtonPlace
 import app.nostrdeck.state.DeckState
 import app.nostrdeck.state.DetailRoute
 import app.nostrdeck.state.NavDest
@@ -72,10 +73,11 @@ class AccountMenuTest {
 
     @Test
     fun menu_order_and_dividers() {
-        // [#806] 決めた並び（10 行）。区切り線は よく使う / 絵文字・ハッシュタグ・リレー / 設定 / ログアウト の境目の 3 か所。
+        // [#806] 決めた並び。区切り線は よく使う / 絵文字・ハッシュタグ・リレー / 設定 / ログアウト の境目の 3 か所。
+        // [#1044] 「ステータスを更新」は「プロフィール」のすぐ下（出すのは、置き場所の設定がメニューのときだけ）。
         assertEquals(
             listOf(
-                AccountMenuItem.PROFILE, AccountMenuItem.DM, AccountMenuItem.FAVS, AccountMenuItem.BOOKMARKS,
+                AccountMenuItem.PROFILE, AccountMenuItem.STATUS, AccountMenuItem.DM, AccountMenuItem.FAVS, AccountMenuItem.BOOKMARKS,
                 AccountMenuItem.MUTE,
                 AccountMenuItem.EMOJI, AccountMenuItem.HASHTAGS, AccountMenuItem.RELAYS,
                 AccountMenuItem.SETTINGS,
@@ -87,6 +89,48 @@ class AccountMenuTest {
             listOf(AccountMenuItem.MUTE, AccountMenuItem.RELAYS, AccountMenuItem.SETTINGS),
             AccountMenuItem.entries.filter { it.endsGroup },
         )
+    }
+
+    @Test
+    fun status_item_only_when_placed_in_menu() {
+        // [#1044] 既定（ボタン）では今までの 10 行のまま。メニューに置く設定のときだけ「プロフィール」の下に出る。
+        val withButton = accountMenuItems(StatusButtonPlace.BUTTON)
+        assertFalse(AccountMenuItem.STATUS in withButton)
+        assertEquals(10, withButton.size)
+        assertEquals(AccountMenuItem.entries - AccountMenuItem.STATUS, withButton)
+
+        val inMenu = accountMenuItems(StatusButtonPlace.MENU)
+        assertEquals(AccountMenuItem.entries.toList(), inMenu)
+        assertEquals(1, inMenu.indexOf(AccountMenuItem.STATUS))
+    }
+
+    @Test
+    fun status_item_opens_editor_without_navigating() {
+        // [#1044] 右下のボタンと同じ画面を開く。見ていた画面（宛先・詳細）は動かさない。
+        val s = newState()
+        s.openPublicChat()
+        s.openThreadDetail("e1")
+        assertFalse(s.showStatusEditor)
+        s.openFromAccountMenu(AccountMenuItem.STATUS, me)
+        assertTrue(s.showStatusEditor)
+        assertEquals(NavDest.CHANNELS, s.navDest)
+        assertTrue(s.hasDetail)
+    }
+
+    @Test
+    fun status_button_setting_hides_button_when_in_menu() {
+        // [#1044] 既定はボタンを出す。知らない値・未設定もボタン（今までどおり）。
+        assertEquals(StatusButtonPlace.BUTTON, StatusButtonPlace.fromId(null))
+        assertEquals(StatusButtonPlace.BUTTON, StatusButtonPlace.fromId("somewhere"))
+        assertEquals(StatusButtonPlace.MENU, StatusButtonPlace.fromId("menu"))
+        try {
+            StatusButtonSetting.apply(StatusButtonPlace.MENU)
+            assertFalse(StatusButtonSetting.showButton)
+            StatusButtonSetting.apply(StatusButtonPlace.BUTTON)
+            assertTrue(StatusButtonSetting.showButton)
+        } finally {
+            StatusButtonSetting.apply(StatusButtonPlace.BUTTON)
+        }
     }
 
     @Test

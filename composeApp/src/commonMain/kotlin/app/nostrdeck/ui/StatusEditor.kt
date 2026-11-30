@@ -42,6 +42,7 @@ import app.nostrdeck.crypto.currentUnixTime
 import app.nostrdeck.i18n.getString
 import app.nostrdeck.i18n.stringResource
 import app.nostrdeck.model.NostrEvent
+import app.nostrdeck.model.StatusButtonPlace
 import app.nostrdeck.model.UserStatuses
 import app.nostrdeck.model.UserStatuses.ExpiryChoice
 import app.nostrdeck.theme.DeckColors
@@ -58,12 +59,30 @@ import org.jetbrains.compose.resources.StringResource
 private const val STATUS_EDITOR_SUB = "status_editor~status"
 
 /**
+ * [#1044] 「ステータスを更新」をどこから開くかの設定。App が設定 Flow から [apply] する snapshot state（YoStyleSetting と同じ作り）。
+ * 右下のボタン・レールのボタン・自分のアイコンのメニューが描画中に読む。
+ */
+object StatusButtonSetting {
+    private val state = mutableStateOf(StatusButtonPlace.BUTTON)
+    val place: StatusButtonPlace get() = state.value
+
+    /** ボタン（右下・レール）を出すか。メニューに置く設定のときは出さない。 */
+    val showButton: Boolean get() = state.value == StatusButtonPlace.BUTTON
+
+    /** 値が変わる時のみ代入（DeckWeight.apply と同じ作法）。 */
+    fun apply(p: StatusButtonPlace) {
+        if (state.value != p) state.value = p
+    }
+}
+
+/**
  * [#1019] 自分のステータスを更新するボタン（右下の投稿ボタンの上。読み上げと同じ小さいボタン）。
  * ログインしていなければ出さない（[me] が null）。
+ * [#1044] 置き場所の設定が「自分のアイコンのメニュー」のときも出さない。
  */
 @Composable
 fun StatusFab(me: String?, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    if (me == null) return
+    if (me == null || !StatusButtonSetting.showButton) return
     SmallFloatingActionButton(
         onClick = onClick,
         modifier = modifier,

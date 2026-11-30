@@ -6,6 +6,7 @@ import { EditIcon, MoodIcon } from "../../ui/icons";
 import { Toaster } from "../../ui/Toaster";
 import { showToast } from "../../ui/toast";
 import { StatusEditorDialog } from "../status/StatusEditorDialog";
+import { useStatusButtonPlace } from "../status/statusButtonPlace";
 import { closeStatusEditor, openStatusEditor, useStatusEditor } from "../status/statusEditorStore";
 import { ComposeDialog } from "./ComposeDialog";
 import styles from "./ComposeHost.module.css";
@@ -22,6 +23,8 @@ export function ComposeHost({ showFab }: { showFab: boolean }) {
   const me = useSession((s) => s.pubkey);
   const request = useCompose((s) => s.request);
   const statusOpen = useStatusEditor((s) => s.open);
+  // [#1045] 置き場所の設定が「自分のアイコンのメニュー」なら、右下のボタンは出さない（メニューの項目から開く）
+  const statusButton = useStatusButtonPlace() === "button";
 
   useEffect(() => {
     if (me !== null) setPublishAccount(me);
@@ -36,7 +39,7 @@ export function ComposeHost({ showFab }: { showFab: boolean }) {
     <>
       {showFab && (
         <div className={styles.fabs}>
-          {me !== null && (
+          {me !== null && statusButton && (
             <button
               type="button"
               className={styles.statusFab}
