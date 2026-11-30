@@ -1285,6 +1285,13 @@ private fun statusPlaceLabel(p: app.nostrdeck.model.StatusButtonPlace): String =
     app.nostrdeck.model.StatusButtonPlace.MENU -> stringResource(Res.string.status_place_menu)
 }
 
+// [#1057] シングルカラムのナビゲーションの置き場所のラベル。
+@Composable
+private fun singleNavLabel(n: app.nostrdeck.model.SingleColumnNav): String = when (n) {
+    app.nostrdeck.model.SingleColumnNav.AUTO -> stringResource(Res.string.single_nav_auto)
+    app.nostrdeck.model.SingleColumnNav.BOTTOM -> stringResource(Res.string.single_nav_bottom)
+}
+
 // [#1024] Yo の表示のラベル。
 @Composable
 private fun yoStyleLabel(s: app.nostrdeck.model.YoStyle): String = when (s) {
@@ -1570,6 +1577,27 @@ private fun AppearanceSettings() {
         ) {
             app.nostrdeck.model.StatusButtonPlace.entries.forEach { p ->
                 ChoiceChip(statusPlaceLabel(p), selected = place == p) { repo.setStatusButtonPlace(p) }
+            }
+        }
+    }
+    Spacer(Modifier.size(DeckSpace.Xl))
+
+    // [#1057] シングルカラムのナビゲーションの置き場所（幅に合わせる / 下のバー）。既定は幅に合わせる。
+    SectionCaption(stringResource(Res.string.single_nav_title))
+    Spacer(Modifier.height(DeckSpace.Xs))
+    Text(
+        stringResource(Res.string.single_nav_desc),
+        color = DeckColors.Text3, fontSize = DeckType.Label,
+    )
+    Spacer(Modifier.size(DeckSpace.Md))
+    run {
+        val nav by repo.singleColumnNavFlow().collectAsState()
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(DeckSpace.Sm),
+            verticalArrangement = Arrangement.spacedBy(DeckSpace.Sm),
+        ) {
+            app.nostrdeck.model.SingleColumnNav.entries.forEach { n ->
+                ChoiceChip(singleNavLabel(n), selected = nav == n) { repo.setSingleColumnNav(n) }
             }
         }
     }

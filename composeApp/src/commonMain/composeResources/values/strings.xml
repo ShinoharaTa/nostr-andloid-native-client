@@ -222,6 +222,10 @@
     <string name="status_place_desc">Choose where “Update status” opens from. With “Menu on my icon”, the button is hidden and the item appears in the menu that opens from your own icon.</string>
     <string name="status_place_button">Above the post button</string>
     <string name="status_place_menu">Menu on my icon</string>
+    <string name="single_nav_title">Single-column navigation</string>
+    <string name="single_nav_desc">On wide phones (440dp or more), the navigation sits on the left in single-column mode. Choose “Bottom bar” to always show it at the bottom.</string>
+    <string name="single_nav_auto">Match the width</string>
+    <string name="single_nav_bottom">Bottom bar</string>
     <string name="status_edit_desc">A short line shown on your profile and in status columns. It is public.</string>
     <string name="status_edit_placeholder">What are you up to?</string>
     <string name="status_edit_expiry">Expires</string>
