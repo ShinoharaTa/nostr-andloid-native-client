@@ -10,45 +10,58 @@ import { eventStore } from "../../nostr/store";
 
 export type CustomEmoji = { shortcode: string; url: string };
 
-/** kind:10030 が参照する絵文字セット（a タグの 30030:<pubkey>:<d>）。d は ":" を含んでよい */
+/** a タグが絵文字セット（30030:<pubkey>:<d>）を指しているか。pubkey が空のものは指していない扱い */
+function isEmojiSetTag(tag: readonly string[]): boolean {
+  if (tag[0] !== "a" || typeof tag[1] !== "string" || !tag[1].startsWith("30030:")) return false;
+  return (tag[1].split(":")[1] ?? "") !== "";
+}
+
+/** kind:10030 が参照する絵文字セット（a タグの 30030:<pubkey>:<d>。タグの順）。d は ":" を含んでよい */
 export function emojiSetPointers(list?: NostrEvent): AddressPointer[] {
   if (!list) return [];
   const out: AddressPointer[] = [];
   for (const tag of list.tags) {
-    if (tag[0] !== "a" || typeof tag[1] !== "string" || !tag[1].startsWith("30030:")) continue;
+    if (!isEmojiSetTag(tag)) continue;
     const [, pubkey = "", ...rest] = tag[1].split(":");
-    if (pubkey === "") continue;
     out.push({ kind: 30030, pubkey, identifier: rest.join(":") });
   }
   return out;
 }
 
 /**
- * 自分のカスタム絵文字（kind:10030 直下 → 参照するセットの順。同じ shortcode は先勝ち）を shortcode 昇順で。
- * 画像は https のみ（計画 6.3）。
+ * 自分のカスタム絵文字。**並べ替えない**（#1050。以前は shortcode 昇順）。kind:10030 のタグを上から順に見て、
+ * emoji タグはその位置に、a タグ（絵文字セット）はその位置にセットの絵文字をセットの中の順で並べる
+ * （ネイティブ CustomEmojiOrder と同じ）。同じ shortcode は先にあるものを使う。画像は https のみ（計画 6.3）。
+ * sets は emojiSetPointers(list) と同じ順（まだ届いていないセットは undefined）。
  */
 export function customEmojisFrom(
   list: NostrEvent | undefined,
   sets: readonly (NostrEvent | undefined)[],
 ): CustomEmoji[] {
-  const byCode = new Map<string, string>();
-  for (const event of [list, ...sets]) {
-    if (!event) continue;
-    for (const tag of event.tags) {
-      if (tag[0] !== "emoji" || tag.length < 3) continue;
-      const [, shortcode, url] = tag;
-      if (shortcode.trim() === "" || !url.startsWith("https://") || byCode.has(shortcode)) continue;
-      byCode.set(shortcode, url);
-    }
+  const seen = new Set<string>();
+  const out: CustomEmoji[] = [];
+  function add(tag: readonly string[]) {
+    if (tag[0] !== "emoji" || tag.length < 3) return;
+    const [, shortcode, url] = tag;
+    if (shortcode.trim() === "" || !url.startsWith("https://") || seen.has(shortcode)) return;
+    seen.add(shortcode);
+    out.push({ shortcode, url });
   }
-  return [...byCode]
-    .map(([shortcode, url]) => ({ shortcode, url }))
-    .sort((a, b) => (a.shortcode < b.shortcode ? -1 : a.shortcode > b.shortcode ? 1 : 0));
+  let pointer = 0;
+  for (const tag of list?.tags ?? []) {
+    if (!isEmojiSetTag(tag)) {
+      add(tag);
+      continue;
+    }
+    for (const setTag of sets[pointer]?.tags ?? []) add(setTag);
+    pointer += 1;
+  }
+  return out;
 }
 
 type EmojiSources = { list: NostrEvent | undefined; sets: (NostrEvent | undefined)[] };
 
-/** 自分のカスタム絵文字（ストアに無ければローダが取りに行く） */
+/** 自分のカスタム絵文字（絵文字リストの順。ストアに無ければローダが取りに行く） */
 export function useCustomEmojis(me: string | null): CustomEmoji[] {
   const sources = use$((): Observable<EmojiSources> | undefined => {
     if (!me) return undefined;

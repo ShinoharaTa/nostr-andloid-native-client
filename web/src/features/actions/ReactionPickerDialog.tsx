@@ -1,5 +1,5 @@
 import type { NostrEvent } from "nostr-tools/pure";
-import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { markProxyBlocked, originOf, proxiedEmoji } from "../../lib/imageProxy";
 import { displayName, useProfile } from "../../nostr/loaders";
@@ -16,12 +16,14 @@ import { NoteContent } from "../timeline/NoteContent";
 import { EMOJI_CATEGORIES, type EmojiCategory, loadEmojiCatalog, searchEmojis } from "./emojiCatalog";
 import type { MadeEmoji } from "./pickedReaction";
 import styles from "./ReactionPickerDialog.module.css";
-import { loadRecentEmojis } from "./reactionPrefs";
+import { loadRecentEmojis, type RecentEmoji } from "./reactionPrefs";
+import { fillerEmojis, topEmojiCounts } from "./topEmojis";
 import { parseTypedEmoji } from "./typedEmoji";
 
 /**
  * リアクションピッカー（ネイティブ ReactionPicker.kt + AppModalSheet）。画面上端寄せのカードをモーダルで開く。
  * 検索なし = 最近 → カスタム絵文字 → Unicode のカテゴリタブ + グリッド、検索あり = カスタム → 絵文字。
+ * [#1050]「最近」は 3 行まで。1 行に満たなければ定番の絵文字で埋める（TopEmojis）。カスタム絵文字は絵文字リストの順。
  * 選ぶと onPick して閉じる。target があれば対象の投稿（アバター・名前・本文 2 行）を上に出す（投稿画面の絵文字ボタンでは無し）。
  * [#587] 器は共通の ModalSheet（旧: 自前の dialog + card）。
  * [#684] 開いたら emojibase-data（標準の絵文字全部）を動的 import。読み込み中は厳選リストのまま使え、
@@ -110,22 +112,7 @@ export function ReactionPickerDialog({
           <div className={styles.scroll}>
             {q === "" ? (
               <>
-                {recent.length > 0 && (
-                  <Section title={t("picker_recent")}>
-                    {recent.map((r) =>
-                      r.imageUrl ? (
-                        <ImageCell
-                          key={r.content}
-                          label={r.content}
-                          url={r.imageUrl}
-                          onClick={() => pick(r.content, r.imageUrl)}
-                        />
-                      ) : (
-                        <TextCell key={r.content} char={r.content} onClick={() => pick(r.content, null)} />
-                      ),
-                    )}
-                  </Section>
-                )}
+                <TopEmojis recent={recent} onPick={pick} />
                 {customs.length > 0 && (
                   <Section title={t("picker_custom_emoji")}>
                     {customs.map((c) => (
@@ -314,6 +301,73 @@ function TargetHeader({ target }: { target: NostrEvent }) {
       </div>
       <hr className={styles.divider} />
     </>
+  );
+}
+
+/**
+ * [#1050] 一覧の先頭。「最近」（最後に使った順）を 3 行まで出し、1 行に満たなければ残りを定番の絵文字で埋める。
+ * 横長のカスタム絵文字があり 1 行に入る数が決まらないので、いちど全部並べて折り返した位置を測り（描画の前）、
+ * 出す個数を決めてから描く（topEmojiCounts）。幅が変わったら測り直す。
+ * 使った絵文字がまだ無いときの見出しは「定番」。
+ */
+function TopEmojis({
+  recent,
+  onPick,
+}: {
+  recent: readonly RecentEmoji[];
+  onPick(content: string, imageUrl: string | null): void;
+}) {
+  const t = useT();
+  const fillers = useMemo(() => fillerEmojis(recent), [recent]);
+  const gridRef = useRef<HTMLDivElement>(null);
+  // null = 測っている最中（全部並べる）
+  const [counts, setCounts] = useState<{ recent: number; fillers: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (counts !== null || !grid) return;
+    const tops = Array.from(grid.children, (cell) => (cell as HTMLElement).offsetTop);
+    setCounts(topEmojiCounts(tops, recent.length));
+  }, [counts, recent.length]);
+
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || typeof ResizeObserver === "undefined") return;
+    let width = grid.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (grid.clientWidth === width) return;
+      width = grid.clientWidth;
+      setCounts(null);
+    });
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, []);
+
+  const shownRecent = counts === null ? recent : recent.slice(0, counts.recent);
+  const shownFillers = counts === null ? fillers : fillers.slice(0, counts.fillers);
+  if (recent.length === 0 && fillers.length === 0) return null;
+  const title = recent.length > 0 ? t("picker_recent") : t("web_picker_popular");
+  return (
+    <section aria-label={title}>
+      <h3 className={styles.section}>{title}</h3>
+      <div ref={gridRef} className={styles.grid}>
+        {shownRecent.map((r) =>
+          r.imageUrl ? (
+            <ImageCell
+              key={r.content}
+              label={r.content}
+              url={r.imageUrl}
+              onClick={() => onPick(r.content, r.imageUrl)}
+            />
+          ) : (
+            <TextCell key={r.content} char={r.content} onClick={() => onPick(r.content, null)} />
+          ),
+        )}
+        {shownFillers.map((char) => (
+          <TextCell key={char} char={char} onClick={() => onPick(char, null)} />
+        ))}
+      </div>
+    </section>
   );
 }
 
