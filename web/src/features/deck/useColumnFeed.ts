@@ -6,6 +6,7 @@ import { combineLatest, map, Subscription, startWith } from "rxjs";
 import { useT } from "../../i18n";
 import {
   type Ctx,
+  followsFilterFor,
   LOADING_TIMEOUT_MS,
   mixViewsFor,
   OLDER_TIMEOUT_MS,
@@ -86,7 +87,10 @@ export function useColumnFeed(spec: ColumnSpec, options: { paging?: boolean } = 
   const t = useT();
   const me = useSession((s) => s.pubkey);
   // フック呼び出しの順を変えないよう常に呼ぶ（フォロー中・ステータス以外は me を渡さず購読しない）
-  const follows = useFollows(spec.kind === "FOLLOWING" || spec.kind === "STATUS" ? me : null);
+  // [#1037] フォロー中の人の投稿も出すカラム（「日本語」）もフォローを見る
+  const follows = useFollows(
+    spec.kind === "FOLLOWING" || spec.kind === "STATUS" || spec.filter.withFollows ? me : null,
+  );
   const relays = useReadRelays();
 
   // フィルター・フォロー・read リレーの中身が変わったときだけ張り直す（同じ中身で配列が作り直されても据え置く）
@@ -94,10 +98,15 @@ export function useColumnFeed(spec: ColumnSpec, options: { paging?: boolean } = 
   const followKey = follows?.join(",");
   const paging = options.paging !== false;
   // biome-ignore lint/correctness/useExhaustiveDependencies: spec と follows は中身のキー（id・filterKey・followKey）で比べる
-  const { plan, view, paged } = useMemo(() => {
+  const { plan, view, paged, followsReq } = useMemo(() => {
     const ctx: Ctx = { me, follows, relays };
     const plan = requestFor(spec, ctx);
-    return { plan, view: viewFor(spec, ctx), paged: paging ? pagedFilterFor(spec, plan) : null };
+    return {
+      plan,
+      view: viewFor(spec, ctx),
+      paged: paging ? pagedFilterFor(spec, plan) : null,
+      followsReq: followsFilterFor(spec, ctx),
+    };
   }, [spec.id, filterKey, me, followKey, relays, paging]);
 
   // 著者 1〜3 人のカラムは、その人たちの書き込みリレーへも張る（アウトボックス購読）
@@ -141,6 +150,8 @@ export function useColumnFeed(spec: ColumnSpec, options: { paging?: boolean } = 
       );
     }
     if (rest.length > 0) subs.add(subscribeTo(plan.relays, rest).subscribe(done));
+    // [#1037] フォロー中の人の投稿は、指定リレーに無くても届くよう読むリレーへも張る（取得範囲には数えない）
+    if (followsReq !== null) subs.add(subscribeTo(relays, [followsReq]).subscribe());
     if (outboxKey !== "") {
       subs.add(
         authorOutbox$(outboxKey.split(","), plan.filters).subscribe((progress) => {
@@ -152,7 +163,7 @@ export function useColumnFeed(spec: ColumnSpec, options: { paging?: boolean } = 
       clearTimeout(timer);
       subs.unsubscribe();
     };
-  }, [plan, paged, epoch, outboxKey]);
+  }, [plan, paged, epoch, outboxKey, followsReq, relays]);
 
   const events =
     use$(

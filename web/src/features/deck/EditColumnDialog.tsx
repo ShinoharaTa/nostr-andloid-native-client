@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { useT } from "../../i18n";
+import { columnDisplayTitle } from "../../i18n/columnTitles";
 import {
   type ColumnSpec,
   type ColumnTemplate,
@@ -51,7 +52,11 @@ function EditDialog({ spec, template }: { spec: ColumnSpec; template: ColumnTemp
     >
       <div className={styles.head}>
         <h2 id={titleId} className={styles.title}>
-          {t("web_deck_edit_filter_title", templateLabel(template.template))}
+          {/* [#1037] 言語で絞るグローバルは、カラムのタイトル（「日本語」）で出す */}
+          {t(
+            "web_deck_edit_filter_title",
+            spec.filter.lang !== null ? columnDisplayTitle(spec.title) : templateLabel(template.template),
+          )}
         </h2>
       </div>
       <ColumnConfigForm
@@ -59,6 +64,7 @@ function EditDialog({ spec, template }: { spec: ColumnSpec; template: ColumnTemp
         initialText={editText(spec)}
         initialRelays={editRelays(spec)}
         initialKinds={spec.filter.kinds}
+        keep={{ lang: spec.filter.lang, withFollows: spec.filter.withFollows }}
         submitLabel={t("common_save")}
         cancelLabel={t("common_cancel")}
         onCancel={() => dialog.current?.close()}

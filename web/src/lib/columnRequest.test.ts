@@ -2,6 +2,7 @@ import type { NostrEvent } from "nostr-tools/pure";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Ctx,
+  followsFilterFor,
   INDEXER_RELAYS,
   matchesSearch,
   mixViewsFor,
@@ -10,7 +11,7 @@ import {
   SEARCH_RELAYS,
   viewFor,
 } from "./columnRequest";
-import { buildColumn, type ColumnSpec, DEFAULT_COLUMNS } from "./columns";
+import { buildColumn, buildJapaneseColumn, type ColumnSpec, DEFAULT_COLUMNS } from "./columns";
 
 const ME = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 const FOLLOW = "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2";
@@ -293,5 +294,57 @@ describe("outboxAuthorsFor", () => {
       "wss://nos.lol",
       "wss://relay.primal.net",
     ]);
+  });
+});
+
+describe("「日本語」カラム（#1037）", () => {
+  const japanese = buildJapaneseColumn(NONE, 1);
+  const STRANGER = "a".repeat(64);
+
+  it("requestFor: 既定のリレー 2 つへ kind:1 を 100 件（言語の条件はリレーへ送らない）", () => {
+    expect(requestFor(japanese, ctx())).toEqual({
+      relays: ["wss://r.kojira.io", "wss://yabu.me"],
+      filters: [{ kinds: [1], limit: 100 }],
+    });
+  });
+
+  it("followsFilterFor: フォロー中の人の kind:1 を読むリレーへ張る。フォローが無い・対象外のカラムは張らない", () => {
+    expect(followsFilterFor(japanese, ctx({ follows: [FOLLOW] }))).toEqual({
+      kinds: [1],
+      authors: [FOLLOW],
+      limit: 100,
+    });
+    expect(followsFilterFor(japanese, ctx({ follows: null }))).toBeNull();
+    expect(followsFilterFor(japanese, ctx({ follows: [] }))).toBeNull();
+    const plain = build("GLOBAL", { relays: ["wss://yabu.me"] }, NONE, 1);
+    expect(followsFilterFor(plain, ctx({ follows: [FOLLOW] }))).toBeNull();
+    expect(followsFilterFor(following, ctx({ follows: [FOLLOW] }))).toBeNull();
+  });
+
+  it("viewFor: かなを含む投稿と、フォロー中の人の投稿（かなが無くても）を出す", () => {
+    const view = viewFor(japanese, ctx({ follows: [FOLLOW] }));
+    expect(view.filters).toEqual([{ kinds: [1] }]);
+    const shown = (e: NostrEvent) => view.predicate?.(e) ?? true;
+    expect(shown(note({ pubkey: STRANGER, content: "おはようございます" }))).toBe(true);
+    expect(shown(note({ pubkey: STRANGER, content: "NOSTR ノ ススメ" }))).toBe(true);
+    expect(shown(note({ pubkey: STRANGER, content: "ー" }))).toBe(true);
+    expect(shown(note({ pubkey: STRANGER, content: "good morning" }))).toBe(false);
+    expect(shown(note({ pubkey: STRANGER, content: "今天天气很好" }))).toBe(false);
+    expect(shown(note({ pubkey: FOLLOW, content: "hello from a friend" }))).toBe(true);
+  });
+
+  it("viewFor: フォローが未取得・フォローを含めない条件なら、かなを含む投稿だけ", () => {
+    const shownWith = (spec: ColumnSpec, c: Ctx) => (e: NostrEvent) =>
+      viewFor(spec, c).predicate?.(e) ?? true;
+    const english = note({ pubkey: FOLLOW, content: "hello" });
+    expect(shownWith(japanese, ctx({ follows: null }))(english)).toBe(false);
+    const noFollows = { ...japanese, filter: { ...japanese.filter, withFollows: false } };
+    expect(shownWith(noFollows, ctx({ follows: [FOLLOW] }))(english)).toBe(false);
+    expect(shownWith(noFollows, ctx({ follows: [FOLLOW] }))(note({ content: "こんにちは" }))).toBe(true);
+  });
+
+  it("条件の無いグローバルは今までどおり（predicate なしで kind:1 全部）", () => {
+    const plain = build("GLOBAL", { relays: ["wss://yabu.me"] }, NONE, 1);
+    expect(viewFor(plain, ctx({ follows: [FOLLOW] }))).toEqual({ filters: [{ kinds: [1] }] });
   });
 });

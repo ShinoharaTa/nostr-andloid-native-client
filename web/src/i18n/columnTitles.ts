@@ -17,6 +17,8 @@ export const CANONICAL_TITLE = {
   list: "リスト",
   /** NIP-38 のステータスカラム（Web だけの種別。ネイティブの ColumnTitles.kt には無い） */
   status: "ステータス",
+  /** [#1037] 「日本語」カラム（言語で絞るグローバル。ネイティブ JAPANESE_COLUMN_TITLE） */
+  japanese: "日本語",
 } as const;
 
 export const CANONICAL_SUBTITLE = {
@@ -46,6 +48,8 @@ export function columnDisplayTitle(title: string): string {
       return t("nav_dm");
     case CANONICAL_TITLE.status:
       return t("web_tpl_status");
+    case CANONICAL_TITLE.japanese:
+      return t("tpl_japanese");
     default:
       return title;
   }

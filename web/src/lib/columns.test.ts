@@ -2,6 +2,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildColumn,
+  buildJapaneseColumn,
   buildListColumn,
   type ColumnSpec,
   columnLabel,
@@ -14,6 +15,7 @@ import {
   editText,
   encodeDeckColumns,
   encodeReqFilter,
+  JAPANESE_COLUMN_RELAYS,
   LIST_COLUMN_AUTHOR_CAP,
   newColumnId,
   TEMPLATES,
@@ -270,5 +272,55 @@ describe("loadColumns", () => {
     localStorage.setItem(COLUMNS_KEY, "{broken");
     expect(loadColumns()).toEqual(DEFAULT_COLUMNS);
     expect(localStorage.getItem(COLUMNS_KEY)).toBe(DEFAULT_JSON);
+  });
+});
+
+describe("「日本語」カラム（#1037）", () => {
+  // ネイティブ（#1036）が同じカラムから作る filter_json
+  const JA_FILTER = '{"relays":["wss://r.kojira.io","wss://yabu.me"],"lang":"ja","withFollows":true}';
+
+  it("グローバルの一種。既定のリレー 2 つ・かなの絞り込み・フォロー中を含める。JSON はネイティブとバイト単位で同じ", () => {
+    const spec = buildJapaneseColumn(NONE, 1_700_000_000);
+    expect(spec).toMatchObject({ kind: "GLOBAL", renderer: "FEED", title: "日本語", pinned: true });
+    expect(spec.filter.relays).toEqual(["wss://r.kojira.io", "wss://yabu.me"]);
+    expect(spec.filter.relays).toEqual(JAPANESE_COLUMN_RELAYS);
+    expect(encodeReqFilter(spec.filter)).toBe(JA_FILTER);
+    // 同期（NIP-78）で往復する
+    expect(decodeDeckColumns(encodeDeckColumns([spec]))).toEqual([{ ...spec, order: 0 }]);
+  });
+
+  it("既存のフィルタの JSON は変わらない（lang / withFollows は既定なら書かない）", () => {
+    expect(encodeReqFilter(defaultFilter())).toBe("{}");
+    expect(encodeReqFilter(build("GLOBAL", { relays: ["wss://yabu.me"] }, NONE, 1).filter)).toBe(
+      '{"relays":["wss://yabu.me"]}',
+    );
+    expect(build("GLOBAL", { relays: ["wss://yabu.me"] }, NONE, 1).title).toBe("グローバル");
+  });
+
+  it("編集はグローバルと同じ（リレーの変更）。作り直すときに条件を渡せば残る", () => {
+    const spec = buildJapaneseColumn(NONE, 1);
+    expect(editTemplate(spec)).toBe("GLOBAL");
+    expect(editRelays(spec)).toEqual(JAPANESE_COLUMN_RELAYS);
+    const edited = build(
+      "GLOBAL",
+      { relays: ["wss://yabu.me"], lang: spec.filter.lang, withFollows: spec.filter.withFollows },
+      NONE,
+      2,
+    );
+    expect(edited.title).toBe("日本語");
+    expect(encodeReqFilter(edited.filter)).toBe(
+      '{"relays":["wss://yabu.me"],"lang":"ja","withFollows":true}',
+    );
+  });
+
+  it("型の違う lang / withFollows を持つ行は読まない（ネイティブの kotlinx と同じく、その行だけ捨てる）", () => {
+    const row = (filter: unknown) =>
+      JSON.stringify([{ id: "c1", title: "日本語", kind: "GLOBAL", renderer: "FEED", filter }]);
+    expect(decodeDeckColumns(row({ lang: "ja", withFollows: true }))?.[0]?.filter).toMatchObject({
+      lang: "ja",
+      withFollows: true,
+    });
+    expect(decodeDeckColumns(row({ lang: 1 }))).toEqual([]);
+    expect(decodeDeckColumns(row({ withFollows: "yes" }))).toEqual([]);
   });
 });

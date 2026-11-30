@@ -34,3 +34,10 @@ it("en でも、正準値に一致しない文字列（ユーザー入力のタ�
   expect(columnDisplayTitle("好きなカラム")).toBe("好きなカラム");
   expect(columnDisplaySubtitle("何かのサブタイトル")).toBe("何かのサブタイトル");
 });
+
+it("[#1037] 「日本語」カラムのタイトルは、en では Japanese（保存値は変えない）", () => {
+  expect(columnDisplayTitle(CANONICAL_TITLE.japanese)).toBe("日本語");
+  setLocaleSetting("en");
+  expect(columnDisplayTitle(CANONICAL_TITLE.japanese)).toBe("Japanese");
+  expect(CANONICAL_TITLE.japanese).toBe("日本語");
+});
