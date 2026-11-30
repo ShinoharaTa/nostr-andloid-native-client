@@ -23,6 +23,7 @@ import { OwnListError } from "../lists/ownLists";
 import { setMuteList } from "../mute/muteList";
 import { useDeveloperMode } from "../settings/devMode";
 import { resetChannelsForTest, useChannels } from "./channels";
+import { decodeHiddenChats, HIDDEN_CHATS_KEY, reloadHiddenChatsForTest } from "./hiddenChats";
 import { join, leave, useJoinedRooms } from "./joinedRooms";
 
 // リレーへは張らない（呼ばれ方だけ見る）
@@ -168,6 +169,7 @@ afterEach(() => {
   setMuteList(null);
   resetChannelsForTest();
   localStorage.clear();
+  reloadHiddenChatsForTest();
   vi.unstubAllGlobals();
   useSession.setState({ status: "loading", method: null, pubkey: null });
   useDm.getState().reset(null);
@@ -807,11 +809,53 @@ describe("参加する / 参加をやめる", () => {
     ]);
   });
 
-  it("自分のリストが未取得の間は ⋯ を出さない。ルームを開いただけでは参加しない", () => {
+  it("自分のリストが未取得の間は ⋯ に参加の項目を出さない。ルームを開いただけでは参加しない", async () => {
+    const user = userEvent.setup();
     useChannels.setState({ channels: CHANNELS });
     renderScreen();
-    expect(screen.queryByRole("button", { name: "カラムメニュー" })).not.toBeInTheDocument();
+    // [#1062] ⋯ は「フォロー中に出さない」があるので常に出る
+    await user.click(screen.getByRole("button", { name: "カラムメニュー" }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["フォロー中に出さない"]);
     expect(vi.mocked(join)).not.toHaveBeenCalled();
+  });
+
+  it("[#1062] メッセージ画面: ⋯ の「フォロー中に出さない」で隠し、「フォロー中に出す」で戻す（このブラウザだけの設定）", async () => {
+    const user = userEvent.setup();
+    useChannels.setState({ channels: CHANNELS });
+    useJoinedRooms.setState({ joined: { ids: [], hints: {} } });
+    renderScreen();
+
+    await user.click(screen.getByRole("button", { name: "カラムメニュー" }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "参加する",
+      "フォロー中に出さない",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: "フォロー中に出さない" }));
+    expect(JSON.parse(localStorage.getItem(HIDDEN_CHATS_KEY) ?? "null")).toEqual([
+      { id: CH, name: "さびれたスナック" },
+    ]);
+    expect(useToast.getState().queue).toContain(
+      "「さびれたスナック」の発言をフォロー中に出さないようにしました",
+    );
+    expect(vi.mocked(join)).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "カラムメニュー" }));
+    await user.click(screen.getByRole("menuitem", { name: "フォロー中に出す" }));
+    expect(JSON.parse(localStorage.getItem(HIDDEN_CHATS_KEY) ?? "null")).toEqual([]);
+  });
+
+  it("[#1062] デッキのルームカラム: カラムの ⋯ に「フォロー中に出さない」", async () => {
+    const user = userEvent.setup();
+    useChannels.setState({ channels: CHANNELS });
+    const [spec] = decodeDeckColumns(SYNCED) ?? [];
+    useDeck.setState({ columns: [spec] });
+    const router = createMemoryRouter([{ path: "*", element: <DeckColumn spec={spec} showHeader /> }]);
+    render(<RouterProvider router={router} />);
+
+    await user.click(screen.getByRole("button", { name: "カラムメニュー" }));
+    await user.click(screen.getByRole("menuitem", { name: "フォロー中に出さない" }));
+    expect(decodeHiddenChats(localStorage.getItem(HIDDEN_CHATS_KEY)).map((c) => c.id)).toEqual([CH]);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
   it("デッキのルームカラム: カラムの ⋯ に「参加する」。押すと join", async () => {
