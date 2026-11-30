@@ -91,6 +91,13 @@ data class ReqFilter(
      * （役割が近い単語/タグを1カラムに集約するフィード）。
      */
     val words: List<String> = emptyList(),
+    /**
+     * [#1036] 本文の言語による絞り込み（端末側で行う。リレーには文字種で絞る手段が無い）。
+     * [ContentLang.JA] = ひらがな・カタカナ・長音（ー）を含む投稿だけ（「日本語」カラム）。
+     */
+    val lang: String? = null,
+    /** [#1036] true なら、[lang] の条件に合わなくても、自分がフォローしているアカウントの投稿は出す。 */
+    val withFollows: Boolean = false,
 )
 
 /**

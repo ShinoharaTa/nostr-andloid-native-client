@@ -27,6 +27,7 @@ import app.nostrdeck.model.editText
 import app.nostrdeck.model.editRelays
 import app.nostrdeck.state.DeckState
 import app.nostrdeck.theme.DeckColors
+import app.nostrdeck.model.ContentLang
 import nostr_deck_client.composeapp.generated.resources.Res
 import nostr_deck_client.composeapp.generated.resources.*
 import app.nostrdeck.i18n.stringResource
@@ -65,7 +66,9 @@ fun EditColumnDialog(state: DeckState) {
         containerColor = DeckColors.Surface,
         shape = RoundedCornerShape(DeckRadius.Lg),
         title = {
-            Text(stringResource(Res.string.edit_filter_title_fmt, stringResource(template.label)),
+            // [#1036] 言語で絞るグローバルは、カラムのタイトル（「日本語」）で出す。
+            val label = if (spec.filter.lang != null) columnDisplayTitle(spec.title) else stringResource(template.label)
+            Text(stringResource(Res.string.edit_filter_title_fmt, label),
                 color = DeckColors.Text, fontSize = DeckType.Title, fontWeight = DeckWeight.Strong)
         },
         text = {
@@ -76,7 +79,24 @@ fun EditColumnDialog(state: DeckState) {
                         placeholder = template.hint?.let { stringResource(it) } ?: "",
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    ColumnConfig.RELAY_SET -> RelaySetEditor(initial = relays, onChange = { relays = it })
+                    ColumnConfig.RELAY_SET -> Column {
+                        // [#1036] 絞り込みの条件はここでは変えられない（保存しても残る）。何で絞っているかを出す。
+                        if (spec.filter.lang == ContentLang.JA) {
+                            HintText(
+                                stringResource(
+                                    if (spec.filter.withFollows) Res.string.japanese_filter_note_follows
+                                    else Res.string.japanese_filter_note,
+                                ),
+                                color = DeckColors.Text2,
+                            )
+                            if (!isJapaneseUi()) {
+                                Spacer(Modifier.size(DeckSpace.Xs))
+                                HintText(stringResource(Res.string.tpl_japanese_ip_note))
+                            }
+                            Spacer(Modifier.size(DeckSpace.Md))
+                        }
+                        RelaySetEditor(initial = relays, onChange = { relays = it })
+                    }
                     ColumnConfig.NOTIF_FILTER -> Column {
                         SectionCaption(stringResource(Res.string.add_column_kinds))
                         Spacer(Modifier.size(DeckSpace.Xs))
@@ -102,7 +122,11 @@ fun EditColumnDialog(state: DeckState) {
             DeckTextButton(stringResource(Res.string.common_save), color = if (canSave) DeckColors.Text else DeckColors.Text3, onClick = {
                 if (canSave) {
                     val selected = NotifKind.entries.filter { kinds[it] == true }.map { it.kind }
-                    val newSpec = template.build(input = text, notifKinds = selected, relays = relays)
+                    // [#1036] 絞り込みの条件（言語・フォロー中を含めるか）は、編集で作り直しても残す。
+                    val newSpec = template.build(
+                        input = text, notifKinds = selected, relays = relays,
+                        lang = spec.filter.lang, withFollows = spec.filter.withFollows,
+                    )
                     // テキスト系フィルターの変更はキャッシュを破棄してリロード。
                     // RELAY_SET は配信先の変更のみで DB 内容は同じ（グローバル）なので破棄しない。
                     if (template.config == ColumnConfig.TEXT) {

@@ -180,6 +180,14 @@
     <string name="tpl_following">フォロー中</string>
     <string name="tpl_global">グローバル</string>
     <string name="tpl_global_hint">配信先リレー（未選択＝全リレー）</string>
+    <!-- [#1036] 「日本語」カラム（グローバルのおすすめ） -->
+    <string name="tpl_japanese">日本語</string>
+    <string name="tpl_japanese_desc">%1$s から、ひらがな・カタカナを含む投稿と、フォロー中の人の投稿を流します</string>
+    <string name="tpl_japanese_ip_note">これらは日本向けのリレーです。日本国外からの接続は、IP アドレスで制限されることがあります。</string>
+    <string name="global_recommended">おすすめ</string>
+    <string name="global_pick_relays">リレーを選んで追加</string>
+    <string name="japanese_filter_note">絞り込み: ひらがな・カタカナを含む投稿</string>
+    <string name="japanese_filter_note_follows">絞り込み: ひらがな・カタカナを含む投稿と、フォロー中の人の投稿</string>
     <string name="tpl_notifications">通知</string>
     <string name="tpl_profile">指定 npub の投稿</string>
     <string name="tpl_profile_hint">npub または hex</string>

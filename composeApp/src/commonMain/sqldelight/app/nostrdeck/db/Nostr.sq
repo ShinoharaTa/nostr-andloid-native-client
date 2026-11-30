@@ -41,6 +41,18 @@ feedBySearch:
 SELECT * FROM event WHERE kind = 1 AND content LIKE ('%' || ? || '%')
 ORDER BY created_at DESC LIMIT 300;
 
+-- [#1036] 「日本語」カラム: 本文がパターン（かなを含む = ContentLang.KANA_GLOB）に合う投稿を新しい順に。
+-- recentNotes の窓から Kotlin で絞ると、ほかのカラムの投稿に押し出されて件数が減る（#259 と同じ）ので SQL で直接引く。
+-- GLOB の文字クラスは UTF-8 のコードポイントで範囲を比べる（`[ぁ-ゖ]`）。
+notesByGlob:
+SELECT * FROM event WHERE kind = 1 AND content GLOB :pattern
+ORDER BY created_at DESC LIMIT :limit;
+
+-- [#1036] 上に加えて、指定の著者（自分のフォロー）の投稿はパターンに合わなくても出す。
+notesByGlobOrAuthors:
+SELECT * FROM event WHERE kind = 1 AND (content GLOB :pattern OR pubkey IN :authors)
+ORDER BY created_at DESC LIMIT :limit;
+
 -- ============ event_tag: タグ索引（#t ハッシュタグ等のカラム検索用） ============
 CREATE TABLE event_tag (
     event_id TEXT NOT NULL,

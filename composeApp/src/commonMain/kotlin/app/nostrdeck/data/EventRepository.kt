@@ -50,6 +50,7 @@ import app.nostrdeck.model.UserStatuses
 import app.nostrdeck.model.Yo
 import app.nostrdeck.model.ChannelMessage
 import app.nostrdeck.model.ColumnKind
+import app.nostrdeck.model.ContentLang
 import app.nostrdeck.model.ColumnRenderer
 import app.nostrdeck.model.ColumnSpec
 import app.nostrdeck.model.CustomEmoji
@@ -1286,6 +1287,17 @@ class EventRepository(
             subscribeTargeted(columnId, SEARCH_RELAYS.toSet(), *filter.toSearchProtocols(limit = SEARCH_FETCH_LIMIT))
             return
         }
+        // [#1036] フォロー中の人の投稿も出すカラム（「日本語」）: 指定リレーに無い投稿も届くよう、読み込みリレーにも
+        // フォローの kind:1 を購読する。購読 id は本体と分ける（本体の遡り・取得範囲の計算に混ぜない）。
+        if (filter.withFollows) {
+            followingJobs[columnId] = scope.launch {
+                follows.collect { authors ->
+                    if (authors.isNotEmpty()) {
+                        subscribeRead("$columnId~follows", Filter(kinds = listOf(1), authors = authors, limit = COLUMN_FETCH_LIMIT))
+                    }
+                }
+            }
+        }
         val proto = filter.toProtocol(limit = COLUMN_FETCH_LIMIT)
         if (filter.search.isNullOrBlank()) startCoverage(columnId, key = filter) else clearCoverage(columnId)   // [#955]
         when {
@@ -1560,6 +1572,7 @@ class EventRepository(
         unsubscribeAll("$columnId~outbox")
         unsubscribeAll("$columnId~relaylist")
         unsubscribeAll("$columnId~relaylist2")
+        unsubscribeAll("$columnId~follows")   // [#1036]
     }
 
     // ---- FOLLOWING（フォロー中）: 自分の kind:3 を authors にした購読/読み出し ----
@@ -2758,6 +2771,10 @@ class EventRepository(
     private fun rowsFlow(filter: ReqFilter): Flow<List<Event>> {
         // [#135] 複合検索: SQL では広めに取り、AND/OR の締めは Kotlin 側で行う。
         if (filter.words.isNotEmpty()) return compositeSearchRows(filter)
+        // [#1036] 「日本語」カラム: かなを含む投稿（＋フォロー中の人の投稿）を SQL で直接引く。
+        if (filter.lang == ContentLang.JA && filter.hashtags.isEmpty() && filter.authors.isEmpty() &&
+            filter.search.isNullOrBlank()
+        ) return japaneseRows(filter)
         return when {
             filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
             // [#134] プロフィール（投稿+リポスト）: kind:6/16 を含む要求は専用クエリで。
@@ -2768,6 +2785,18 @@ class EventRepository(
             else -> q.recentNotes(300L)
         }.asFlow().mapToList(Dispatchers.Default)
     }
+
+    /**
+     * [#1036] 「日本語」カラムのローカル読み出し。本文にかな（ひらがな・カタカナ・長音）を含む投稿を新しい順に。
+     * [ReqFilter.withFollows] なら、自分のフォローの投稿はかなが無くても出す（フォローが変われば引き直す）。
+     * 母集合は DB 全体（どのリレーから届いたかは見ない。ほかのグローバルカラムと同じ）。
+     */
+    private fun japaneseRows(filter: ReqFilter): Flow<List<Event>> =
+        (if (filter.withFollows) follows else flowOf(emptyList())).flatMapLatest { authors ->
+            val query = if (authors.isEmpty()) q.notesByGlob(ContentLang.KANA_GLOB, LANG_ROWS)
+            else q.notesByGlobOrAuthors(ContentLang.KANA_GLOB, authors, LANG_ROWS)
+            query.asFlow().mapToList(Dispatchers.Default)
+        }
 
     /**
      * [#135] キーワード・タグフィードのローカル読み出し（条件は OR）。
@@ -7485,6 +7514,8 @@ class EventRepository(
         )
         /** [#955] カラムの 1 回の取得で各リレーに頼む件数（最初の取得・遡りとも）。 */
         const val COLUMN_FETCH_LIMIT = 100
+        /** [#1036] 言語で絞るカラムの表示件数（recentNotes の窓と同じ）。 */
+        const val LANG_ROWS = 300L
         /** [#955] 遡りの要求で、リレーの返事（EOSE）を待つ時間。過ぎたら閉じて、何も返さなかったリレーは下限の計算から外す。 */
         const val OLDER_TIMEOUT_MS = 6_000L
         /** フォロー中カラムで取る種類: 本文・リポスト・削除・コメント（NIP-22）・パブリックチャットの発言。 */
