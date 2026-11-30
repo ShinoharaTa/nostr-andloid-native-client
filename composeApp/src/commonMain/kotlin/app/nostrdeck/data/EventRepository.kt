@@ -54,6 +54,8 @@ import app.nostrdeck.model.ContentLang
 import app.nostrdeck.model.ColumnRenderer
 import app.nostrdeck.model.ColumnSpec
 import app.nostrdeck.model.CustomEmoji
+import app.nostrdeck.model.HiddenChat
+import app.nostrdeck.model.HiddenChats
 import app.nostrdeck.model.EmojiListEdit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.async
@@ -551,6 +553,7 @@ class EventRepository(
         discardDeveloperOutbox()   // [#961]
         loadYoStyle()   // [#1024]
         loadStatusButtonPlace()   // [#1044]
+        loadHiddenChats()   // [#1061]
         loadYoEmojiUrl()   // [#1024]
         loadNyanMode()   // [#378]
         loadTimeDisplay()   // [#930]
@@ -1709,7 +1712,8 @@ class EventRepository(
     /** フォロー中フィード（フォロー集合の更新に追従。自分の投稿も含む）。 */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun followingFeed(): Flow<List<NoteUi>> =
-        follows.flatMapLatest { follows ->
+        // [#1061] 「フォロー中に出さない」にしたチャットが変わったら、発言の取り直しから組み直す。
+        combine(follows, hiddenChatIds) { follows, hidden -> follows to hidden }.flatMapLatest { (follows, hiddenChannels) ->
             // [M10] 自分の投稿も表示するため authors に自分を含める。
             val authors = (follows + listOfNotNull(myPubkey)).distinct()
             if (authors.isEmpty()) flowOf(emptyList())
@@ -1717,7 +1721,7 @@ class EventRepository(
                 // [M8-repost] kind:1 + kind:6/16 リポストを含めて取得し、表示用に展開する。
                 q.feedFollowingWithReposts(authors, 0L).asFlow().mapToList(Dispatchers.Default),
                 // [#793] パブリックチャットの発言（kind:42）。件数の枠は投稿と別（Nostr.sq の feedFollowingChat）。
-                q.feedFollowingChat(authors).asFlow().mapToList(Dispatchers.Default),
+                q.feedFollowingChat(authors, hiddenChannels).asFlow().mapToList(Dispatchers.Default),
                 profilesFlow,
                 noteMetaFlow,  // [M10] 自分の♡/リポスト済み状態（ボタンのハイライト用）
                 channelNamesFlow(),  // [#793] 発言先のチャンネル名（kind:40 が届けば組み直す）
@@ -6239,6 +6243,28 @@ class EventRepository(
         yoStyleState.value = app.nostrdeck.model.YoStyle.fromId(q.getSetting(YO_STYLE_KEY).executeAsOneOrNull())
     }
 
+    // ---- [#1061] フォロー中のタイムラインに出さないパブリックチャット ----
+    // 端末ローカル設定（同期しない・ミュートリスト kind:10000 には入れない）。ルームを開く・通知・ほかのカラムには関係しない。
+    private val hiddenChatsState = MutableStateFlow<List<HiddenChat>>(emptyList())
+    fun hiddenChatsFlow(): StateFlow<List<HiddenChat>> = hiddenChatsState
+    /** [followingFeed] が発言を除くのに使う id の集合（一覧の名前だけが変わったときは流さない）。 */
+    private val hiddenChatIds: Flow<Set<String>> = hiddenChatsState.map { list -> list.map { it.id }.toSet() }.distinctUntilChanged()
+
+    /**
+     * チャンネル [channelId] の発言をフォロー中のタイムラインに出さない（[hidden] = true）／出す（false）。
+     * [name] は設定の一覧に出す名前（分からなければ null。手元のチャンネル一覧にあればそれを使う）。
+     */
+    fun setChatHiddenFromFollowing(channelId: String, name: String?, hidden: Boolean) {
+        val current = hiddenChatsState.value
+        val next = if (hidden) HiddenChats.hide(current, channelId, name) else HiddenChats.show(current, channelId)
+        if (next == current) return
+        hiddenChatsState.value = next
+        putSettingAsync(HIDDEN_CHATS_KEY, HiddenChats.encode(next))
+    }
+    private fun loadHiddenChats() {
+        hiddenChatsState.value = HiddenChats.decode(q.getSetting(HIDDEN_CHATS_KEY).executeAsOneOrNull())
+    }
+
     // ---- [#1044] 「ステータスを更新」をどこから開くか（投稿ボタンの上 / 自分のアイコンのメニュー。既定はボタン）----
     // 端末ローカル設定（Yo の見た目と同じく、SettingsSync ホワイトリストには入れない）。
     private val statusButtonPlaceState = MutableStateFlow(app.nostrdeck.model.StatusButtonPlace.BUTTON)
@@ -7628,6 +7654,7 @@ class EventRepository(
         const val DEVELOPER_MODE_KEY = "developer_mode"   // [#351]
         const val YO_STYLE_KEY = "ui:yo_style"   // [#1024] Yo の通知の見た目（block/color）
         const val STATUS_BUTTON_PLACE_KEY = "ui:status_button_place"   // [#1044] ステータスの更新の入口（button/menu）
+        const val HIDDEN_CHATS_KEY = "feed:hidden_chats"   // [#1061] フォロー中に出さないパブリックチャット（端末ごと）
         const val YO_EMOJI_URL_KEY = "ui:yo_emoji_url"   // [#1024] Yo に付ける絵文字の画像の URL
         const val NYAN_MODE_KEY = "ui:nyan_mode"   // [#378] にゃにゃにゃウイルス（off/self/all）
         const val TIME_DISPLAY_KEY = "ui:time_display"   // [#930] 時刻の表示（relative/absolute/absolute_seconds）

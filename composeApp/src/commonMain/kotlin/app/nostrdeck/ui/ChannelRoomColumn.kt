@@ -153,9 +153,10 @@ fun LiveChannelRoom(
     val scope = rememberCoroutineScope()
     // [#421] デッキのカラムは ⋯（[rememberColumnMenuActions]）に出すので、ここではデッキの外のときだけヘッダに出す。
     val joinItem = if (menu == null) rememberChannelJoinItem(channelId) else null
+    val followingItem = if (menu == null) rememberChannelFollowingItem(channelId, spec.title) else null   // [#1061]
     ChannelRoomColumn(
         spec, messages, modifier, listState, onPin = onPin, onClose = onClose, menu = menu, onBack = onBack,
-        overflow = listOfNotNull(joinItem),
+        overflow = listOfNotNull(joinItem, followingItem),
         names = names,
         highlightMessageId = highlightMessageId,
         onOpenProfile = onOpenProfile,

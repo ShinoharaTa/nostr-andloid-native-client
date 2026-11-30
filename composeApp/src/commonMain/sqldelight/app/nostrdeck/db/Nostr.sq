@@ -416,9 +416,14 @@ LIMIT 300;
 -- [#793] フォロー中タイムラインに混ぜるパブリックチャットの発言（kind:42）を新しい順に。
 -- 件数の枠は投稿（feedFollowingWithReposts）と分ける。同じ LIMIT に入れると、活発なチャットに
 -- 投稿が押し出される（⋯ で発言を隠したときにも投稿が減ったままになる）。
+-- [#1061] 「フォロー中に出さない」にしたチャット（チャンネルの id = ルートの e タグ）の発言は、ここで除く。
+-- 取ってから除くと、隠したチャットが活発なときに 100 件の枠を使い切り、ほかのチャットの発言が出なくなる。
 feedFollowingChat:
 SELECT * FROM event
-WHERE kind = 42 AND pubkey IN ?
+WHERE kind = 42 AND pubkey IN :authors
+  AND NOT EXISTS (
+    SELECT 1 FROM event_tag t WHERE t.event_id = event.id AND t.tag = 'e' AND t.value IN :hiddenChannels
+  )
 ORDER BY created_at DESC
 LIMIT 100;
 
