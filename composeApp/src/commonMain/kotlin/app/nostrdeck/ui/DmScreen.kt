@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,6 +75,9 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
     val sendFailedMsg = stringResource(Res.string.dm_send_failed)
     val noRelaysMsg = stringResource(Res.string.dm_no_relays_warn)
     val unconfirmedMsg = stringResource(Res.string.publish_unconfirmed)
+    val markedAllMsg = stringResource(Res.string.dm_marked_all_read)
+    // [#1053] DM の画面を離れたら、次に開いたときは「フォロー中」タブから（今までどおり）。
+    DisposableEffect(Unit) { onDispose { state.dmShowOthers = false } }
     // 実データ（NIP-17）: repo があれば復号済み DM、無ければ SampleData。null = 読み込み前。
     val loaded = if (repo != null) repo.dmConversationsFlow().collectAsState().value
     else SampleData.dmConversations
@@ -110,6 +115,10 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
         list = {
             DmList(
                 loaded, selectedPubkey = state.dmThread,
+                showOthers = state.dmShowOthers, onShowOthers = { state.dmShowOthers = it },
+                onMarkAllRead = {
+                    scope.launch { if ((repo?.markAllDmSeen() ?: 0) > 0) toast(markedAllMsg) }
+                },
                 onNew = { showNew = true },
                 onSelect = { state.dmThread = it.pubkey },
                 onOpenProfile = { state.openProfile(it.pubkey) },
@@ -187,13 +196,17 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
 private fun DmList(
     convos: List<DmConversation>?,
     selectedPubkey: String?,
+    /** [#1053] 開いているタブ。会話から戻っても同じタブを開くよう、一覧の外（DeckState）で持つ。 */
+    showOthers: Boolean,
+    onShowOthers: (Boolean) -> Unit,
+    onMarkAllRead: () -> Unit,
     onNew: () -> Unit,
     onSelect: (DmConversation) -> Unit,
     onOpenProfile: (DmConversation) -> Unit,
 ) {
     // [#970] 「フォロー中」（フォローしている・自分が送ったことがある）と「その他」（フォローしていない人から届いただけ）。
-    var showOthers by remember { mutableStateOf(false) }
     val othersUnread = convos.orEmpty().filter { !it.accepted }.sumOf { it.unread }
+    val anyUnread = convos.orEmpty().any { it.unread > 0 }
     Column(Modifier.fillMaxSize().background(DeckColors.Surface)) {
         // [#794] 見出しはパブリックチャット画面と同じ通常のカラムヘッダ（DM カラムと同じ名前・印）。
         // #422 の「DM | チャット」切り替えはやめた。新規は一覧の先頭行のまま。
@@ -203,13 +216,21 @@ private fun DmList(
         )
         HorizontalDivider(color = DeckColors.Border)
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = DeckSpace.Md, vertical = DeckSpace.Sm),
+            // 高さは「すべて既読にする」があるときに合わせておく（出たり消えたりで一覧が上下しないように）。
+            Modifier.fillMaxWidth().heightIn(min = DeckDimens.TouchTargetXs + DeckSpace.Sm * 2)
+                .padding(horizontal = DeckSpace.Md, vertical = DeckSpace.Sm),
             horizontalArrangement = Arrangement.spacedBy(DeckSpace.Xs),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChoiceChip(stringResource(Res.string.dm_tab_following), selected = !showOthers) { showOthers = false }
+            ChoiceChip(stringResource(Res.string.dm_tab_following), selected = !showOthers) { onShowOthers(false) }
             val othersLabel = stringResource(Res.string.dm_tab_others)
             // 「その他」は通知と未読のバッジに出さないので、未読の数はこのタブにだけ出す。
-            ChoiceChip(if (othersUnread > 0) "$othersLabel $othersUnread" else othersLabel, selected = showOthers) { showOthers = true }
+            ChoiceChip(if (othersUnread > 0) "$othersLabel $othersUnread" else othersLabel, selected = showOthers) { onShowOthers(true) }
+            // [#1053] 未読のある会話をまとめて既読にする（両方のタブのぶん）。未読が無ければ出さない。
+            if (anyUnread) {
+                Spacer(Modifier.weight(1f))
+                DeckTextButton(stringResource(Res.string.dm_mark_all_read), onClick = onMarkAllRead, color = DeckColors.Accent)
+            }
         }
         HorizontalDivider(color = DeckColors.Border)
         if (showOthers) {

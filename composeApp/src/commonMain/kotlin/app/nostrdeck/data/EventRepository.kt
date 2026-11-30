@@ -2236,6 +2236,22 @@ class EventRepository(
         }
     }
 
+    /**
+     * [#1053] 未読のある会話をすべて既読にする（「フォロー中」も「その他」も）。終わったら、既読にした会話の数を返す。
+     * 基準は [markDmSeen] と同じ（「今」と相手の最新発言時刻の大きいほう）。
+     */
+    suspend fun markAllDmSeen(): Int = withContext(Dispatchers.Default) {
+        val unread = withTimeoutOrNull(5_000) { dmConversationsFlow().first { it != null } }
+            .orEmpty().filter { it.unread > 0 }
+        if (unread.isEmpty()) return@withContext 0
+        val now = currentUnixTime()
+        val marks = unread.associate { it.pubkey to maxOf(now, it.lastIncomingAt) }
+            .filter { (peer, mark) -> mark > (dmSeenByPeer.value[peer] ?: 0L) }
+        dmSeenByPeer.update { it + marks }
+        marks.forEach { (peer, mark) -> putSettingAsync(DM_SEEN_PREFIX + peer, mark.toString()) }
+        unread.size
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun buildNotificationsFeed(): Flow<List<NotificationUi>> =
         myPubkeyFlow.flatMapLatest { me ->
