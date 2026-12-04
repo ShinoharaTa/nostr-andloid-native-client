@@ -1359,20 +1359,22 @@ class EventRepository(
                 withTimeoutOrNull(OUTBOX_FETCH_WAIT_MS) { columnLoadedState.first { outboxId in it } }
             }
         }.also { job ->
-            outboxPending.update { it + columnId }
-            job.invokeOnCompletion { outboxPending.update { m -> if (outboxJobs[columnId] === job || outboxJobs[columnId] == null) m - columnId else m } }
+            // [#1065] 待っているジョブごと持ち、終わったらそのジョブのときだけ外す（張り直しで次のジョブが入っていれば残す）。
+            // outboxJobs（同期なしの map）は終わったスレッドから読まない。
+            outboxPending.update { it + (columnId to job) }
+            job.invokeOnCompletion { outboxPending.update { m -> if (m[columnId] === job) m - columnId else m } }
         }
     }
 
-    /** [#1065] 書き込み先リレー（アウトボックス）の解決と最初の取得を待っているカラム。 */
-    private val outboxPending = MutableStateFlow<Set<String>>(emptySet())
+    /** [#1065] 書き込み先リレー（アウトボックス）の解決と最初の取得を待っているカラム（→ 待っているジョブ）。 */
+    private val outboxPending = MutableStateFlow<Map<String, Job>>(emptyMap())
 
     /**
      * [#1065] カラムがまだ最初の取得中か（自分の読み込みリレーの EOSE 待ち、または著者の書き込み先リレーの解決・EOSE 待ち）。
      * 0 件のときに「投稿がありません」と「読み込み中」を分けるのと、取得中の細いバーに使う。
      */
     fun columnFetchingFlow(columnId: String): Flow<Boolean> =
-        combine(columnLoadedState, outboxPending) { loaded, pending -> columnId !in loaded || columnId in pending }
+        combine(columnLoadedState, outboxPending) { loaded, pending -> columnId !in loaded || columnId in pending.keys }
             .distinctUntilChanged()
 
     /**
@@ -2799,8 +2801,16 @@ class EventRepository(
     private fun ReqFilter.isAuthorsWithReposts(): Boolean =
         authors.isNotEmpty() && kinds.any { it == 6 || it == 16 }
 
-    /** [#1065] プロフィールの行数の上限（フィルタごと。[loadOlderColumn] で遡るたびに広げる）。 */
+    /** [#1065] プロフィールの行数の上限（フィルタごと。[loadOlderColumn] で遡るたびに広げ、閉じたら [resetAuthorRowLimit] で戻す）。 */
     private val authorRowLimits = MutableStateFlow<Map<ReqFilter, Int>>(emptyMap())
+
+    /**
+     * [#1065] 遡って広げた行数の上限を最初の大きさに戻す（プロフィールを閉じたとき）。
+     * 戻さないと、一度深く遡った人のプロフィールは開き直すたびに最大 [AUTHOR_ROWS_MAX] 行を読み、表も大きくなり続ける。
+     */
+    fun resetAuthorRowLimit(filter: ReqFilter) {
+        authorRowLimits.update { it - filter }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun rowsFlow(filter: ReqFilter): Flow<List<Event>> {

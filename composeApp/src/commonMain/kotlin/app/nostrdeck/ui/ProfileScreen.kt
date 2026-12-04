@@ -141,7 +141,10 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
     androidx.compose.runtime.DisposableEffect(pubkey) {
         repo?.loadProfile(pubkey)
         subscribeProfile(repo, postsSubId, pubkey)
-        onDispose { unsubscribeProfile(repo, postsSubId) }
+        onDispose {
+            unsubscribeProfile(repo, postsSubId)
+            repo?.resetAuthorRowLimit(postsFilter)   // [#1065] 遡って広げた行数を戻す
+        }
     }
 
     val profile = repo?.let { remember(pubkey) { it.profileFlow(pubkey) } }?.collectAsState(null)?.value
@@ -194,8 +197,13 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
     // 保存済みの旧値（序数/削除された値）がそのまま復元されて落ちないよう、知らない名前は既定へ倒す。
     var tabName by rememberSaveable(pubkey) { mutableStateOf(ProfileTab.POSTS.name) }
     val tab = remember(tabName) { profileTabOf(tabName) }
-    val visible: List<NoteUi> = remember(notes, tab, floor) {
-        val shown = if (floor == null) notes else notes.filter { (it.repostAt ?: it.event.createdAt) >= floor }
+    // [#1065] 下限より新しい投稿（タブで絞る前）。遡りのきっかけはこの最古で決める。
+    // メディアタブで絞った後の最古にすると、遡ったページに画像が無ければ最古が変わらず、二度と頼まなくなる。
+    val shown: List<NoteUi> = remember(notes, floor) {
+        if (floor == null) notes else notes.filter { (it.repostAt ?: it.event.createdAt) >= floor }
+    }
+    val shownOldest = shown.lastOrNull()?.let { it.repostAt ?: it.event.createdAt }
+    val visible: List<NoteUi> = remember(shown, tab) {
         when (tab) {
             // [#383] 投稿タブは返信込み（統合前の「投稿とリプライ」相当）。
             ProfileTab.POSTS -> shown
@@ -208,6 +216,15 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
     val pinnedIds = remember(pinnedNotes) { pinnedNotes.map { it.event.id }.toSet() }
     val pinnedForTab = if (tab == ProfileTab.POSTS) pinnedNotes else emptyList()
     val visibleNoPins = if (pinnedForTab.isEmpty()) visible else visible.filterNot { it.event.id in pinnedIds }
+    // [#1065] メディアタブで、画像の行が増えないまま続けて遡った回数（画像が増えたら数え直す）。
+    // 画像の無い人で最大 [app.nostrdeck.data.EventRepository.AUTHOR_ROWS_MAX] 行まで遡り続けないよう、続けて
+    // [MEDIA_DRY_PAGES_MAX] 回で止める（さらに下へスクロールし直せば、最古が変わったときにまた頼む）。
+    var mediaDryPages by remember(pubkey, tab) { mutableStateOf(0) }
+    LaunchedEffect(pubkey, tab, visible.size) { mediaDryPages = 0 }
+    val onLoadOlderForTab: (Long) -> Unit = { oldest ->
+        if (tab != ProfileTab.MEDIA) onLoadOlder(oldest)
+        else if (mediaDryPages < MEDIA_DRY_PAGES_MAX) { mediaDryPages++; onLoadOlder(oldest) }
+    }
 
     // [#384/#385] 記事(kind:30023)と NIP-51 セット(30000/30003)は**開いているタブでだけ**購読する
     // （プロフィールを開くたびに REQ が増えないように）。タブを離れたら CLOSE。
@@ -324,6 +341,8 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
         // [#835] ステータス・プロフィール（kind:0/10002）も取り直す（Web の refresh と同じ）。
         unsubscribeProfile(repo, postsSubId)
         subscribeProfile(repo, postsSubId, pubkey)
+        // [#1065] 前の遡りが時間切れなどで最古を変えられなかったときも、引っ張って更新したら頼み直せるように
+        olderRequestedAt = 0L
     }
     // [#384] タブごとに中身の型が違う（ノート / 記事）ので、本文は LazyListScope の
     // ブロックとして組み立てて Compact/Expanded の両レイアウトへ渡す。
@@ -331,7 +350,7 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
         ProfileTab.POSTS, ProfileTab.MEDIA -> ({
             notesItems(
                 visibleNoPins, onNoteClick, onReply, onQuote, onAuthorClick, pinnedForTab,
-                fetching = fetching, loadingOlder = loadingOlder, onLoadOlder = onLoadOlder,
+                fetching = fetching, loadingOlder = loadingOlder, oldest = shownOldest, onLoadOlder = onLoadOlderForTab,
             )
         })
         ProfileTab.ARTICLES -> ({ articleItems(articles) { state.openThreadDetail(it.id) } })
@@ -486,6 +505,9 @@ private const val PROFILE_COMPACT_HEADER_ITEMS = 2
  */
 internal fun profileBodyItemCount(visibleCount: Int, pinnedCount: Int): Int = visibleCount + pinnedCount
 
+/** [#1065] メディアタブで、画像の行が増えないまま続けて遡る回数の上限。 */
+internal const val MEDIA_DRY_PAGES_MAX = 5
+
 /** [#1065] プロフィールの投稿タブで購読・表示するもの（本人の投稿 + リポスト）。遡りの行数の上限もこの条件ごとに持つ。 */
 internal fun profilePostsFilter(pubkey: String) = ReqFilter(kinds = listOf(1, 6, 16), authors = listOf(pubkey))
 
@@ -532,6 +554,8 @@ private fun LazyListScope.notesItems(
     pinnedNotes: List<NoteUi> = emptyList(),
     fetching: Boolean = false,
     loadingOlder: Boolean = false,
+    // [#1065] 遡りのきっかけ（タブで絞る前の、下限より新しい投稿の最古）。null なら遡りの行を出さない。
+    oldest: Long? = null,
     onLoadOlder: ((oldest: Long) -> Unit)? = null,
 ) {
     // 固定投稿（NIP-51 kind:10001）を最上部に。[#1073] 投稿ごとに「📌 固定された投稿」の 1 行を付ける。
@@ -558,7 +582,7 @@ private fun LazyListScope.notesItems(
         }
     }
     // [#1065] 下端の行。並べられる直前（末尾近くまでスクロールした）に過去を頼む。最古の投稿が変わらない限り頼み直さない。
-    val oldest = visible.lastOrNull()?.let { it.repostAt ?: it.event.createdAt }
+    // メディアタブで画像が 0 件でも、投稿があれば出す（画像のある古い投稿まで遡れるように）。
     if (oldest != null && onLoadOlder != null) {
         item(key = "load_older") {
             LaunchedEffect(oldest) { onLoadOlder(oldest) }

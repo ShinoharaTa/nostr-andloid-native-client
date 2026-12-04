@@ -57,6 +57,10 @@ class ProfilePostsTest {
             // 遡り続けても、手元にある分（400 件）で止まる
             repeat(5) { repo.loadOlderColumn("profile_overlay_$pubkey", filter, 0L) }
             withTimeout(5_000) { feed.first { it.size == 400 } }
+
+            // 閉じたら（resetAuthorRowLimit）最初の大きさに戻す。開き直したプロフィールは 150 行から
+            repo.resetAuthorRowLimit(filter)
+            withTimeout(5_000) { feed.first { it.size == EventRepository.AUTHOR_ROWS_INITIAL } }
         } finally {
             scope.cancel()
         }
