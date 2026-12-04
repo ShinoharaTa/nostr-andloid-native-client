@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.WavingHand
 import androidx.compose.material3.HorizontalDivider
@@ -61,6 +62,15 @@ import app.nostrdeck.i18n.stringResource
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
 import app.nostrdeck.theme.DeckWeight
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import app.nostrdeck.data.EventRepository
+import app.nostrdeck.model.NotificationFilter
+import app.nostrdeck.theme.DeckRadius
 
 /**
  * [M10-notif] 通知（単一フィード・全幅）。自分(#p)宛のリプライ/メンション/リアクション/リポストを
@@ -80,7 +90,8 @@ fun NotificationsScreen(state: DeckState) {
     val all = remember { repo.notificationsFeed() }.collectAsState().value
     // 通知タブ（全幅）は常にミュートを適用（カラムのような目トグルは無し）。
     val mute = rememberMuteMatcher()
-    val items = all.filterNot { mute.muted(it) }
+    val followingOnly = EventRepository.NOTIFICATIONS_SCREEN_ID in repo.notifFollowingOnlyColumns().collectAsState().value
+    val items = rememberFollowingOnly(all.filterNot { mute.muted(it) }, followingOnly)
     val listState = rememberLazyListState()
     // [#991] 見ているときに「通知」を押したら先頭（最新）へ戻す。指で触って止められたときも要求は消す。
     LaunchedEffect(state.scrollTopTarget) {
@@ -96,11 +107,16 @@ fun NotificationsScreen(state: DeckState) {
         ColumnHeader(
             title = stringResource(Res.string.tpl_notifications), subtitle = stringResource(Res.string.notif_subtitle),
             leadingIcon = Icons.Outlined.Notifications, pinned = false,
-            trailing = { YoHeaderPill(items) },   // [#1024]
+            trailing = {
+                NotificationHeaderTrailing(items, followingOnly) {
+                    repo.setNotifFollowingOnly(EventRepository.NOTIFICATIONS_SCREEN_ID, !followingOnly)
+                }
+            },
         )
         HorizontalDivider(color = DeckColors.Border)
         NotificationsBody(
             items, listState,
+            followingOnly = followingOnly,
             onNoticeClick = rememberNotificationOpener(state),  // [#837]
             onActorClick = { pk -> state.openProfile(pk) },
             // [#254] 引っ張って更新: REQ を張り直してリレーから取り直す。
@@ -201,7 +217,8 @@ fun NotificationsColumn(
         onDispose { repo.unsubscribeColumn(spec.id) }
     }
     val all = remember(spec.id) { repo.notificationsFeed() }.collectAsState().value
-    val items = if (revealMuted || mute == null) all else all.filterNot { mute.muted(it) }
+    val followingOnly = spec.id in repo.notifFollowingOnlyColumns().collectAsState().value
+    val items = rememberFollowingOnly(if (revealMuted || mute == null) all else all.filterNot { mute.muted(it) }, followingOnly)
     val openNotice = rememberNotificationOpener(state)  // [#837]
     // [#222] 通知カラムも j/k 選択と Enter/o（対象を開く）に対応する。
     val selIdx = kbNotificationSelection(state, spec.id, items.size, listState) { i ->
@@ -212,11 +229,14 @@ fun NotificationsColumn(
             title = spec.title, subtitle = columnSubtitleFor(spec),
             leadingIcon = columnIcon(spec.kind), pinned = spec.pinned,
             onPin = onPin, onClose = onClose, menu = menu,
-            trailing = { YoHeaderPill(items) },   // [#1024]
+            trailing = {
+                NotificationHeaderTrailing(items, followingOnly) { repo.setNotifFollowingOnly(spec.id, !followingOnly) }
+            },
         )
         HorizontalDivider(color = DeckColors.Border)
         NotificationsBody(
             items, listState,
+            followingOnly = followingOnly,
             selectedIndex = selIdx,
             onNoticeClick = openNotice,
             onActorClick = { pk -> state.openProfile(pk) },
@@ -225,6 +245,55 @@ fun NotificationsColumn(
             // [#876] 返信・引用リポストは投稿画面を開く。
             onReply = { note -> state.replyTo = note.event; state.showCompose = true },
             onQuote = { note -> state.quoting = note.event; state.showCompose = true },
+        )
+    }
+}
+
+/**
+ * [#1067] 「フォロー中のみ」なら、相手がフォロー中の人の通知だけにする（DM はそのまま）。
+ * フォローの一覧が変わったときと、元の一覧が変わったときだけ絞り直す。
+ */
+@Composable
+private fun rememberFollowingOnly(items: List<NotificationUi>, followingOnly: Boolean): List<NotificationUi> {
+    if (!followingOnly) return items
+    val repo = LocalRepository.current ?: return items
+    val follows = repo.followsFlow().collectAsState().value
+    val followSet = remember(follows) { follows.toSet() }
+    return remember(items, followSet) { NotificationFilter.followingOnly(items, followSet) }
+}
+
+/**
+ * [#1067] 通知の見出しの右側: 「フォロー中のみ」のチップ（押すたびに切り替え）と、[#1024] まだ返していない Yo の数。
+ */
+@Composable
+private fun NotificationHeaderTrailing(items: List<NotificationUi>, followingOnly: Boolean, onToggle: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DeckSpace.Xs)) {
+        FollowingOnlyChip(followingOnly, onToggle)
+        YoHeaderPill(items)
+    }
+}
+
+/**
+ * [#1067] 「フォロー中のみ」のチップ。オンのときはアクセントの背景と頭のチェック
+ * （暗い配色では背景の差だけだと見分けにくい。カラムの幅・ステータスの表示のチップと同じ配色）。
+ */
+@Composable
+private fun FollowingOnlyChip(on: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.heightIn(min = DeckDimens.TouchTargetXs - DeckSpace.Xs)
+            .clip(RoundedCornerShape(DeckRadius.Full))
+            .background(if (on) DeckColors.AccentWeak else DeckColors.Surface2)
+            .toggleable(value = on, role = Role.Switch, onValueChange = { onToggle() })
+            .padding(horizontal = DeckSpace.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (on) {
+            Icon(Icons.Outlined.Check, contentDescription = null, tint = DeckColors.Text, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(DeckSpace.Xs))
+        }
+        Text(
+            stringResource(Res.string.notif_following_only),
+            color = if (on) DeckColors.Text else DeckColors.Text3, fontSize = DeckType.Label, maxLines = 1,
         )
     }
 }
@@ -270,11 +339,16 @@ private fun NotificationsBody(
     onRefresh: (() -> Unit)? = null,   // [#254] 引っ張って更新
     onReply: ((NoteUi) -> Unit)? = null,   // [#876]
     onQuote: ((NoteUi) -> Unit)? = null,   // [#876]
+    // [#1067] 「フォロー中のみ」で 0 件のときは、そう分かる文言にする（フォロー一覧の復元前・フォロー 0 人でも「通知なし」に見えないように）
+    followingOnly: Boolean = false,
 ) {
     RefreshableBox(onRefresh) {
         if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(Res.string.notif_empty), color = DeckColors.Text3, fontSize = DeckType.Sub)
+                Text(
+                    stringResource(if (followingOnly) Res.string.notif_empty_following_only else Res.string.notif_empty),
+                    color = DeckColors.Text3, fontSize = DeckType.Sub,
+                )
             }
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
