@@ -27,7 +27,7 @@ function YoHeaderCount({ events, columnId }: { events: NostrEvent[]; columnId: s
   // 通知の一覧（NotificationList）と同じ材料で数える
   const myReactions = use$(() => (me ? eventStore.timeline({ kinds: [7], authors: [me] }) : undefined), [me]);
   const sentAt = useYoSending((s) => s.sentAt);
-  const followingOnly = useFollowingOnlyFilter(columnId);
+  const { apply: followingOnly } = useFollowingOnlyFilter(columnId);
   const count = useMemo(() => {
     const items = notificationsFrom(events, me, { myReactions: myReactions ?? [] });
     return unrepliedYoCount(followingOnly ? followingOnly(items) : items, sentAt);

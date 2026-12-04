@@ -20,18 +20,27 @@ export function followingOnlyItems(
   return items.filter((item) => item.kind === "dm" || follows.has(item.actor));
 }
 
+export type FollowingOnlyFilter = {
+  /** 絞り込み。「フォロー中のみ」でなければ null（絞らない） */
+  apply: ((items: readonly NotificationItem[]) => NotificationItem[]) | null;
+  /** 「フォロー中のみ」なのに自分の kind:3 がまだ届いていない（0 件を「通知なし」ではなく読み込み中として出す） */
+  waiting: boolean;
+};
+
 /**
- * [#1068] この通知カラム（通知画面）の絞り込み。「フォロー中のみ」でなければ null（絞らない）。
- * 自分の kind:3 がまだ届いていない間は、フォロー 0 人として DM だけ残す（ネイティブと同じ）
+ * [#1068] この通知カラム（通知画面）の絞り込み。
+ * 自分の kind:3 がまだ届いていない間は、フォロー 0 人として DM だけ残す（ネイティブと同じ）。その間は waiting
  */
-export function useFollowingOnlyFilter(
-  columnId: string,
-): ((items: readonly NotificationItem[]) => NotificationItem[]) | null {
+export function useFollowingOnlyFilter(columnId: string): FollowingOnlyFilter {
   const on = useDeck((s) => isNotifFollowingOnly(s, columnId));
   const me = useSession((s) => s.pubkey);
   const follows = useFollows(on ? me : null);
   const set = useMemo(() => (follows ? new Set(follows) : NO_FOLLOWS), [follows]);
-  return useMemo(() => (on ? (items) => followingOnlyItems(items, set) : null), [on, set]);
+  const apply = useMemo(
+    () => (on ? (items: readonly NotificationItem[]) => followingOnlyItems(items, set) : null),
+    [on, set],
+  );
+  return { apply, waiting: on && me !== null && follows === null };
 }
 
 /**

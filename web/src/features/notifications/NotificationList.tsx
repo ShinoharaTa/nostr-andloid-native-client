@@ -48,7 +48,7 @@ export function NotificationList({
   // [#1025] 自分の kind:7（送った Yo から、Yo の行の「返しました」を決める）
   const myReactions = use$(() => (me ? eventStore.timeline({ kinds: [7], authors: [me] }) : undefined), [me]);
   // [#1068] このカラム（通知画面）が「フォロー中のみ」なら、相手がフォロー中の人の通知だけ（DM はそのまま）
-  const followingOnly = useFollowingOnlyFilter(columnId);
+  const { apply: followingOnly, waiting: followsWaiting } = useFollowingOnlyFilter(columnId);
   const items = useMemo(() => {
     const all = withDmNotices(notificationsFrom(events, me, { myReactions: myReactions ?? [] }), dms);
     return followingOnly ? followingOnly(all) : all;
@@ -74,7 +74,7 @@ export function NotificationList({
     return (
       <div className={styles.root} ref={scrollerRef}>
         <PullToRefreshIndicator progress={progress} refreshing={refreshing} />
-        <p className={styles.empty}>{loading ? t("loading") : t("notif_empty")}</p>
+        <p className={styles.empty}>{loading || followsWaiting ? t("loading") : t("notif_empty")}</p>
       </div>
     );
   }
