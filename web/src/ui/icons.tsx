@@ -207,6 +207,16 @@ function MaterialIcon({ className, title, path }: MaterialIconProps & { path: st
   );
 }
 
+/** [#1074] ピン留め（Material Outlined push_pin。ネイティブ Icons.Outlined.PushPin） */
+export function PushPinIcon(props: MaterialIconProps) {
+  return (
+    <MaterialIcon
+      {...props}
+      path="M14 4v5c0 1.12.37 2.16 1 3H9c.65-.86 1-1.9 1-3V4h4m3-2H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3V4h1c.55 0 1-.45 1-1s-.45-1-1-1z"
+    />
+  );
+}
+
 export function RepeatIcon(props: MaterialIconProps) {
   return <MaterialIcon {...props} path="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z" />;
 }

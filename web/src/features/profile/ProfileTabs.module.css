@@ -1,8 +1,12 @@
 .tabs {
+  position: relative;
   flex: none;
-  display: flex;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+}
+
+.list {
+  display: flex;
 }
 
 .tabs[data-sticky="true"] {
@@ -50,4 +54,43 @@
 
 .tab[aria-selected="true"] .bar {
   background: var(--accent);
+}
+
+/* [#1066] 最初の取得中のバー（下の線に重ねる。DeckColumn.module.css の .progress と同じ動き）。
+   色はカラムのバー（--accent）より薄くする。すぐ上に選択中のタブの下線（--accent）があり、
+   同じ色だと下線が 2 本あるように見えるため（ネイティブ FetchingDivider と同じ） */
+.progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+}
+
+.progress::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  background: var(--text-3);
+  animation: progress 1.2s ease-in-out infinite;
+}
+
+@keyframes progress {
+  from {
+    left: -40%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress::before {
+    left: 0;
+    width: 100%;
+    animation: none;
+  }
 }

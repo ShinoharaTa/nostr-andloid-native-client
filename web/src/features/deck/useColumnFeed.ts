@@ -82,8 +82,12 @@ const NO_IDS: ReadonlySet<string> = new Set();
 /**
  * @param options.paging false なら遡らないカラム（検索画面の結果など）。リレーごとの取得範囲を数えず、下限も掛けない
  *   （数えると、続きを取りに行かないのに下限より古い結果が隠れたままになる）
+ * @param options.mute false ならミュート対象を除かない（[#1066] プロフィール画面。開いた人の投稿はそのまま見せる。ネイティブと同じ）
  */
-export function useColumnFeed(spec: ColumnSpec, options: { paging?: boolean } = {}): ColumnFeed {
+export function useColumnFeed(
+  spec: ColumnSpec,
+  options: { paging?: boolean; mute?: boolean } = {},
+): ColumnFeed {
   const t = useT();
   const me = useSession((s) => s.pubkey);
   // フック呼び出しの順を変えないよう常に呼ぶ（フォロー中・ステータス以外は me を渡さず購読しない）
@@ -176,7 +180,7 @@ export function useColumnFeed(spec: ColumnSpec, options: { paging?: boolean } = 
 
   // ミュート（#465）。表示する一覧だけから除く（過去読みの起点は除く前の最古）
   const matcher = useMuteMatcher();
-  const revealed = useDeck((s) => isMutedRevealed(s, spec.id));
+  const revealed = useDeck((s) => isMutedRevealed(s, spec.id)) || options.mute === false;
   const visible = useMemo(() => {
     const keep = revealed ? null : muteVisibleFilter(spec.kind, matcher, me, resolveEvent);
     const kept = keep ? events.filter(keep) : events;
