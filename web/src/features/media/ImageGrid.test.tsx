@@ -34,28 +34,40 @@ function imgSrc(): string | null {
   return imgs[0].getAttribute("src");
 }
 
-it("1 枚は imeta の dim の比（0.75〜2 に丸める）で高さを確保し、800px 幅のプロキシで読む", () => {
-  for (const [dim, ratio] of [
-    [{ w: 1920, h: 1080 }, 1920 / 1080],
-    [{ w: 4000, h: 1000 }, 2],
-    [{ w: 1000, h: 4000 }, 0.75],
-  ] as const) {
+it("1 枚は imeta の dim の比のまま（丸めない）で枠を決め、切り抜かずに 800px 幅のプロキシで読む（#1069）", () => {
+  for (const dim of [
+    { w: 1920, h: 1080 },
+    { w: 4000, h: 1000 },
+    { w: 1000, h: 4000 },
+  ]) {
     const { unmount } = renderGrid([{ url: "https://i.test/a.jpg", dim }]);
     const one = screen.getByRole("button").parentElement;
-    // jsdom は "1.7777777777777777 / 1" の形に正規化する
-    expect(Number.parseFloat(one?.style.aspectRatio ?? "")).toBeCloseTo(ratio, 5);
+    expect(Number.parseFloat(one?.style.getPropertyValue("--ratio") ?? "")).toBeCloseTo(dim.w / dim.h, 5);
     expect(one).not.toHaveClass(styles.single);
+    expect(document.querySelector("img")).toHaveClass(thumbStyles.contain);
     expect(imgSrc()).toContain("w=800");
     unmount();
   }
 });
 
-it("dim の無い 1 枚は高さ固定（.single）", () => {
+it("dim の無い 1 枚は高さ固定（.single）で読み、読めた時点で画像の縦横比の枠にする（#1069）", () => {
   renderGrid([{ url: "https://i.test/a.jpg" }]);
 
   const one = screen.getByRole("button").parentElement;
   expect(one).toHaveClass(styles.single);
-  expect(one?.style.aspectRatio).toBe("");
+  expect(one?.style.getPropertyValue("--ratio")).toBe("");
+
+  const img = document.querySelector("img") as HTMLImageElement;
+  Object.defineProperty(img, "naturalWidth", { value: 500 });
+  Object.defineProperty(img, "naturalHeight", { value: 1500 });
+  fireEvent.load(img);
+  expect(one).not.toHaveClass(styles.single);
+  expect(Number.parseFloat(one?.style.getPropertyValue("--ratio") ?? "")).toBeCloseTo(1 / 3, 5);
+});
+
+it("2 枚以上のサムネは切り抜く（contain は 1 枚だけ）", () => {
+  renderGrid(images(2));
+  for (const img of document.querySelectorAll("img")) expect(img).not.toHaveClass(thumbStyles.contain);
 });
 
 it("2 / 4 枚は 2 列、3 / 5 / 9 枚は 3 列のグリッドで 400px 幅のプロキシ", () => {
