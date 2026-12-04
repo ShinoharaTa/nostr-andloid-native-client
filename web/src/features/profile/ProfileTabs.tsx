@@ -20,16 +20,19 @@ function tabLabel(t: ReturnType<typeof useT>, key: ProfileTab): string {
 
 /**
  * プロフィールのタブ（ネイティブ ProfileTabs）。投稿（返信込み）/ メディア / 記事（#534。kind:30023。0 件でも出す）/
- * リスト（#530。NIP-51 セット）。sticky = スクロールで上端に張り付く（Compact）。
+ * リスト（#530。NIP-51 セット）。sticky = スクロールで上端に張り付く（Compact）。loading = 下の線に取得中のバー（#1066）。
  */
 export function ProfileTabs({
   tab,
   onChange,
   sticky = false,
+  loading = false,
 }: {
   tab: ProfileTab;
   onChange: (tab: ProfileTab) => void;
   sticky?: boolean;
+  /** [#1066] 開いているタブの最初の取得中。下の線に細いバーを流す（デッキのカラムの .progress と同じ） */
+  loading?: boolean;
 }) {
   const t = useT();
   return (
@@ -49,6 +52,7 @@ export function ProfileTabs({
           <span className={styles.bar} aria-hidden="true" />
         </button>
       ))}
+      {loading && <div className={styles.progress} role="progressbar" aria-label={t("loading")} />}
     </div>
   );
 }

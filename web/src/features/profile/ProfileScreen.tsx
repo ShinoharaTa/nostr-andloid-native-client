@@ -75,7 +75,10 @@ export function ProfileScreen({
   const followingList = (isMe ? myFollows : theirFollows) ?? NO_PUBKEYS;
   const following = myFollows?.includes(pubkey) ?? false;
   const followsMe = !isMe && me !== null && (theirFollows?.includes(me) ?? false);
-  const { loading, posts, media, articles, refresh } = useProfileFeed(pubkey, relayHints);
+  const { loading, postsLoading, loadingOlder, loadOlder, posts, media, articles, refresh } = useProfileFeed(
+    pubkey,
+    relayHints,
+  );
   const pinnedPosts = usePinnedPosts(pubkey);
   const followers = useFollowers(pubkey);
   const [initialPosition] = useState(readProfilePosition);
@@ -148,13 +151,24 @@ export function ProfileScreen({
   const events = tab === "posts" ? posts : media;
   // 固定投稿は投稿タブの先頭だけ（ネイティブ pinnedForTab。メディア・記事タブには出さない）
   const pinned = tab === "posts" ? pinnedPosts : undefined;
+  // [#1066] 開いているタブの最初の取得中（タブの下に細いバー）。リストタブは自前で出す
+  const tabLoading = tab === "posts" || tab === "media" ? postsLoading : tab === "articles" && loading;
 
   function tabPanel(scrollParent?: HTMLDivElement) {
     if (tab === "lists") return <ListsTab pubkey={pubkey} />;
     if (tab === "articles") {
       return <ProfileArticleList events={articles} loading={loading} scrollParent={scrollParent} />;
     }
-    return <ProfilePostList events={events} loading={loading} pinned={pinned} scrollParent={scrollParent} />;
+    return (
+      <ProfilePostList
+        events={events}
+        loading={postsLoading}
+        pinned={pinned}
+        scrollParent={scrollParent}
+        onEndReached={loadOlder}
+        loadingOlder={loadingOlder}
+      />
+    );
   }
 
   if (mode !== "expanded") {
@@ -171,7 +185,7 @@ export function ProfileScreen({
         >
           <PullToRefreshIndicator progress={pullProgress} refreshing={pullRefreshing} />
           {header}
-          <ProfileTabs tab={tab} onChange={setTab} sticky />
+          <ProfileTabs tab={tab} onChange={setTab} sticky loading={tabLoading} />
           {tab === "lists" ? tabPanel() : scrollEl && tabPanel(scrollEl)}
         </div>
       </div>
@@ -186,7 +200,7 @@ export function ProfileScreen({
         {header}
       </aside>
       <div className={styles.main}>
-        <ProfileTabs tab={tab} onChange={setTab} />
+        <ProfileTabs tab={tab} onChange={setTab} loading={tabLoading} />
         {tabPanel()}
       </div>
     </div>

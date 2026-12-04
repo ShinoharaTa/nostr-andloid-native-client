@@ -126,6 +126,9 @@ beforeEach(() => {
   vi.mocked(useContactsOf).mockReturnValue(null);
   vi.mocked(useProfileFeed).mockReturnValue({
     loading: false,
+    postsLoading: false,
+    loadingOlder: false,
+    loadOlder: vi.fn(),
     posts: [],
     media: [],
     articles: [],
@@ -551,6 +554,9 @@ describe("タブ", () => {
     const photo = note(themKey, "写真 https://img.test/p.jpg", 1_002);
     vi.mocked(useProfileFeed).mockReturnValue({
       loading: false,
+      postsLoading: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
       posts: [photo, repost, text],
       media: [photo],
       articles: [],
@@ -601,6 +607,9 @@ describe("タブ", () => {
     );
     vi.mocked(useProfileFeed).mockReturnValue({
       loading: false,
+      postsLoading: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
       posts: [],
       media: [],
       articles: [newer, older],
@@ -625,6 +634,9 @@ describe("タブ", () => {
     alice();
     vi.mocked(useProfileFeed).mockReturnValue({
       loading: false,
+      postsLoading: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
       posts: [],
       media: [],
       articles: [],
@@ -640,6 +652,9 @@ describe("タブ", () => {
     alice();
     vi.mocked(useProfileFeed).mockReturnValue({
       loading: true,
+      postsLoading: true,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
       posts: [],
       media: [],
       articles: [],
@@ -651,6 +666,9 @@ describe("タブ", () => {
 
     vi.mocked(useProfileFeed).mockReturnValue({
       loading: false,
+      postsLoading: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
       posts: [],
       media: [],
       articles: [],
@@ -662,7 +680,7 @@ describe("タブ", () => {
 });
 
 describe("固定投稿（#531。その人の kind:10001）", () => {
-  it("投稿タブの先頭に「📌 固定された投稿」付きで出す。メディアタブには出さない", async () => {
+  it("投稿タブの先頭に、それぞれ「固定された投稿」の 1 行を付けて出す。メディアタブには出さない", async () => {
     const user = userEvent.setup();
     alice();
     const pinned = note(themKey, "固定されたやつ", 500);
@@ -674,6 +692,9 @@ describe("固定投稿（#531。その人の kind:10001）", () => {
     const photo = note(themKey, "写真 https://img.test/p.jpg", 1_002);
     vi.mocked(useProfileFeed).mockReturnValue({
       loading: false,
+      postsLoading: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
       posts: [text],
       media: [photo],
       articles: [],
@@ -682,8 +703,8 @@ describe("固定投稿（#531。その人の kind:10001）", () => {
     renderScreen();
 
     const panel = screen.getByRole("tabpanel");
-    expect(within(panel).getByText("📌")).toBeInTheDocument();
-    expect(within(panel).getByText("固定された投稿")).toBeInTheDocument();
+    // [#1074] 固定投稿それぞれの上に 1 行（見出しの行は無い）
+    expect(within(panel).getAllByText("固定された投稿")).toHaveLength(1);
     const articles = within(panel).getAllByRole("article");
     expect(articles).toHaveLength(2);
     expect(articles[0]).toHaveTextContent("固定されたやつ");
@@ -692,6 +713,46 @@ describe("固定投稿（#531。その人の kind:10001）", () => {
     await user.click(screen.getByRole("tab", { name: "メディア" }));
     const mediaPanel = screen.getByRole("tabpanel");
     expect(within(mediaPanel).queryByText("固定された投稿")).toBeNull();
+  });
+
+  it("[#1074] 固定投稿は時系列にもう一度出さない", () => {
+    alice();
+    const pinned = note(themKey, "固定されたやつ", 500);
+    eventStore.add(pinned);
+    eventStore.add(
+      finalizeEvent({ kind: 10001, created_at: 2_000, tags: [["e", pinned.id]], content: "" }, themKey),
+    );
+    const text = note(themKey, "ふつうの投稿", 1_000);
+    vi.mocked(useProfileFeed).mockReturnValue({
+      loading: false,
+      postsLoading: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
+      posts: [text, pinned],
+      media: [],
+      articles: [],
+      refresh: vi.fn(),
+    });
+    renderScreen();
+
+    const articles = within(screen.getByRole("tabpanel")).getAllByRole("article");
+    expect(articles.map((a) => a.textContent?.includes("固定されたやつ"))).toEqual([true, false]);
+  });
+
+  it("[#1066] 投稿の最初の取得中は、タブの下に取得中のバーを出す", () => {
+    alice();
+    vi.mocked(useProfileFeed).mockReturnValue({
+      loading: false,
+      postsLoading: true,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
+      posts: [note(themKey, "ふつうの投稿", 1_000)],
+      media: [],
+      articles: [],
+      refresh: vi.fn(),
+    });
+    renderScreen();
+    expect(within(screen.getByRole("tablist")).getByRole("progressbar")).toBeInTheDocument();
   });
 
   it("固定投稿が無ければ見出しも出さない", () => {
@@ -1048,6 +1109,9 @@ describe("タブ・スクロール位置の復元（#401 #540）", () => {
     alice();
     vi.mocked(useProfileFeed).mockReturnValue({
       loading: false,
+      postsLoading: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
       posts: [],
       media: [note(themKey, "写真 https://img.test/p.jpg", 1_000)],
       articles: [],
