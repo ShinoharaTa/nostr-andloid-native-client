@@ -297,6 +297,14 @@
     <string name="cat_public_chat">Public chat messages</string>
     <string name="feed_chat_in_channel_fmt">Posted in #%1$s</string>
     <string name="feed_chat_in_channel_unknown">Posted in a public chat</string>
+    <string name="chat_hide_in_following">Hide this chat from Following</string>
+    <string name="chat_following_hide">Hide from Following</string>
+    <string name="chat_following_show">Show in Following</string>
+    <string name="chat_following_hidden_toast_fmt">Messages in “%1$s” no longer appear in Following</string>
+    <string name="chat_following_shown_toast_fmt">Messages in “%1$s” appear in Following again</string>
+    <string name="hidden_chats_title">Public chats hidden from Following</string>
+    <string name="hidden_chats_desc">Messages in these chats don’t appear in the Following timeline. You can still open the rooms. This setting stays on this device and is not part of your mute list.</string>
+    <string name="hidden_chats_empty">None. Add one from the ⋯ menu of a chat message in Following, or of a room.</string>
     <string name="col_width">Column width</string>
     <string name="width_narrow">Narrow</string>
     <string name="width_default">Default</string>
