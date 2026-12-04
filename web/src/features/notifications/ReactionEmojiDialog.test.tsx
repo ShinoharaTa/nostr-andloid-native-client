@@ -137,3 +137,30 @@ it("一覧の外の口（ReactionEmojiDialogHost）があれば、ダイアロ�
   const dialog = screen.getByRole("dialog");
   expect(screen.getByTestId("row")).not.toContainElement(dialog);
 });
+
+it("参照している絵文字セットで既に使える絵文字も「追加済み」", () => {
+  const setKey = generateSecretKey();
+  const set = finalizeEvent(
+    {
+      kind: 30030,
+      created_at: 1_000,
+      tags: [
+        ["d", "cats"],
+        ["emoji", "party", URL],
+      ],
+      content: "",
+    },
+    setKey,
+  );
+  act(() => {
+    eventStore.add(set);
+    eventStore.add(
+      finalizeEvent(
+        { kind: 10030, created_at: 1_000, tags: [["a", `30030:${getPublicKey(setKey)}:cats`]], content: "" },
+        key,
+      ),
+    );
+  });
+  render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
+  expect(screen.getByRole("button", { name: "追加済み" })).toBeDisabled();
+});

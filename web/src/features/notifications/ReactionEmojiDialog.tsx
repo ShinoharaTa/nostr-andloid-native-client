@@ -5,7 +5,12 @@ import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { InfoDialog } from "../../ui/InfoDialog";
 import { ReactionDisplay } from "../actions/ReactionDisplay";
-import { appendToEmojiList, EmojiListError, parseEmojiShortcode } from "../compose/customEmojis";
+import {
+  appendToEmojiList,
+  EmojiListError,
+  parseEmojiShortcode,
+  useCustomEmojis,
+} from "../compose/customEmojis";
 import styles from "./ReactionEmojiDialog.module.css";
 
 type OpenedEmoji = { display: string; imageUrl: string | null };
@@ -99,9 +104,13 @@ export function ReactionEmojiDialog({
   const me = useSession((s) => s.pubkey);
   const shortcode = shortcodeOf(display, imageUrl);
   const ownList = use$(() => (me ? eventStore.replaceable({ kind: 10030, pubkey: me }) : undefined), [me]);
+  // 参照している絵文字セット（kind:30030）で既に使える絵文字も「追加済み」（自分のリストに重ねて足させない）
+  const usable = useCustomEmojis(me);
   const owned =
     shortcode !== null &&
-    (ownList?.tags.some((tag) => tag[0] === "emoji" && tag[1] === shortcode && tag[2] === imageUrl) ?? false);
+    ((ownList?.tags.some((tag) => tag[0] === "emoji" && tag[1] === shortcode && tag[2] === imageUrl) ??
+      false) ||
+      usable.some((e) => e.shortcode === shortcode && e.url === imageUrl));
   const [state, setState] = useState<SaveState>("idle");
   const done = owned || state === "saved";
 
