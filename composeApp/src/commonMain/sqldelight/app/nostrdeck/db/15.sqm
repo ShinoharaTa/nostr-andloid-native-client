@@ -1,0 +1,3 @@
+-- v15 -> v16: [#1049] カスタム絵文字を絵文字リスト（kind:10030）の順に並べるための列。
+-- 既にある行は 0 のまま（リストかセットが届いたときに、順番どおりに入れ直す）。
+ALTER TABLE custom_emoji ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
