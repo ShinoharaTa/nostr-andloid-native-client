@@ -54,7 +54,7 @@
   border-top: 1px solid var(--border);
 }
 
-/* 「📌 固定された投稿」見出し（ProfilePostList の pinnedLabel と同じ） */
+/* 「📌 固定された投稿」見出し（デッキのプロフィールカラム。プロフィール画面は投稿ごとの 1 行 #1074） */
 .pinnedLabel {
   margin: 0;
   padding: var(--sp-2) var(--sp-3);
