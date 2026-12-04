@@ -9,7 +9,9 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +67,7 @@ import app.nostrdeck.theme.DeckDimens
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckRadius
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -91,24 +95,70 @@ fun NoteImages(
 
     when {
         urls.isEmpty() -> Unit
-        urls.size == 1 -> {
-            // [#140] dim があれば実アスペクト比で領域を確保（読み込み完了時のガタつき・
-            // 不自然なクロップを防ぐ）。極端な縦長/横長はタイムラインを占有しない範囲に丸める。
-            val info = imeta[urls[0]]
-            val ratio = info?.dim?.let { (w, h) -> (w.toFloat() / h).coerceIn(0.75f, 2.0f) }
-            Thumb(
-                urls[0], proxyWidth = 800,
-                modifier = if (ratio != null) modifier.fillMaxWidth().aspectRatio(ratio)
-                else modifier.fillMaxWidth().height(200.dp),
-                blurhash = info?.blurhash,
-                onClick = { open(0) },
-            )
-        }
+        urls.size == 1 -> SingleImage(urls[0], imeta[urls[0]], modifier) { open(0) }
         urls.size >= 10 -> ImageCarousel(urls, imeta, modifier, open)
         else -> ImageGrid(urls, imeta, modifier, open)
     }
 
     lightboxIndex?.let { idx -> Lightbox(urls, idx) { lightboxIndex = null } }
+}
+
+/**
+ * [#1069] 画像 1 枚の表示。切り抜かず全体を出す（Contain）。枠は画像の縦横比どおりで、幅はカラムいっぱいまで、
+ * 高さは [SingleImageSize.MAX_HEIGHT_DP] まで。縦長の画像は幅が細くなり、左に寄せる。
+ * [#140] imeta の dim があれば読み込む前から枠を確保する。無ければ高さ 200 の仮の枠で読み込み、
+ * 読み込めた時点で画像の大きさから枠を決め直す。読み込めた比は URL ごとに覚え（[LoadedImageRatios]）、
+ * 行が画面外に出て描き直されても最初からその枠にする（スクロールで戻ったときに高さが跳ねない）。
+ * dim が実際と大きく違う（縦写真なのに横長の dim など）ときも、読み込めた時点で実際の比に直す。
+ */
+@Composable
+private fun SingleImage(
+    url: String,
+    info: app.nostrdeck.model.ImetaInfo?,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val dimRatio = info?.dim?.let { (w, h) -> if (w > 0 && h > 0) w.toFloat() / h else null }
+    var loadedRatio by remember(url) { mutableStateOf(LoadedImageRatios[url]) }
+    val ratio = app.nostrdeck.model.SingleImageSize.ratio(dimRatio, loadedRatio)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val box = if (ratio == null) {
+            Modifier.fillMaxWidth().height(200.dp)
+        } else {
+            val (w, h) = app.nostrdeck.model.SingleImageSize.of(maxWidth.value, ratio)
+            Modifier.width(w.dp).height(h.dp)
+        }
+        Thumb(
+            url, proxyWidth = 800,
+            modifier = box,
+            blurhash = info?.blurhash,
+            contentScale = ContentScale.Fit,
+            onLoaded = { w, h ->
+                if (w > 0f && h > 0f) {
+                    LoadedImageRatios[url] = w / h
+                    loadedRatio = w / h
+                }
+            },
+            onClick = onClick,
+        )
+    }
+}
+
+/**
+ * [#1069] 読み込めた画像の縦横比（URL ごと。古いものから捨てて [MAX] 件まで）。
+ * 1 枚表示の枠を、描き直しても仮の枠から始めないために覚える。UI スレッドからだけ触る。
+ */
+internal object LoadedImageRatios {
+    private const val MAX = 500
+    private val map = LinkedHashMap<String, Float>()
+
+    operator fun get(url: String): Float? = map[url]
+
+    operator fun set(url: String, ratio: Float) {
+        map.remove(url)
+        map[url] = ratio
+        if (map.size > MAX) map.keys.firstOrNull()?.let { map.remove(it) }
+    }
 }
 
 @Composable
@@ -164,23 +214,44 @@ private fun Thumb(
     proxyWidth: Int,
     modifier: Modifier,
     blurhash: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    // [#1069] 読み込めた画像の大きさ（幅・高さ）。1 枚表示で dim が無いときに枠を決め直すのに使う。
+    onLoaded: ((width: Float, height: Float) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     // [#140] blurhash があれば読み込み中/失敗時にぼかしを敷く（無ければ従来の単色背景）。
     val placeholder = rememberBlurhashPainter(blurhash)
-    AsyncImage(
-        model = ImageRequest.Builder(LocalPlatformContext.current)
-            .data(ImageProxy.proxied(url, width = proxyWidth, quality = 75, animated = true))
-            .crossfade(true).build(),
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        placeholder = placeholder,
-        error = placeholder,
-        modifier = modifier
+    // [#1069] 切り抜かない表示（Fit）では、20×20 のぼかしを Fit で描くと枠の中央に正方形が出るだけになる。
+    // ぼかしは枠いっぱいの下敷きとして別に描き（読み込めたら消す）、画像には渡さない。
+    val fit = contentScale != ContentScale.Crop
+    var loaded by remember(url) { mutableStateOf(false) }
+    Box(
+        modifier
             .clip(RoundedCornerShape(DeckRadius.Md))
             .background(DeckColors.Surface2)
             .clickable(onClick = onClick),
-    )
+    ) {
+        if (fit && placeholder != null && !loaded) {
+            Image(placeholder, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+        AsyncImage(
+            model = ImageRequest.Builder(LocalPlatformContext.current)
+                .data(ImageProxy.proxied(url, width = proxyWidth, quality = 75, animated = true))
+                // [#1069] 切り抜かない表示は、最初の仮の枠（高さ 200）の大きさでデコードしない（後で広がった枠で粗くなる）。
+                // 元の大きさで読む（プロキシで幅 [proxyWidth] に縮めてある）。
+                .apply { if (fit) size(coil3.size.Size.ORIGINAL) }
+                .crossfade(true).build(),
+            contentDescription = null,
+            contentScale = contentScale,
+            placeholder = if (fit) null else placeholder,
+            error = if (fit) null else placeholder,
+            onSuccess = { state ->
+                loaded = true
+                onLoaded?.let { report -> state.painter.intrinsicSize.let { size -> report(size.width, size.height) } }
+            },
+            modifier = Modifier.matchParentSize(),
+        )
+    }
 }
 
 /**
