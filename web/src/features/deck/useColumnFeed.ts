@@ -31,6 +31,7 @@ import {
 import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { feedCatHiddenOf, isMutedRevealed, useDeck } from "../../store/deck";
+import { useHiddenChats } from "../chat/hiddenChats";
 import { muteVisibleFilter, useMuteMatcher } from "../mute/muteList";
 import { useDmNotices } from "../notifications/useDmNotices";
 import { reactsToProfile } from "../yo/yoModel";
@@ -327,6 +328,9 @@ function useFollowingRows(
   const matcher = useMuteMatcher();
   const dms = useDmNotices(views !== null, revealed);
   const hidden = useDeck((s) => feedCatHiddenOf(s, spec.id));
+  // [#1062] フォロー中に出さないパブリックチャット（このブラウザだけの設定）
+  const hiddenChatList = useHiddenChats();
+  const hiddenChats = useMemo(() => new Set(hiddenChatList.map((c) => c.id)), [hiddenChatList]);
 
   return useMemo(() => {
     if (!views) return null;
@@ -340,10 +344,24 @@ function useFollowingRows(
       follows,
       me,
       hidden,
+      hiddenChats,
       hasTarget: (reaction) => {
         const pointer = reactionTargetOf(reaction);
         return pointer !== null && resolved.has(pointer.id);
       },
     });
-  }, [views, posts, notifications, myReactions, resolved, dms, follows, me, hidden, matcher, revealed]);
+  }, [
+    views,
+    posts,
+    notifications,
+    myReactions,
+    resolved,
+    dms,
+    follows,
+    me,
+    hidden,
+    hiddenChats,
+    matcher,
+    revealed,
+  ]);
 }

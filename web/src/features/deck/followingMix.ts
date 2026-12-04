@@ -1,6 +1,7 @@
 import type { NostrEvent } from "nostr-tools/pure";
 import { unixNow } from "../../lib/time";
 import type { FeedCategory } from "../../store/deck";
+import { channelIdOf } from "../chat/chatMessage";
 import {
   type NotificationItem,
   type NotificationKind,
@@ -33,6 +34,8 @@ export type MixInput = {
   me: string | null;
   /** 隠す種別（⋯ メニュー） */
   hidden: readonly FeedCategory[];
+  /** [#1062] フォロー中に出さないパブリックチャット（チャンネルの id）。その発言（kind:42）は出さない */
+  hiddenChats?: ReadonlySet<string>;
   /** 自分のリアクションの対象を取得できているか（取得できたものだけ混ぜる） */
   hasTarget: (reaction: NostrEvent) => boolean;
   /** [#1025] Yo の判定に使う時計（省けば今） */
@@ -56,7 +59,8 @@ const CATEGORY_OF: Record<NotificationKind, FeedCategory | null> = {
  * - 自分宛ての通知のうちリアクションは常に。リポスト・返信・メンションは相手がフォロー外のときだけ
  *   （フォロー中なら本文側に流れて重複する）。Zap は混ぜない
  * - 自分がしたリアクションは常に（#337。対象を取得できたものだけ。[#1025] 自分が送った Yo は対象を待たない）
- * - パブリックチャットの発言（kind:42。#796）は投稿として時刻順に混ぜる（CHAT を隠したら出さない）
+ * - パブリックチャットの発言（kind:42。#796）は投稿として時刻順に混ぜる（CHAT を隠したら出さない。
+ *   [#1062] 「フォロー中に出さない」にしたチャットの発言も出さない）
  * - 未読のある DM 会話は 1 会話 1 行
  * - 隠した種別は除き、時刻の新しい順（同時刻は 投稿 → 通知・DM → 自分のリアクション の順）
  */
@@ -64,7 +68,17 @@ export function mixFollowingFeed(input: MixInput): FeedRow[] {
   const hidden = new Set(input.hidden);
   const follows = new Set(input.follows ?? []);
   // [#796] パブリックチャットの発言（kind:42）は投稿と同じ行で流し、⋯ の「パブリックチャットの発言」で隠せる
-  const posts = hidden.has("CHAT") ? input.posts.filter((event) => event.kind !== 42) : input.posts;
+  // [#1062] 選んで隠したチャット（このブラウザだけの設定）の発言も出さない
+  const hiddenChats = input.hiddenChats;
+  const posts = hidden.has("CHAT")
+    ? input.posts.filter((event) => event.kind !== 42)
+    : hiddenChats && hiddenChats.size > 0
+      ? input.posts.filter((event) => {
+          if (event.kind !== 42) return true;
+          const channelId = channelIdOf(event);
+          return channelId === null || !hiddenChats.has(channelId);
+        })
+      : input.posts;
   const rows: FeedRow[] = posts.map((event) => ({
     type: "post",
     id: event.id,
