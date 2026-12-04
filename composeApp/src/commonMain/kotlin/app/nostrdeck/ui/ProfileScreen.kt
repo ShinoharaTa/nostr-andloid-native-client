@@ -532,13 +532,17 @@ private fun unsubscribeProfile(repo: app.nostrdeck.data.EventRepository?, subId:
     repo.unsubscribeColumn("$subId~status")
 }
 
-/** [#1065] タブの下の区切り線。最初の取得中は細いバーにする（フィードのカラムのヘッダ下と同じ）。 */
+/**
+ * [#1065] タブの下の区切り線。最初の取得中は細いバーにする（フィードのカラムのヘッダ下と同じ形）。
+ * 色はフィードのカラム（Accent）より薄くする。すぐ上に選択中のタブの下線（Accent）があり、同じ色だと
+ * 下線が 2 本あるように見えるため。
+ */
 @Composable
 private fun FetchingDivider(fetching: Boolean) {
     if (fetching) {
         LinearProgressIndicator(
             Modifier.fillMaxWidth().height(2.dp),
-            color = DeckColors.Accent, trackColor = DeckColors.Surface2,
+            color = DeckColors.Text3, trackColor = DeckColors.Surface2,
         )
     } else {
         HorizontalDivider(color = DeckColors.Border)
