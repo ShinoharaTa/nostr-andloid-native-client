@@ -12,6 +12,20 @@ object SingleImageSize {
     const val MAX_HEIGHT_DP = 420f
     const val MIN_SIDE_DP = 64f
 
+    /** imeta の dim と実際の画像の縦横比がこれ以上ずれていたら、実際の方を使う（EXIF の回転を考えていない dim など）。 */
+    const val DIM_MISMATCH = 0.1f
+
+    /**
+     * 枠の縦横比。読み込めた画像の比（[loaded]）を優先し、まだなら imeta の dim の比（[dim]）。
+     * dim の比が実際と少しずれているだけ（丸め・プロキシの縮小）なら dim のまま（高さを動かさない）。
+     */
+    fun ratio(dim: Float?, loaded: Float?): Float? = when {
+        loaded == null -> dim
+        dim == null -> loaded
+        kotlin.math.abs(loaded / dim - 1f) > DIM_MISMATCH -> loaded
+        else -> dim
+    }
+
     fun of(maxWidth: Float, ratio: Float, maxHeight: Float = MAX_HEIGHT_DP, minSide: Float = MIN_SIDE_DP): Pair<Float, Float> {
         val r = if (ratio > 0f && ratio.isFinite()) ratio else 1f
         val width = minOf(maxWidth, maxHeight * r)

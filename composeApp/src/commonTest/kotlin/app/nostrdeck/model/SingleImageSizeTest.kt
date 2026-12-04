@@ -29,4 +29,15 @@ class SingleImageSizeTest {
         // 縦横比が分からない値は正方形として扱う
         assertEquals(400f to 400f, SingleImageSize.of(maxWidth = 400f, ratio = 0f))
     }
+
+    @Test
+    fun loaded_ratio_wins_only_when_dim_is_clearly_wrong() {
+        assertEquals(4f / 3, SingleImageSize.ratio(dim = 4f / 3, loaded = null))
+        assertEquals(0.75f, SingleImageSize.ratio(dim = null, loaded = 0.75f))
+        // EXIF の回転を考えていない dim（縦写真なのに 4:3）は、読み込めた比に直す
+        assertEquals(0.75f, SingleImageSize.ratio(dim = 4f / 3, loaded = 0.75f))
+        // 少しのずれ（丸め・プロキシの縮小）は dim のまま（高さを動かさない）
+        assertEquals(4f / 3, SingleImageSize.ratio(dim = 4f / 3, loaded = 1.3f))
+        assertEquals(null, SingleImageSize.ratio(dim = null, loaded = null))
+    }
 }
