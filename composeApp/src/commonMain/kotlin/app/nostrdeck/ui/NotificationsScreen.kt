@@ -286,6 +286,7 @@ private fun NotificationsBody(
                         onActorClick = { onActorClick(n.actor.pubkey) },
                         onReply = onReply,
                         onQuote = onQuote,
+                        largeReaction = true,
                     )
                 }
             }
@@ -317,6 +318,8 @@ fun NoticeRow(
     // [#876] 返信・メンションの本体（NoteItem）と、[#875] 受け取ったリアクションへの操作から投稿画面を開く。
     onReply: ((NoteUi) -> Unit)? = null,
     onQuote: ((NoteUi) -> Unit)? = null,
+    // [#1071] 通知欄ではリアクション絵文字を 2 倍にし、押すと拡大する。フォロー中カラムに混ざる通知は今までどおり。
+    largeReaction: Boolean = false,
 ) {
     // [#1024] Yo（nostr-yo）は別の骨格の行（行そのものが「Yo!」だと分かる見た目。設定でモノクロ / 紫）。
     if (n.kind == NotificationKind.YO) {
@@ -436,7 +439,10 @@ fun NoticeRow(
                 if (n.kind == NotificationKind.REACTION) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // [#1071] 通知欄の絵文字は 2 倍。押すと拡大（カスタム絵文字は自分のリストに追加できる）
-                        Box(Modifier.weight(1f)) { NotificationReactionEmoji(n.reaction ?: "❤️", n.reactionImageUrl) }
+                        Box(Modifier.weight(1f)) {
+                            if (largeReaction) NotificationReactionEmoji(n.reaction ?: "❤️", n.reactionImageUrl)
+                            else ReactionDisplay(n.reaction ?: "❤️", n.reactionImageUrl)
+                        }
                         n.reactionNote?.let { rn -> ReactionEventActions(rn, onQuote = onQuote?.let { cb -> { cb(rn) } }) }
                     }
                     Spacer(Modifier.size(DeckDensity.NoteGap))
