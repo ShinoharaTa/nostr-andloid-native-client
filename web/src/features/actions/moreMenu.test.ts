@@ -261,6 +261,35 @@ it("自分の投稿で固定済みなら「プロフィールの固定を解除�
   ]);
 });
 
+it("[#1062] hideChat があれば、コピー系の後に「このチャットをフォロー中に出さない」。null なら出さない", () => {
+  const hideChat = vi.fn();
+  const base = {
+    clientName: null,
+    isMine: true,
+    isFollowing: null,
+    isBookmarked: null,
+    isPinned: null,
+    muteState: "none" as const,
+    note1: NOTE1,
+    nevent: NEVENT,
+    on: actions(),
+  };
+  const withItem = moreMenuEntries({ ...base, hideChat, developerMode: true });
+  expect(shape(withItem).slice(-4)).toEqual([
+    "nevent1abcde… をコピー",
+    "このチャットをフォロー中に出さない",
+    "---",
+    "イベントJSONを表示",
+  ]);
+  const item = withItem.find((e) => e.type === "item" && e.label === "このチャットをフォロー中に出さない");
+  if (item?.type === "item") item.onSelect();
+  expect(hideChat).toHaveBeenCalledTimes(1);
+  expect(shape(moreMenuEntries({ ...base, hideChat: null }))).not.toContain(
+    "このチャットをフォロー中に出さない",
+  );
+  expect(shape(moreMenuEntries(base))).not.toContain("このチャットをフォロー中に出さない");
+});
+
 it("client タグが無ければ見出しと最初の区切りを出さない", () => {
   const entries = moreMenuEntries({
     clientName: null,

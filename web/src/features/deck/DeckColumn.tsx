@@ -30,6 +30,7 @@ import { columnIcon, Icon } from "../../ui/icons";
 import { MyReactionRow } from "../actions/MyReactionRow";
 import { ChannelList } from "../chat/ChannelList";
 import { ChannelRoom } from "../chat/ChannelRoom";
+import { toggleChatHiddenWithToast, useIsChatHidden } from "../chat/hiddenChats";
 import { pinRoom, usePinnedRoomIds } from "../chat/pin";
 import { useChannelJoin } from "../chat/useChannelJoin";
 import { ConversationList } from "../dm/ConversationList";
@@ -396,6 +397,37 @@ function FavsList({
   );
 }
 
+/**
+ * [#1062] ルームのカラムの ⋯ の「フォロー中に出さない／フォロー中に出す」（参加の項目の下。ネイティブ rememberChannelFollowingItem）。
+ * このブラウザだけの設定なので、押したらその場で切り替わる。
+ */
+function ChannelFollowingMenuItem({
+  channelId,
+  title,
+  onSelected,
+}: {
+  channelId: string;
+  title: string;
+  onSelected(): void;
+}) {
+  const t = useT();
+  const hidden = useIsChatHidden(channelId);
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className={styles.menuItem}
+      onClick={() => {
+        onSelected();
+        toggleChatHiddenWithToast(channelId, title, !hidden);
+      }}
+    >
+      <Icon name={hidden ? "visibility" : "visibilityOff"} size="md" />
+      {hidden ? t("web_chat_following_show") : t("web_chat_following_hide")}
+    </button>
+  );
+}
+
 function FavItem({ reaction }: { reaction: NostrEvent }) {
   return <MyReactionRow reaction={reaction} />;
 }
@@ -521,7 +553,14 @@ export function ColumnMenu({ spec }: { spec: ColumnSpec }) {
             </button>
           )}
           {spec.kind === "CHANNEL_ROOM" && spec.filter.channelId && (
-            <ChannelJoinMenuItem channelId={spec.filter.channelId} onSelected={() => setOpen(false)} />
+            <>
+              <ChannelJoinMenuItem channelId={spec.filter.channelId} onSelected={() => setOpen(false)} />
+              <ChannelFollowingMenuItem
+                channelId={spec.filter.channelId}
+                title={spec.title}
+                onSelected={() => setOpen(false)}
+              />
+            </>
           )}
           {!UNSUPPORTED_KINDS.has(spec.kind) &&
             (spec.renderer === "FEED" || spec.renderer === "THREAD" || spec.renderer === "ROOM") && (
