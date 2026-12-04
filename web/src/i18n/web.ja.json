@@ -367,5 +367,9 @@
   "web_zap_other_wallets": "ほかのウォレットで開く",
   "web_zap_other_wallets_hint": "入っているウォレットを選んでください（入っていないものは開けません）。",
   "web_zap_qr_title": "スマホのウォレットで読み取ってください",
-  "web_zap_qr_enlarge": "QR を大きく表示"
+  "web_zap_qr_enlarge": "QR を大きく表示",
+  "web_reaction_emoji_enlarge": "絵文字を拡大",
+  "web_reaction_emoji_add": "自分の絵文字リストに追加",
+  "web_reaction_emoji_adding": "追加しています…",
+  "web_reaction_emoji_added": "追加済み"
 }

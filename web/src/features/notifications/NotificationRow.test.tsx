@@ -92,10 +92,13 @@ function itemOf(event: NostrEvent): NotificationItem {
 }
 
 /** 行を描き、移動した先のパスを順に記録する（行とリンクの両方が移動したら 2 件になる） */
-function renderRow(item: NotificationItem) {
-  const router = createMemoryRouter([{ path: "*", element: <NotificationRow item={item} /> }], {
-    initialEntries: ["/"],
-  });
+function renderRow(item: NotificationItem, largeReaction = false) {
+  const router = createMemoryRouter(
+    [{ path: "*", element: <NotificationRow item={item} largeReaction={largeReaction} /> }],
+    {
+      initialEntries: ["/"],
+    },
+  );
   const visited: string[] = [];
   let lastKey = router.state.location.key;
   router.subscribe((state) => {
@@ -283,6 +286,18 @@ describe("[#878] 受け取ったリアクションへの操作", () => {
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label")),
     ).toEqual(["リポスト", "リアクション", "絵文字でリアクション"]);
+  });
+
+  it("[#1071] 通知欄では絵文字を押すと拡大する（行の移動は起きない）。フォロー中カラムに混ざる通知は押せない", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderRow(itemOf(receivedReaction()));
+    expect(screen.queryByRole("button", { name: "絵文字を拡大" })).toBeNull();
+    unmount();
+
+    const { visited } = renderRow(itemOf(receivedReaction()), true);
+    await user.click(screen.getByRole("button", { name: "絵文字を拡大" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(visited).toEqual([]);
   });
 
   it("リアクションのイベントが無ければ操作は出さない（絵文字の行だけ）", () => {
