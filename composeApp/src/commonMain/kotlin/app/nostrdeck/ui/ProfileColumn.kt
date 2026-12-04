@@ -75,22 +75,13 @@ fun ProfileColumn(
                 ProfileHeaderCard(pubkey, profile, isFollowing, onFollowToggle)
                 HorizontalDivider(color = DeckColors.Border)
             }
-            // 固定投稿（NIP-51 kind:10001）を最上部に「📌 固定」ラベル付きで表示。
+            // 固定投稿（NIP-51 kind:10001）を最上部に。[#1073] プロフィール画面と同じく、投稿ごとに「固定された投稿」の 1 行を付ける。
             if (pinnedNotes.isNotEmpty()) {
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = DeckSpace.Md, vertical = DeckSpace.Sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("📌", fontSize = DeckType.Label)
-                        Spacer(Modifier.width(DeckSpace.Xs))
-                        Text(stringResource(Res.string.pinned_post), color = DeckColors.Text3, fontSize = DeckType.Label, fontWeight = DeckWeight.Strong)
-                    }
-                }
                 items(pinnedNotes, key = { "pin_" + it.event.id }) { note ->
                     NoteItem(
                         note, onClick = { onNoteClick(note) },
                         onReply = { onReply(note) }, onQuote = { onQuote(note) }, onAuthorClick = onAuthorClick,
+                        showPinnedLabel = true,
                     )
                     HorizontalDivider(color = DeckColors.Border)
                 }

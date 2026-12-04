@@ -1356,15 +1356,37 @@ class EventRepository(
                     unsubscribeAll("$columnId~relaylist2")
                 }
             }
-            // DB から write リレーを取り出し、著者の投稿を outbox リレーからも購読（未接続のものだけ）。
-            val writeRelays = filter.authors.flatMap { authorWriteRelays(it) }.distinct()
-                .map { normalizeRelayUrl(it) }.filter { it.isNotBlank() && it !in relays.keys }
+            // DB から write リレーを取り出し、著者の投稿を outbox リレーからも購読（自分の読み込みリレーにあるものは上で張った）。
+            // [#1065] 以前は「接続中のリレー」（relays.keys）を除いていた。プロフィール名の取得などで一時的に繋いだリレーも
+            // 外れるので、著者がそこに書いていても、自分の読み込みリレーでなければどちらの経路でも取りに行かなかった。
+            val own = withContext(relayDispatcher) { listRelays }
+            val writeRelays = RelayRouting.outboxTargets(filter.authors.flatMap { authorWriteRelays(it) }.map { normalizeRelayUrl(it) }, own)
             if (writeRelays.isNotEmpty() && columnId in openColumns) {
-                trackCoverageSub("$columnId~outbox", columnId)   // [#955]
-                subscribeTargeted("$columnId~outbox", writeRelays.toSet(), proto)
+                val outboxId = "$columnId~outbox"
+                columnLoadedState.update { it - outboxId }   // 前に開いたときの EOSE を数えない
+                trackCoverageSub(outboxId, columnId)   // [#955]
+                subscribeTargeted(outboxId, writeRelays, proto)
+                // [#1065] 書き込み先リレーの最初の返事（EOSE）までは「取得中」として出す（[columnFetchingFlow]）。
+                withTimeoutOrNull(OUTBOX_FETCH_WAIT_MS) { columnLoadedState.first { outboxId in it } }
             }
+        }.also { job ->
+            // [#1065] 待っているジョブごと持ち、終わったらそのジョブのときだけ外す（張り直しで次のジョブが入っていれば残す）。
+            // outboxJobs（同期なしの map）は終わったスレッドから読まない。
+            outboxPending.update { it + (columnId to job) }
+            job.invokeOnCompletion { outboxPending.update { m -> if (m[columnId] === job) m - columnId else m } }
         }
     }
+
+    /** [#1065] 書き込み先リレー（アウトボックス）の解決と最初の取得を待っているカラム（→ 待っているジョブ）。 */
+    private val outboxPending = MutableStateFlow<Map<String, Job>>(emptyMap())
+
+    /**
+     * [#1065] カラムがまだ最初の取得中か（自分の読み込みリレーの EOSE 待ち、または著者の書き込み先リレーの解決・EOSE 待ち）。
+     * 0 件のときに「投稿がありません」と「読み込み中」を分けるのと、取得中の細いバーに使う。
+     */
+    fun columnFetchingFlow(columnId: String): Flow<Boolean> =
+        combine(columnLoadedState, outboxPending) { loaded, pending -> columnId !in loaded || columnId in pending.keys }
+            .distinctUntilChanged()
 
     /**
      * [#209] 著者の kind:10002 から write リレー URL を取り出す。
@@ -1394,6 +1416,12 @@ class EventRepository(
      * 取り込まれた古いイベントは feedBy* クエリ(降順・上限)に載って表示される。
      */
     fun loadOlderColumn(columnId: String, filter: ReqFilter, untilSec: Long) {
+        // [#1065] プロフィール（投稿 + リポスト）は手元の行数の上限も広げる（遡って取った分が上限で切れないように）。
+        if (filter.isAuthorsWithReposts()) {
+            authorRowLimits.update { m ->
+                m + (filter to minOf(AUTHOR_ROWS_MAX, (m[filter] ?: AUTHOR_ROWS_INITIAL) + AUTHOR_ROWS_STEP))
+            }
+        }
         // [#955] 検索以外は、リレーごとに自分の境界から遡る（[untilSec] で全リレーに聞くと、取れた幅の差で歯抜けが出る）。
         if (filter.words.isEmpty() && filter.search.isNullOrBlank()) {
             pageOlder(columnId) { until -> filter.toProtocol(limit = COLUMN_FETCH_LIMIT).copy(until = until) }
@@ -2797,6 +2825,22 @@ class EventRepository(
         q.transaction { ids.forEach { id -> q.deleteEventById(id); q.deleteTagsForEvent(id) } }
     }
 
+    /** [#134] プロフィール（本人の投稿 + リポスト）の読み出しか。 */
+    private fun ReqFilter.isAuthorsWithReposts(): Boolean =
+        authors.isNotEmpty() && kinds.any { it == 6 || it == 16 }
+
+    /** [#1065] プロフィールの行数の上限（フィルタごと。[loadOlderColumn] で遡るたびに広げ、閉じたら [resetAuthorRowLimit] で戻す）。 */
+    private val authorRowLimits = MutableStateFlow<Map<ReqFilter, Int>>(emptyMap())
+
+    /**
+     * [#1065] 遡って広げた行数の上限を最初の大きさに戻す（プロフィールを閉じたとき）。
+     * 戻さないと、一度深く遡った人のプロフィールは開き直すたびに最大 [AUTHOR_ROWS_MAX] 行を読み、表も大きくなり続ける。
+     */
+    fun resetAuthorRowLimit(filter: ReqFilter) {
+        authorRowLimits.update { it - filter }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun rowsFlow(filter: ReqFilter): Flow<List<Event>> {
         // [#135] 複合検索: SQL では広めに取り、AND/OR の締めは Kotlin 側で行う。
         if (filter.words.isNotEmpty()) return compositeSearchRows(filter)
@@ -2807,8 +2851,12 @@ class EventRepository(
         return when {
             filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
             // [#134] プロフィール（投稿+リポスト）: kind:6/16 を含む要求は専用クエリで。
-            filter.authors.isNotEmpty() && filter.kinds.any { it == 6 || it == 16 } ->
-                q.feedAuthorsWithReposts(filter.authors, 0L)
+            filter.isAuthorsWithReposts() -> return authorRowLimits
+                .map { it[filter] ?: AUTHOR_ROWS_INITIAL }
+                .distinctUntilChanged()
+                .flatMapLatest { limit ->
+                    q.feedAuthorsWithReposts(filter.authors, 0L, limit.toLong()).asFlow().mapToList(Dispatchers.Default)
+                }
             filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
             else -> q.recentNotes(300L)
@@ -7650,6 +7698,15 @@ class EventRepository(
         )
         /** [#955] カラムの 1 回の取得で各リレーに頼む件数（最初の取得・遡りとも）。 */
         const val COLUMN_FETCH_LIMIT = 100
+        /**
+         * [#1065] プロフィール（投稿 + リポスト）の表示件数。最初は 150（300 だとスクロール中の全件再構築でカクつく [#134]）、
+         * 遡るたびに [AUTHOR_ROWS_STEP] ずつ広げ、[AUTHOR_ROWS_MAX] で止める。
+         */
+        const val AUTHOR_ROWS_INITIAL = 150
+        const val AUTHOR_ROWS_STEP = 100
+        const val AUTHOR_ROWS_MAX = 1_500
+        /** [#1065] 書き込み先リレーへの最初の取得を「取得中」として待つ上限。 */
+        const val OUTBOX_FETCH_WAIT_MS = 8_000L
         /** [#1036] 言語で絞るカラムの表示件数（recentNotes の窓と同じ）。 */
         const val LANG_ROWS = 300L
         /** [#955] 遡りの要求で、リレーの返事（EOSE）を待つ時間。過ぎたら閉じて、何も返さなかったリレーは下限の計算から外す。 */

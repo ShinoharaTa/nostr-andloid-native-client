@@ -47,4 +47,12 @@ class RelayRoutingTest {
         assertEquals(emptyList(), RelayRouting.idleTransients(emptySet(), emptySet(), emptySet(), emptySet()))
     }
 
+    /** [#1065] プロフィールの投稿は、著者の書き込みリレーのうち自分の読み込みリレー以外すべてへ聞く（接続中かどうかは見ない）。 */
+    @Test
+    fun outbox_targets_exclude_only_own_read_relays() {
+        val write = listOf("wss://relay.damus.io", "wss://yabu.me", "wss://nos.lol", "wss://relay.damus.io", "")
+        // relay.damus.io にプロフィール名の取得などで繋いでいても、読み込みリレーでなければ聞く。
+        assertEquals(setOf("wss://relay.damus.io", "wss://nos.lol"), RelayRouting.outboxTargets(write, read))
+        assertEquals(emptySet(), RelayRouting.outboxTargets(emptyList(), read))
+    }
 }

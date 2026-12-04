@@ -89,6 +89,11 @@ import app.nostrdeck.theme.DeckRadius
 import app.nostrdeck.theme.DeckType
 import app.nostrdeck.theme.DeckWeight
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.LinearProgressIndicator
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * プロフィールのタブ（投稿 / メディア / 記事 / リスト）。
@@ -131,23 +136,35 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
 
     // kind:0 取得 + 本人の kind:0/1 を購読（画面を出ている間だけ）。
     // [#99] kind:10002（NIP-65）も併せて購読し、nprofile のリレーヒントに使う。
+    val postsSubId = "profile_overlay_$pubkey"
+    val postsFilter = remember(pubkey) { profilePostsFilter(pubkey) }
     androidx.compose.runtime.DisposableEffect(pubkey) {
         repo?.loadProfile(pubkey)
-        val subId = "profile_overlay_$pubkey"
-        // [#134] リポスト(kind:6/16)も購読して投稿タブに混ぜる。
-        repo?.subscribeColumn(subId, ReqFilter(kinds = listOf(0, 1, 6, 16, 10002), authors = listOf(pubkey)))
-        // [#835] 本人のステータス（NIP-38。ヘッダの自己紹介の下）。購読 id はプロフィールの購読と分ける。
-        repo?.subscribeProfileStatuses("$subId~status", pubkey)
+        subscribeProfile(repo, postsSubId, pubkey)
         onDispose {
-            repo?.unsubscribeColumn(subId)
-            repo?.unsubscribeColumn("$subId~status")
+            unsubscribeProfile(repo, postsSubId)
+            repo?.resetAuthorRowLimit(postsFilter)   // [#1065] 遡って広げた行数を戻す
         }
     }
 
     val profile = repo?.let { remember(pubkey) { it.profileFlow(pubkey) } }?.collectAsState(null)?.value
     val following = repo?.let { remember(pubkey) { it.isFollowingFlow(pubkey) } }?.collectAsState(false)?.value ?: false
-    val notes = repo?.let { remember(pubkey) { it.columnFeed(ReqFilter(kinds = listOf(1, 6, 16), authors = listOf(pubkey))) } }
+    val notes = repo?.let { remember(pubkey) { it.columnFeed(postsFilter) } }
         ?.collectAsState(emptyList())?.value ?: emptyList()
+    // [#1065][#955] 画面に並べてよい下限（リレーごとに取れた幅の差でできる穴を出さない。フォロー中のカラムと同じ）。
+    val floor = repo?.let { r ->
+        remember(postsSubId) { r.timelineFloorFlow().map { it[postsSubId] }.distinctUntilChanged() }.collectAsState(null).value
+    }
+    // [#1065] 過去を遡っている間（下端の「過去を読み込み中…」）。フィードのカラムと同じく、頼んでから少しの間だけ出す。
+    var olderRequestedAt by remember(pubkey) { mutableStateOf(0L) }
+    var loadingOlder by remember(pubkey) { mutableStateOf(false) }
+    LaunchedEffect(olderRequestedAt) { if (olderRequestedAt != 0L) { delay(4000); loadingOlder = false } }
+    val onLoadOlder: (Long) -> Unit = { oldest ->
+        if (repo != null && oldest != olderRequestedAt) {
+            olderRequestedAt = oldest; loadingOlder = true
+            repo.loadOlderColumn(postsSubId, postsFilter, oldest)
+        }
+    }
 
     val pinnedNotes = repo?.let { remember(pubkey) { it.pinnedNotesFor(pubkey) } }
         ?.collectAsState(emptyList())?.value ?: emptyList()
@@ -180,11 +197,17 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
     // 保存済みの旧値（序数/削除された値）がそのまま復元されて落ちないよう、知らない名前は既定へ倒す。
     var tabName by rememberSaveable(pubkey) { mutableStateOf(ProfileTab.POSTS.name) }
     val tab = remember(tabName) { profileTabOf(tabName) }
-    val visible: List<NoteUi> = remember(notes, tab) {
+    // [#1065] 下限より新しい投稿（タブで絞る前）。遡りのきっかけはこの最古で決める。
+    // メディアタブで絞った後の最古にすると、遡ったページに画像が無ければ最古が変わらず、二度と頼まなくなる。
+    val shown: List<NoteUi> = remember(notes, floor) {
+        if (floor == null) notes else notes.filter { (it.repostAt ?: it.event.createdAt) >= floor }
+    }
+    val shownOldest = shown.lastOrNull()?.let { it.repostAt ?: it.event.createdAt }
+    val visible: List<NoteUi> = remember(shown, tab) {
         when (tab) {
             // [#383] 投稿タブは返信込み（統合前の「投稿とリプライ」相当）。
-            ProfileTab.POSTS -> notes
-            ProfileTab.MEDIA -> notes.filter { it.images.isNotEmpty() }
+            ProfileTab.POSTS -> shown
+            ProfileTab.MEDIA -> shown.filter { it.images.isNotEmpty() }
             // ノート一覧ではないタブ（記事/リスト）は別ソースを使うのでここでは空。
             ProfileTab.ARTICLES, ProfileTab.LISTS -> emptyList()
         }
@@ -193,24 +216,40 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
     val pinnedIds = remember(pinnedNotes) { pinnedNotes.map { it.event.id }.toSet() }
     val pinnedForTab = if (tab == ProfileTab.POSTS) pinnedNotes else emptyList()
     val visibleNoPins = if (pinnedForTab.isEmpty()) visible else visible.filterNot { it.event.id in pinnedIds }
+    // [#1065] メディアタブで、画像の行が増えないまま続けて遡った回数（画像が増えたら数え直す）。
+    // 画像の無い人で最大 [app.nostrdeck.data.EventRepository.AUTHOR_ROWS_MAX] 行まで遡り続けないよう、続けて
+    // [MEDIA_DRY_PAGES_MAX] 回で止める（さらに下へスクロールし直せば、最古が変わったときにまた頼む）。
+    var mediaDryPages by remember(pubkey, tab) { mutableStateOf(0) }
+    LaunchedEffect(pubkey, tab, visible.size) { mediaDryPages = 0 }
+    val onLoadOlderForTab: (Long) -> Unit = { oldest ->
+        if (tab != ProfileTab.MEDIA) onLoadOlder(oldest)
+        else if (mediaDryPages < MEDIA_DRY_PAGES_MAX) { mediaDryPages++; onLoadOlder(oldest) }
+    }
 
     // [#384/#385] 記事(kind:30023)と NIP-51 セット(30000/30003)は**開いているタブでだけ**購読する
     // （プロフィールを開くたびに REQ が増えないように）。タブを離れたら CLOSE。
     // 表示はどちらも DB キャッシュ経由なので、往復しても内容は消えない。
     // subId はタブごとに分ける（同じ id を使い回すと、前タブの CLOSE と次タブの REQ が
     // 同一 id で交錯し、アウトボックスの追加購読の取り消しも噛み合わない）。
+    val (tabSubId, tabKinds) = when (tab) {
+        ProfileTab.ARTICLES -> "profile_articles_$pubkey" to listOf(30023)
+        ProfileTab.LISTS -> "profile_lists_$pubkey" to NIP51_SET_KINDS
+        else -> null to emptyList()
+    }
     androidx.compose.runtime.DisposableEffect(pubkey, tab) {
-        val (subId, kinds) = when (tab) {
-            ProfileTab.ARTICLES -> "profile_articles_$pubkey" to listOf(30023)
-            ProfileTab.LISTS -> "profile_lists_$pubkey" to NIP51_SET_KINDS
-            else -> null to emptyList()
-        }
+        val subId = tabSubId
+        val kinds = tabKinds
         if (subId != null) {
             repo?.subscribeColumn(subId, ReqFilter(kinds = kinds, authors = listOf(pubkey)))
         }
         // 張っていないときに CLOSE を送らない（購読しないタブへの切り替えで無駄な往復を作らない）。
         onDispose { if (subId != null) repo?.unsubscribeColumn(subId) }
     }
+    // [#1065] 開いているタブの最初の取得がまだ終わっていない（タブの下の細いバーと、0 件のときの「読み込み中」）。
+    val fetching = repo?.let { r ->
+        val id = tabSubId ?: postsSubId
+        remember(id) { r.columnFetchingFlow(id) }.collectAsState(true).value
+    } ?: false
     // 記事の DB Flow も記事タブを開いている間だけ collect する（listProfiles と同じ形）。
     val articles: List<NostrEvent> =
         if (tab == ProfileTab.ARTICLES && repo != null) {
@@ -299,20 +338,20 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
 
     // [#254] 引っ張って更新: REQ を張り直してリレーから取り直す（キャッシュ止まり対策）。
     val onRefresh: () -> Unit = {
-        repo?.refreshColumn(
-            "profile_overlay_$pubkey",
-            ReqFilter(kinds = listOf(0, 1, 6, 16, 10002), authors = listOf(pubkey)),
-        )
-        // [#835] ステータスも取り直す（Web の refresh と同じ）。
-        repo?.unsubscribeColumn("profile_overlay_$pubkey~status")
-        repo?.subscribeProfileStatuses("profile_overlay_$pubkey~status", pubkey)
-        Unit
+        // [#835] ステータス・プロフィール（kind:0/10002）も取り直す（Web の refresh と同じ）。
+        unsubscribeProfile(repo, postsSubId)
+        subscribeProfile(repo, postsSubId, pubkey)
+        // [#1065] 前の遡りが時間切れなどで最古を変えられなかったときも、引っ張って更新したら頼み直せるように
+        olderRequestedAt = 0L
     }
     // [#384] タブごとに中身の型が違う（ノート / 記事）ので、本文は LazyListScope の
     // ブロックとして組み立てて Compact/Expanded の両レイアウトへ渡す。
     val tabBody: LazyListScope.() -> Unit = when (tab) {
         ProfileTab.POSTS, ProfileTab.MEDIA -> ({
-            notesItems(visibleNoPins, onNoteClick, onReply, onQuote, onAuthorClick, pinnedForTab)
+            notesItems(
+                visibleNoPins, onNoteClick, onReply, onQuote, onAuthorClick, pinnedForTab,
+                fetching = fetching, loadingOlder = loadingOlder, oldest = shownOldest, onLoadOlder = onLoadOlderForTab,
+            )
         })
         ProfileTab.ARTICLES -> ({ articleItems(articles) { state.openThreadDetail(it.id) } })
         ProfileTab.LISTS -> ({
@@ -343,13 +382,13 @@ fun ProfileScreen(state: DeckState, isCompact: Boolean, pubkey: String) {
         ProfileCompact(
             pubkey, profile, following, tab, tabs, isMe,
             onTab = { tabName = it.name }, onFollowToggle = onFollowToggle, onEdit = onEdit, onBack = onBack,
-            social = social, onRefresh = onRefresh, bodyItemCount = bodyItemCount, body = tabBody,
+            social = social, onRefresh = onRefresh, bodyItemCount = bodyItemCount, fetching = fetching, body = tabBody,
         )
     } else {
         ProfileExpanded(
             pubkey, profile, following, tab, tabs, isMe,
             onTab = { tabName = it.name }, onFollowToggle = onFollowToggle, onEdit = onEdit, onBack = onBack,
-            social = social, onRefresh = onRefresh, bodyItemCount = bodyItemCount, body = tabBody,
+            social = social, onRefresh = onRefresh, bodyItemCount = bodyItemCount, fetching = fetching, body = tabBody,
         )
     }
 }
@@ -383,6 +422,7 @@ private fun ProfileCompact(
     listState: LazyListState = rememberLazyListState(),
     onRefresh: (() -> Unit)? = null,   // [#254] 引っ張って更新
     bodyItemCount: Int,                // [#401] スクロール位置の再適用判定に使う本文の件数
+    fetching: Boolean = false,         // [#1065] 最初の取得中（タブの下に細いバー）
     // [#384] 選択中タブの中身（投稿 / 記事 …）。タブごとに要素の型が違うので呼び出し側で組む。
     body: LazyListScope.() -> Unit,
 ) {
@@ -399,7 +439,7 @@ private fun ProfileCompact(
             }
             stickyHeader {
                 ProfileTabs(tab, tabs, onTab)
-                HorizontalDivider(color = DeckColors.Border)
+                FetchingDivider(fetching)
             }
             body()
         }
@@ -425,6 +465,7 @@ private fun ProfileExpanded(
     listState: LazyListState = rememberLazyListState(),
     onRefresh: (() -> Unit)? = null,   // [#254] 引っ張って更新
     bodyItemCount: Int,                // [#401] スクロール位置の再適用判定に使う本文の件数
+    fetching: Boolean = false,         // [#1065] 最初の取得中（タブの下に細いバー）
     body: LazyListScope.() -> Unit,    // [#384] 選択中タブの中身
 ) {
     // [#401] 右ペインのリストは本文だけ（ヘッダ item は無い）。
@@ -442,7 +483,7 @@ private fun ProfileExpanded(
         // 右ペイン: タブ + 投稿リスト
         Column(Modifier.weight(1f).fillMaxHeight()) {
             ProfileTabs(tab, tabs, onTab)
-            HorizontalDivider(color = DeckColors.Border)
+            FetchingDivider(fetching)
             RefreshableBox(onRefresh) {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     body()
@@ -458,12 +499,51 @@ private fun ProfileExpanded(
 private const val PROFILE_COMPACT_HEADER_ITEMS = 2
 
 /**
- * [#401] 投稿/メディアタブの本文 item 数。固定投稿があるときは「📌 固定された投稿」ラベルが
- * 1件挟まる。0件のときに出る「投稿がありません」プレースホルダは**数えない**
- * （データ未着とみなして、スクロール位置の再適用を待たせるため）。
+ * [#401] 投稿/メディアタブの本文 item 数（固定投稿 + 時系列）。0件のときに出る「投稿がありません」・
+ * 「読み込み中」の行と、下端の遡りの行は**数えない**（データ未着とみなして、スクロール位置の再適用を待たせるため）。
+ * [#1073] 固定投稿の見出し行はやめた（各投稿の上に「📌 固定された投稿」を出す）。
  */
-internal fun profileBodyItemCount(visibleCount: Int, pinnedCount: Int): Int =
-    visibleCount + if (pinnedCount > 0) pinnedCount + 1 else 0
+internal fun profileBodyItemCount(visibleCount: Int, pinnedCount: Int): Int = visibleCount + pinnedCount
+
+/** [#1065] メディアタブで、画像の行が増えないまま続けて遡る回数の上限。 */
+internal const val MEDIA_DRY_PAGES_MAX = 5
+
+/** [#1065] プロフィールの投稿タブで購読・表示するもの（本人の投稿 + リポスト）。遡りの行数の上限もこの条件ごとに持つ。 */
+internal fun profilePostsFilter(pubkey: String) = ReqFilter(kinds = listOf(1, 6, 16), authors = listOf(pubkey))
+
+/**
+ * プロフィールを開いている間の購読（投稿・プロフィールの kind:0/10002・ステータス）。
+ * [#1065] kind:0/10002 は投稿と購読を分ける。同じ購読に入れると、何年も前の kind:0 がそのリレーの
+ * 「いちばん古い投稿」に数えられ、取れた範囲（[#955] の下限）が実際より深く見えて穴が出る。
+ * [#99] kind:10002 は nprofile のリレーヒントに使う。
+ */
+private fun subscribeProfile(repo: app.nostrdeck.data.EventRepository?, subId: String, pubkey: String) {
+    repo ?: return
+    repo.subscribeColumn(subId, profilePostsFilter(pubkey))   // [#134] リポスト(kind:6/16)も投稿タブに混ぜる
+    repo.subscribeColumn("$subId~meta", ReqFilter(kinds = listOf(0, 10002), authors = listOf(pubkey)))
+    // [#835] 本人のステータス（NIP-38。ヘッダの自己紹介の下）。購読 id はプロフィールの購読と分ける。
+    repo.subscribeProfileStatuses("$subId~status", pubkey)
+}
+
+private fun unsubscribeProfile(repo: app.nostrdeck.data.EventRepository?, subId: String) {
+    repo ?: return
+    repo.unsubscribeColumn(subId)
+    repo.unsubscribeColumn("$subId~meta")
+    repo.unsubscribeColumn("$subId~status")
+}
+
+/** [#1065] タブの下の区切り線。最初の取得中は細いバーにする（フィードのカラムのヘッダ下と同じ）。 */
+@Composable
+private fun FetchingDivider(fetching: Boolean) {
+    if (fetching) {
+        LinearProgressIndicator(
+            Modifier.fillMaxWidth().height(2.dp),
+            color = DeckColors.Accent, trackColor = DeckColors.Surface2,
+        )
+    } else {
+        HorizontalDivider(color = DeckColors.Border)
+    }
+}
 
 private fun LazyListScope.notesItems(
     visible: List<NoteUi>,
@@ -472,33 +552,26 @@ private fun LazyListScope.notesItems(
     onQuote: (NoteUi) -> Unit,
     onAuthorClick: (String) -> Unit,
     pinnedNotes: List<NoteUi> = emptyList(),
+    fetching: Boolean = false,
+    loadingOlder: Boolean = false,
+    // [#1065] 遡りのきっかけ（タブで絞る前の、下限より新しい投稿の最古）。null なら遡りの行を出さない。
+    oldest: Long? = null,
+    onLoadOlder: ((oldest: Long) -> Unit)? = null,
 ) {
-    // 固定投稿（NIP-51 kind:10001）を「📌 固定された投稿」ラベル付きで最上部に。
+    // 固定投稿（NIP-51 kind:10001）を最上部に。[#1073] 投稿ごとに「📌 固定された投稿」の 1 行を付ける。
     if (pinnedNotes.isNotEmpty()) {
-        item(key = "pin_label") {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = DeckSpace.Md, vertical = DeckSpace.Sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("📌", fontSize = DeckType.Label)
-                Spacer(Modifier.width(DeckSpace.Xs))
-                Text(stringResource(Res.string.pinned_post), color = DeckColors.Text3, fontSize = DeckType.Label, fontWeight = DeckWeight.Strong)
-            }
-        }
         items(pinnedNotes, key = { "pin_" + it.event.id }) { note ->
             NoteItem(
                 note, onClick = { onNoteClick(note) },
                 onReply = { onReply(note) }, onQuote = { onQuote(note) }, onAuthorClick = onAuthorClick,
+                showPinnedLabel = true,
             )
             HorizontalDivider(color = DeckColors.Border)
         }
     }
     if (visible.isEmpty() && pinnedNotes.isEmpty()) {
-        item {
-            Box(Modifier.fillMaxWidth().padding(DeckSpace.Xl), contentAlignment = Alignment.Center) {
-                Text(stringResource(Res.string.profile_no_posts), color = DeckColors.Text3, fontSize = DeckType.Caption)
-            }
-        }
+        // [#1065] 取得中は「読み込み中」。取り終えて 0 件のときだけ「投稿がありません」。
+        item(key = "posts_state") { ColumnStateView(fetching, stringResource(Res.string.profile_no_posts)) }
     } else {
         // [#134] セルフリポストで元投稿と id が衝突しないよう、リポストは rp_<リポストid> をキーに。
         items(visible, key = { it.repostId?.let { rid -> "rp_$rid" } ?: it.event.id }) { note ->
@@ -506,6 +579,14 @@ private fun LazyListScope.notesItems(
                 note, onClick = { onNoteClick(note) },
                 onReply = { onReply(note) }, onQuote = { onQuote(note) }, onAuthorClick = onAuthorClick,
             )
+        }
+    }
+    // [#1065] 下端の行。並べられる直前（末尾近くまでスクロールした）に過去を頼む。最古の投稿が変わらない限り頼み直さない。
+    // メディアタブで画像が 0 件でも、投稿があれば出す（画像のある古い投稿まで遡れるように）。
+    if (oldest != null && onLoadOlder != null) {
+        item(key = "load_older") {
+            LaunchedEffect(oldest) { onLoadOlder(oldest) }
+            if (loadingOlder) LoadMoreFooter() else Spacer(Modifier.height(DeckSpace.Xl))
         }
     }
 }

@@ -106,6 +106,8 @@ fun NoteItem(
     selected: Boolean = false,
     // [#793] パブリックチャットの発言（note.chatChannel あり）の「#チャンネル名 で発言」行のタップ。チャンネル id を渡す。
     onChannelClick: ((channelId: String) -> Unit)? = null,
+    // [#1073] プロフィールのピン留めの投稿として出す（上に「📌 固定された投稿」の 1 行）。
+    showPinnedLabel: Boolean = false,
 ) {
   val repo = LocalRepository.current
   val scope = rememberCoroutineScope()
@@ -194,6 +196,7 @@ fun NoteItem(
       drawRect(color = selBar, size = Size(3.dp.toPx(), size.height))
   } else withAccent
   Column(rootModifier) {
+    if (showPinnedLabel) PinnedHeader(Modifier.padding(start = DeckSpace.Md, top = DeckSpace.Sm))
     note.repostedBy?.let {  // [M8-repost][#254] 🔁 (アバター) 名前
         RepostHeader(it, Modifier.padding(start = DeckSpace.Md, top = DeckSpace.Sm))
     }
