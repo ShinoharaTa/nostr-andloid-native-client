@@ -56,7 +56,9 @@
   background: var(--accent);
 }
 
-/* [#1066] 最初の取得中のバー（下の線に重ねる。DeckColumn.module.css の .progress と同じ動き） */
+/* [#1066] 最初の取得中のバー（下の線に重ねる。DeckColumn.module.css の .progress と同じ動き）。
+   色はカラムのバー（--accent）より薄くする。すぐ上に選択中のタブの下線（--accent）があり、
+   同じ色だと下線が 2 本あるように見えるため（ネイティブ FetchingDivider と同じ） */
 .progress {
   position: absolute;
   left: 0;
@@ -72,7 +74,7 @@
   top: 0;
   bottom: 0;
   width: 40%;
-  background: var(--accent);
+  background: var(--text-3);
   animation: progress 1.2s ease-in-out infinite;
 }
 
