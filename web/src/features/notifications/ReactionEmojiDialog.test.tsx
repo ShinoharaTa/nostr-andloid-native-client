@@ -56,7 +56,7 @@ it("通知欄の絵文字を押すと拡大ダイアログが開き、閉じる�
   await user.click(screen.getByRole("button", { name: "👍 を拡大" }));
   expect(screen.getByRole("dialog", { name: "👍" })).toBeInTheDocument();
   // Unicode の絵文字は拡大するだけ（追加のボタンは無い）
-  expect(screen.queryByRole("button", { name: "自分の絵文字リストに追加" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "絵文字リストに追加" })).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "閉じる" }));
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -67,9 +67,11 @@ it("カスタム絵文字はショートコードを添え、自分の絵文字�
   render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
   expect(screen.getByText(":party:")).toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: "自分の絵文字リストに追加" }));
+  await user.click(screen.getByRole("button", { name: "絵文字リストに追加" }));
   expect(vi.mocked(appendToEmojiList)).toHaveBeenCalledWith(me, { shortcode: "party", url: URL });
-  expect(await screen.findByRole("button", { name: "追加済み" })).toBeDisabled();
+  expect(await screen.findByRole("status")).toHaveTextContent("追加済み");
+  // 追加済みはボタンではなく状態として出す（残るボタンは「閉じる」だけ）
+  expect(screen.queryByRole("button", { name: "絵文字リストに追加" })).toBeNull();
 });
 
 it("同じショートコード・同じ画像が自分のリストにあれば最初から「追加済み」", () => {
@@ -79,7 +81,8 @@ it("同じショートコード・同じ画像が自分のリストにあれば�
     );
   });
   render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
-  expect(screen.getByRole("button", { name: "追加済み" })).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("追加済み");
+  expect(screen.queryByRole("button", { name: "絵文字リストに追加" })).toBeNull();
 });
 
 it("追加できなかった理由をダイアログの中に出す", async () => {
@@ -91,17 +94,17 @@ it("追加できなかった理由をダイアログの中に出す", async () =
   ] as const) {
     vi.mocked(appendToEmojiList).mockRejectedValueOnce(error);
     const { unmount } = render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
-    await user.click(screen.getByRole("button", { name: "自分の絵文字リストに追加" }));
+    await user.click(screen.getByRole("button", { name: "絵文字リストに追加" }));
     expect((await screen.findByRole("alert")).textContent).toContain(text);
     // もう一度押せる
-    expect(screen.getByRole("button", { name: "自分の絵文字リストに追加" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "絵文字リストに追加" })).toBeEnabled();
     unmount();
   }
 });
 
 it("使えないショートコードのカスタム絵文字は拡大するだけ（追加のボタンを出さない）", () => {
   render(<ReactionEmojiDialog display=":a b:" imageUrl={URL} onDismiss={() => {}} />);
-  expect(screen.queryByRole("button", { name: "自分の絵文字リストに追加" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "絵文字リストに追加" })).toBeNull();
 });
 
 it("拡大表示のカスタム絵文字は大きめに取る（粗くならない）", () => {
@@ -119,8 +122,10 @@ it("取り直した版に同じものがあって「追加済み」になった�
     throw new EmojiListError("duplicate");
   });
   render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
-  await user.click(screen.getByRole("button", { name: "自分の絵文字リストに追加" }));
-  expect(await screen.findByRole("button", { name: "追加済み" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "絵文字リストに追加" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("追加済み");
+  // 追加済みはボタンではなく状態として出す（残るボタンは「閉じる」だけ）
+  expect(screen.queryByRole("button", { name: "絵文字リストに追加" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -162,5 +167,6 @@ it("参照している絵文字セットで既に使える絵文字も「追加�
     );
   });
   render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
-  expect(screen.getByRole("button", { name: "追加済み" })).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("追加済み");
+  expect(screen.queryByRole("button", { name: "絵文字リストに追加" })).toBeNull();
 });

@@ -4,6 +4,7 @@ import { useT } from "../../i18n";
 import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { InfoDialog } from "../../ui/InfoDialog";
+import { CheckIcon } from "../../ui/icons";
 import { ReactionDisplay } from "../actions/ReactionDisplay";
 import {
   appendToEmojiList,
@@ -144,15 +145,12 @@ export function ReactionEmojiDialog({
       ariaLabel={shortcode !== null ? `:${shortcode}:` : display}
       maxWidth={400}
       onDismiss={onDismiss}
+      // 追加済みのときはボタンを出さない（本文に「✓ 追加済み」と出す。押せないボタンは「閉じる」と並ぶとボタンに見える）
       action={
-        shortcode !== null && me !== null
+        shortcode !== null && me !== null && !done
           ? {
-              label: done
-                ? t("web_reaction_emoji_added")
-                : state === "saving"
-                  ? t("web_reaction_emoji_adding")
-                  : t("web_reaction_emoji_add"),
-              disabled: done || state === "saving",
+              label: state === "saving" ? t("web_reaction_emoji_adding") : t("web_reaction_emoji_add"),
+              disabled: state === "saving",
               onClick: () => void add(),
             }
           : undefined
@@ -164,6 +162,12 @@ export function ReactionEmojiDialog({
         {message && (
           <p className={styles.error} role="alert">
             {message}
+          </p>
+        )}
+        {done && shortcode !== null && me !== null && (
+          <p className={styles.added} role="status">
+            <CheckIcon className={styles.addedIcon} />
+            {t("web_reaction_emoji_added")}
           </p>
         )}
       </div>

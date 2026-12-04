@@ -40,3 +40,18 @@
   color: var(--warn);
   font-size: var(--type-caption);
 }
+
+/* [#1071] もう使える絵文字の「✓ 追加済み」（ボタンではなく状態として出す） */
+.added {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--type-caption);
+}
+
+.addedIcon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
