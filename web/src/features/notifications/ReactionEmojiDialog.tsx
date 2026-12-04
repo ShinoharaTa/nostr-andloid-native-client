@@ -1,16 +1,43 @@
 import { use$ } from "applesauce-react/hooks/use-$";
-import { useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import { useT } from "../../i18n";
 import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { InfoDialog } from "../../ui/InfoDialog";
 import { ReactionDisplay } from "../actions/ReactionDisplay";
-import { appendToEmojiList, EmojiListError } from "../compose/customEmojis";
+import { appendToEmojiList, EmojiListError, parseEmojiShortcode } from "../compose/customEmojis";
 import styles from "./ReactionEmojiDialog.module.css";
+
+type OpenedEmoji = { display: string; imageUrl: string | null };
+
+/**
+ * [#1071] 拡大ダイアログを開く口。ダイアログは一覧の外（[ReactionEmojiDialogHost]）で描く。
+ * 一覧（Virtuoso）の行の中に置くと、開いている間に新着が積まれて行が描画範囲から外れたとき、ダイアログごと消えるため
+ */
+const OpenEmojiContext = createContext<((emoji: OpenedEmoji) => void) | null>(null);
+
+/** [#1071] 通知の一覧を包み、拡大ダイアログを一覧の外に描く */
+export function ReactionEmojiDialogHost({ children }: { children: ReactNode }) {
+  const [opened, setOpened] = useState<OpenedEmoji | null>(null);
+  return (
+    <OpenEmojiContext.Provider value={setOpened}>
+      {children}
+      {opened && (
+        <ReactionEmojiDialog
+          key={`${opened.display} ${opened.imageUrl}`}
+          display={opened.display}
+          imageUrl={opened.imageUrl}
+          onDismiss={() => setOpened(null)}
+        />
+      )}
+    </OpenEmojiContext.Provider>
+  );
+}
 
 /**
  * [#1071] 通知欄のリアクション（ネイティブ ReactionNotice.kt NotificationReactionEmoji）。
  * 絵文字は 2 倍の大きさで出し、押すと拡大ダイアログ（[ReactionEmojiDialog]）を開く。
+ * [ReactionEmojiDialogHost] の内側ならダイアログはそこで描き、外ならこの場で描く。
  */
 export function NotificationReactionEmoji({
   display,
@@ -20,15 +47,18 @@ export function NotificationReactionEmoji({
   imageUrl: string | null;
 }) {
   const t = useT();
+  const openInHost = useContext(OpenEmojiContext);
   const [open, setOpen] = useState(false);
+  // 読み上げでどの絵文字か分かるように（カスタム絵文字は :shortcode:）
+  const label = t("web_reaction_emoji_enlarge", display.trim());
   return (
     <>
       <button
         type="button"
         className={styles.trigger}
-        aria-label={t("web_reaction_emoji_enlarge")}
-        title={t("web_reaction_emoji_enlarge")}
-        onClick={() => setOpen(true)}
+        aria-label={label}
+        title={label}
+        onClick={() => (openInHost ? openInHost({ display, imageUrl }) : setOpen(true))}
       >
         <ReactionDisplay display={display} imageUrl={imageUrl} />
       </button>
@@ -37,13 +67,18 @@ export function NotificationReactionEmoji({
   );
 }
 
+/** [#1071] 拡大表示のカスタム絵文字をプロキシで取る高さ（4 倍表示 × 高精細の画面でも粗くならない大きさ） */
+const ENLARGED_PROXY_HEIGHT = 288;
+
 type SaveState = "idle" | "saving" | "saved" | "duplicate" | "no-emoji-list" | "failed";
 
-/** :shortcode: からショートコードを取り出す（カスタム絵文字のときだけ。空なら null） */
+/**
+ * :shortcode: からショートコードを取り出す（カスタム絵文字のときだけ）。
+ * 他人のリアクションの文字列なので、NIP-30 で使える文字（英数字と _ -）だけのものに限る（自分のリストに書くため）。使えなければ null
+ */
 export function shortcodeOf(display: string, imageUrl: string | null): string | null {
   if (imageUrl === null) return null;
-  const code = display.trim().replace(/^:/, "").replace(/:$/, "");
-  return code === "" ? null : code;
+  return parseEmojiShortcode(display);
 }
 
 /**
@@ -84,8 +119,10 @@ export function ReactionEmojiDialog({
     }
   }
 
-  const message =
-    state === "duplicate"
+  // 追加済みになったら（取り直した版に同じものがあった）理由は出さない
+  const message = done
+    ? null
+    : state === "duplicate"
       ? t("web_picker_make_save_duplicate")
       : state === "no-emoji-list"
         ? t("web_emoji_no_base")
@@ -113,7 +150,7 @@ export function ReactionEmojiDialog({
       }
     >
       <div className={styles.enlarged}>
-        <ReactionDisplay display={display} imageUrl={imageUrl} />
+        <ReactionDisplay display={display} imageUrl={imageUrl} proxyHeight={ENLARGED_PROXY_HEIGHT} />
         {shortcode !== null && <p className={styles.shortcode}>:{shortcode}:</p>}
         {message && (
           <p className={styles.error} role="alert">

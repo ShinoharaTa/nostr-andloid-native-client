@@ -291,11 +291,11 @@ describe("[#878] 受け取ったリアクションへの操作", () => {
   it("[#1071] 通知欄では絵文字を押すと拡大する（行の移動は起きない）。フォロー中カラムに混ざる通知は押せない", async () => {
     const user = userEvent.setup();
     const { unmount } = renderRow(itemOf(receivedReaction()));
-    expect(screen.queryByRole("button", { name: "絵文字を拡大" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /を拡大$/ })).toBeNull();
     unmount();
 
     const { visited } = renderRow(itemOf(receivedReaction()), true);
-    await user.click(screen.getByRole("button", { name: "絵文字を拡大" }));
+    await user.click(screen.getByRole("button", { name: /を拡大$/ }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(visited).toEqual([]);
   });

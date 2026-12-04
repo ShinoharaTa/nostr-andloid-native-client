@@ -7,7 +7,12 @@ import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
 import { appendToEmojiList, EmojiListError } from "../compose/customEmojis";
-import { NotificationReactionEmoji, ReactionEmojiDialog, shortcodeOf } from "./ReactionEmojiDialog";
+import {
+  NotificationReactionEmoji,
+  ReactionEmojiDialog,
+  ReactionEmojiDialogHost,
+  shortcodeOf,
+} from "./ReactionEmojiDialog";
 
 // 取り直し・発行は customEmojis.test.ts。ここは appendToEmojiList を呼ぶところと結果の出し方まで
 vi.mock("../compose/customEmojis", async (importOriginal) => {
@@ -36,6 +41,11 @@ it("ショートコードはカスタム絵文字のときだけ取り出す", (
   expect(shortcodeOf(":party:", URL)).toBe("party");
   expect(shortcodeOf("👍", null)).toBeNull();
   expect(shortcodeOf("::", URL)).toBeNull();
+  // 他人のリアクションの文字列なので、NIP-30 で使えない文字を含むものは自分のリストに書かない
+  expect(shortcodeOf(":a b:", URL)).toBeNull();
+  expect(shortcodeOf(":a:b:", URL)).toBeNull();
+  expect(shortcodeOf(":ねこ:", URL)).toBeNull();
+  expect(shortcodeOf(":cat_2-x:", URL)).toBe("cat_2-x");
 });
 
 it("通知欄の絵文字を押すと拡大ダイアログが開き、閉じるで閉じる（#1071）", async () => {
@@ -43,7 +53,7 @@ it("通知欄の絵文字を押すと拡大ダイアログが開き、閉じる�
   render(<NotificationReactionEmoji display="👍" imageUrl={null} />);
   expect(screen.queryByRole("dialog")).toBeNull();
 
-  await user.click(screen.getByRole("button", { name: "絵文字を拡大" }));
+  await user.click(screen.getByRole("button", { name: "👍 を拡大" }));
   expect(screen.getByRole("dialog", { name: "👍" })).toBeInTheDocument();
   // Unicode の絵文字は拡大するだけ（追加のボタンは無い）
   expect(screen.queryByRole("button", { name: "自分の絵文字リストに追加" })).toBeNull();
@@ -87,4 +97,43 @@ it("追加できなかった理由をダイアログの中に出す", async () =
     expect(screen.getByRole("button", { name: "自分の絵文字リストに追加" })).toBeEnabled();
     unmount();
   }
+});
+
+it("使えないショートコードのカスタム絵文字は拡大するだけ（追加のボタンを出さない）", () => {
+  render(<ReactionEmojiDialog display=":a b:" imageUrl={URL} onDismiss={() => {}} />);
+  expect(screen.queryByRole("button", { name: "自分の絵文字リストに追加" })).toBeNull();
+});
+
+it("拡大表示のカスタム絵文字は大きめに取る（粗くならない）", () => {
+  render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
+  expect(screen.getByRole("img", { name: ":party:" }).getAttribute("src")).toContain("h=288");
+});
+
+it("取り直した版に同じものがあって「追加済み」になったら、理由は出さない", async () => {
+  const user = userEvent.setup();
+  vi.mocked(appendToEmojiList).mockImplementationOnce(async () => {
+    // 取り直した最新版がストアに入ってから duplicate で止まる
+    eventStore.add(
+      finalizeEvent({ kind: 10030, created_at: 2_000, tags: [["emoji", "party", URL]], content: "" }, key),
+    );
+    throw new EmojiListError("duplicate");
+  });
+  render(<ReactionEmojiDialog display=":party:" imageUrl={URL} onDismiss={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "自分の絵文字リストに追加" }));
+  expect(await screen.findByRole("button", { name: "追加済み" })).toBeDisabled();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("一覧の外の口（ReactionEmojiDialogHost）があれば、ダイアログはそこで描く", async () => {
+  const user = userEvent.setup();
+  render(
+    <ReactionEmojiDialogHost>
+      <div data-testid="row">
+        <NotificationReactionEmoji display="👍" imageUrl={null} />
+      </div>
+    </ReactionEmojiDialogHost>,
+  );
+  await user.click(screen.getByRole("button", { name: "👍 を拡大" }));
+  const dialog = screen.getByRole("dialog");
+  expect(screen.getByTestId("row")).not.toContainElement(dialog);
 });
