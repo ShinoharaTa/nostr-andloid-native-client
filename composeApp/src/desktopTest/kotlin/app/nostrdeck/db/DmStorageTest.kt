@@ -151,6 +151,61 @@ class DmStorageTest {
     }
 
     @Test
+    fun mark_all_read_clears_unread_in_both_tabs_and_stays_cleared_after_restart(): Unit = runBlocking {
+        val dbFile = File.createTempFile("dm-mark-all", ".db").apply { deleteOnExit() }
+        val later = currentUnixTime() + 60   // 既読の基準（初回起動の時刻）より新しい = 未読
+        suspend fun open(scope: CoroutineScope): EventRepository {
+            SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(meSecret) }))
+            val repo = EventRepository(createDatabase(DriverFactory(dbFile)), scope, emptyList(), offline = true)
+            repo.start()
+            withTimeout(5_000) { repo.loggedInPubkey().first { it == me } }
+            return repo
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val repo = open(scope)
+            // alice はフォロー中（未読 2）、bob は「その他」（未読 1）
+            repo.ingestLocal(listOf(
+                signed(meSecret, 3, listOf(listOf("p", alice)), ""),
+                Nip17.wrap(signerOf(aliceSecret), rumorJson(alice, listOf(listOf("p", me)), "一通目", later), me, later, later),
+                Nip17.wrap(signerOf(aliceSecret), rumorJson(alice, listOf(listOf("p", me)), "二通目", later + 1), me, later + 1, later + 1),
+                Nip17.wrap(signerOf(bobSecret), rumorJson(bob, listOf(listOf("p", me)), "はじめまして", later + 2), me, later + 2, later + 2),
+            ))
+            val before = withTimeout(5_000) { repo.dmConversationsFlow().first { list -> list?.sumOf { it.unread } == 3 } }!!
+            assertEquals(mapOf(alice to 2, bob to 1), before.associate { it.pubkey to it.unread })
+            assertEquals(2, withTimeout(5_000) { repo.dmUnreadFlow().first { it == 2 } })
+
+            assertEquals(2, repo.markAllDmSeen(), "未読のあった会話の数")
+            val after = withTimeout(5_000) { repo.dmConversationsFlow().first { list -> list?.all { it.unread == 0 } == true } }!!
+            assertEquals(setOf(alice, bob), after.map { it.pubkey }.toSet(), "会話は消えない")
+            assertEquals(0, withTimeout(5_000) { repo.dmUnreadFlow().first { it == 0 } })
+            assertEquals(0, repo.markAllDmSeen(), "未読が無ければ何もしない")
+
+            // その後に届いたものは未読になる
+            val newer = later + 600
+            repo.ingestLocal(listOf(Nip17.wrap(signerOf(aliceSecret), rumorJson(alice, listOf(listOf("p", me)), "三通目", newer), me, newer, newer)))
+            withTimeout(5_000) { repo.dmConversationsFlow().first { list -> list?.sumOf { it.unread } == 1 } }
+            assertEquals(1, repo.markAllDmSeen())
+            // 既読の記録が保存されるまで待つ（保存は非同期）
+            val db = createDatabase(DriverFactory(dbFile))
+            withTimeout(5_000) {
+                while (db.nostrQueries.getSetting("dm_seen:$alice").executeAsOneOrNull()?.toLongOrNull()?.let { it >= newer } != true) kotlinx.coroutines.delay(50)
+            }
+        } finally {
+            scope.cancel()
+        }
+        // 起動し直しても既読のまま
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val repo = open(scope2)
+            val restored = withTimeout(5_000) { repo.dmConversationsFlow().first { !it.isNullOrEmpty() } }!!
+            assertEquals(0, restored.sumOf { it.unread })
+        } finally {
+            scope2.cancel()
+        }
+    }
+
+    @Test
     fun a_conversation_i_sent_to_is_following_even_if_i_dont_follow_them(): Unit = withRepo { repo, _ ->
         // 自分 → bob の DM（自分宛ての控え）。bob はフォローしていない
         repo.ingestLocal(listOf(Nip17.wrap(signerOf(meSecret), rumorJson(me, listOf(listOf("p", bob)), "はじめまして"), me, time, time)))
