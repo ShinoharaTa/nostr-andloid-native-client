@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -154,13 +155,20 @@ fun MuteSettings() {
         when {
             // 読み込み中は「無い」と誤表示せず、届くまでスピナーで待機し続ける。
             // （リレーは「存在しない」を返さないため、遅延と未作成を確実には区別できない）
-            entries == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(DeckDimens.IconMd), strokeWidth = 2.dp, color = DeckColors.Text2)
-                Spacer(Modifier.width(DeckSpace.Sm))
-                Text(stringResource(Res.string.mute_loading), color = DeckColors.Text3, fontSize = DeckType.Sub)
+            entries == null -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(DeckDimens.IconMd), strokeWidth = 2.dp, color = DeckColors.Text2)
+                    Spacer(Modifier.width(DeckSpace.Sm))
+                    Text(stringResource(Res.string.mute_loading), color = DeckColors.Text3, fontSize = DeckType.Sub)
+                }
+                // [#1061] ミュートリストが届かなくても（まだ作っていない人は届かないまま）、端末ごとの設定は出す。
+                HiddenChatsBlock()
             }
-            entries.none { it.isPublic || it.isPrivate } && !edited ->
+            entries.none { it.isPublic || it.isPrivate } && !edited -> {
                 Text(stringResource(Res.string.mute_empty), color = DeckColors.Text3, fontSize = DeckType.Sub)
+                // [#1061] ミュートリストが空でも、端末ごとの「フォロー中に出さないチャット」は出す。
+                HiddenChatsBlock()
+            }
             else -> LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 if (mute?.editable == false) item { LockedBanner() }
                 // [#963] ユーザーはミュート / ブロックの切り替え。公開 / 非公開の列はそれ以外の種類に
@@ -169,6 +177,8 @@ fun MuteSettings() {
                 muteSection(MuteCategory.WORD, catWords, entries, editable, ::toggle, ::setMode)
                 muteSection(MuteCategory.HASHTAG, catHashtags, entries, editable, ::toggle, ::setMode)
                 muteSection(MuteCategory.THREAD, catThreads, entries, editable, ::toggle, ::setMode)
+                // [#1061] フォロー中に出さないパブリックチャット（ミュートリストとは別の、端末ごとの設定）。
+                item { HiddenChatsBlock() }
             }
         }
 
@@ -290,6 +300,45 @@ private fun ColumnLegend() {
 private fun LegendLabel(text: String) {
     Box(Modifier.width(64.dp), contentAlignment = Alignment.Center) {
         Text(text, color = DeckColors.Text3, fontSize = DeckType.Micro, fontWeight = DeckWeight.Strong)
+    }
+}
+
+/**
+ * [#1061] フォロー中のタイムラインに出さないパブリックチャットの一覧。ミュートリスト（kind:10000）とは別の、
+ * この端末だけの設定なので、保存バーを通さずその場で反映する。「フォロー中に出す」で外す。
+ */
+@Composable
+private fun HiddenChatsBlock() {
+    val repo = LocalRepository.current ?: return
+    val chats by remember(repo) { repo.hiddenChatsFlow() }.collectAsState()
+    Column(Modifier.fillMaxWidth()) {
+        Spacer(Modifier.size(DeckSpace.Lg))
+        MuteSectionLabel(stringResource(Res.string.hidden_chats_title), chats.size)
+        Text(
+            stringResource(Res.string.hidden_chats_desc),
+            color = DeckColors.Text3, fontSize = DeckType.Label, lineHeight = DeckType.LineDesc,
+        )
+        Spacer(Modifier.size(DeckSpace.Sm))
+        if (chats.isEmpty()) {
+            Text(stringResource(Res.string.hidden_chats_empty), color = DeckColors.Text3, fontSize = DeckType.Sub)
+        } else {
+            chats.forEach { chat ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = DeckDimens.TouchTarget),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) { MuteText("#" + hiddenChatLabel(chat.id, chat.name), dimmed = false) }
+                    Spacer(Modifier.width(DeckSpace.Sm))
+                    DeckTextButton(
+                        stringResource(Res.string.chat_following_show),
+                        onClick = { repo.setChatHiddenFromFollowing(chat.id, chat.name, hidden = false) },
+                        color = DeckColors.Accent,
+                    )
+                }
+                HorizontalDivider(color = DeckColors.Border)
+            }
+        }
+        Spacer(Modifier.size(DeckSpace.Lg))
     }
 }
 
