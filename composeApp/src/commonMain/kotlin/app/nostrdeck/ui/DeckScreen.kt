@@ -475,6 +475,8 @@ fun rememberColumnMenuActions(spec: ColumnSpec, state: DeckState): ColumnMenuAct
     val hiddenCategories = if (isFollowing && repoForMenu != null)
         repoForMenu.columnHiddenCategoriesFlow().collectAsState().value[spec.id].orEmpty() else emptySet()
     val dmShowOthers = if (isDm && repoForMenu != null) repoForMenu.dmShowOthersColumns().collectAsState().value else emptySet()
+    val isNotif = spec.kind == ColumnKind.NOTIFICATIONS
+    val notifFollowingOnly = if (isNotif && repoForMenu != null) spec.id in repoForMenu.notifFollowingOnlyColumns().collectAsState().value else false
     // [#421] ルームのカラムだけ「参加する／参加をやめる」を出す。
     val joinItem = if (spec.kind == ColumnKind.CHANNEL_ROOM) rememberChannelJoinItem(spec.filter.channelId) else null
     // [#1061] ルームのカラムだけ「フォロー中に出さない／出す」を出す。
@@ -504,6 +506,10 @@ fun rememberColumnMenuActions(spec: ColumnSpec, state: DeckState): ColumnMenuAct
         dmShowOthers = if (isDm && repoForMenu != null) spec.id in dmShowOthers else null,
         onToggleDmShowOthers = if (isDm && repoForMenu != null)
             ({ repoForMenu.setColumnDmShowOthers(spec.id, spec.id !in dmShowOthers) }) else null,
+        // [#1067] 通知カラムだけ「フォロー中のみ」（見出しのチップと同じ切り替え）。
+        notifFollowingOnly = if (isNotif && repoForMenu != null) notifFollowingOnly else null,
+        onToggleNotifFollowingOnly = if (isNotif && repoForMenu != null)
+            ({ repoForMenu.setNotifFollowingOnly(spec.id, !notifFollowingOnly) }) else null,
     )
 }
 

@@ -85,6 +85,12 @@ data class ColumnMenuActions(
     /** [#970] DM カラム: フォローしていない人の DM（その他）も出しているか。null なら項目を出さない（DM カラム以外）。 */
     val dmShowOthers: Boolean? = null,
     val onToggleDmShowOthers: (() -> Unit)? = null,
+    /**
+     * [#1067] 通知カラム: 「フォロー中のみ」か。null なら項目を出さない（通知カラム以外）。
+     * 見出しのチップと同じ切り替え（スマホのホームで横に並べたカラムは見出しが出ないので ⋯ にも置く）。
+     */
+    val notifFollowingOnly: Boolean? = null,
+    val onToggleNotifFollowingOnly: (() -> Unit)? = null,
 )
 
 /**
@@ -252,6 +258,20 @@ internal fun ColumnMenuButton(menu: ColumnMenuActions) {
                         )
                     },
                     onClick = { menu.onToggleDmShowOthers.invoke() },
+                )
+            }
+            // [#1067] 通知カラム: 「フォロー中のみ」。トグルしてもメニューは閉じない。
+            if (menu.notifFollowingOnly != null && menu.onToggleNotifFollowingOnly != null) {
+                val on = menu.notifFollowingOnly
+                DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.notif_following_only), color = if (on) DeckColors.Text else DeckColors.Text3) },
+                    leadingIcon = {
+                        Icon(
+                            if (on) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank, null,
+                            tint = if (on) DeckColors.Text else DeckColors.Text3, modifier = Modifier.size(DeckDimens.IconMd),
+                        )
+                    },
+                    onClick = { menu.onToggleNotifFollowingOnly.invoke() },
                 )
             }
             // フォロー中カラム: 通知系（自分への反応/自分のリアクション）を種別ごとに表示/非表示。
