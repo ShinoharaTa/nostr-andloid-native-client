@@ -73,6 +73,11 @@ class DeckState(
     // 各 list-detail 宛先で選択中の項目（右ペイン）。Compact では null=一覧 / 非null=詳細。
     var publicChatRoom by mutableStateOf<String?>(null)   // 選択中チャンネル id
     var dmThread by mutableStateOf<String?>(null)         // 選択中の相手 pubkey
+    /**
+     * [#1053] DM の一覧で「その他」タブを開いているか。一覧の中（remember）で持つと、シングルカラムでは会話を
+     * 開いたときに一覧ごと画面から外れて選択が消え、戻ると「フォロー中」タブに戻っていた。
+     */
+    var dmShowOthers by mutableStateOf(false)
     var settingsSection by mutableStateOf<String?>(null)  // 選択中の設定セクション
 
     /**

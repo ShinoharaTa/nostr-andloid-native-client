@@ -749,6 +749,8 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="dm_empty">No conversations yet</string>
     <string name="dm_tab_following">Following</string>
     <string name="dm_tab_others">Others</string>
+    <string name="dm_mark_all_read">Mark all as read</string>
+    <string name="dm_marked_all_read">Marked all as read</string>
     <string name="dm_others_desc">Messages from people you don’t follow. They don’t show up in notifications or unread counts. Once you send a message, the conversation moves to Following.</string>
     <string name="dm_others_empty">No messages from people you don’t follow</string>
     <string name="feed_empty">No posts</string>

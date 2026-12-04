@@ -745,6 +745,8 @@
     <string name="dm_empty">まだ会話がありません</string>
     <string name="dm_tab_following">フォロー中</string>
     <string name="dm_tab_others">その他</string>
+    <string name="dm_mark_all_read">すべて既読にする</string>
+    <string name="dm_marked_all_read">すべて既読にしました</string>
     <string name="dm_others_desc">フォローしていない人からの DM です。通知と未読の数には出しません。自分から送ると「フォロー中」に移ります。</string>
     <string name="dm_others_empty">フォローしていない人からの DM はありません</string>
     <string name="feed_empty">投稿がありません</string>
