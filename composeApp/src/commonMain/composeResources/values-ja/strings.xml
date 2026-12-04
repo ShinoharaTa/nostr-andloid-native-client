@@ -1081,4 +1081,9 @@
     <string name="nick_failed">ニックネームを保存できませんでした。通信状態を確認して、もう一度試してください。</string>
     <!-- [#1067] 「フォロー中のみ」で 0 件 -->
     <string name="notif_empty_following_only">フォロー中の人からの通知はありません</string>
+    <!-- [#1071] 通知欄のリアクション絵文字の拡大 -->
+    <string name="reaction_emoji_enlarge">絵文字を拡大</string>
+    <string name="reaction_emoji_add">自分の絵文字リストに追加</string>
+    <string name="reaction_emoji_adding">追加しています…</string>
+    <string name="reaction_emoji_added">追加済み</string>
 </resources>

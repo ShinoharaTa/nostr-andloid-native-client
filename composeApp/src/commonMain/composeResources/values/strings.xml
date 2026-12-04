@@ -1085,4 +1085,9 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="nick_failed">Couldn’t save the nickname. Check your connection and try again.</string>
     <!-- [#1067] 「フォロー中のみ」で 0 件 -->
     <string name="notif_empty_following_only">No notifications from people you follow</string>
+    <!-- [#1071] 通知欄のリアクション絵文字の拡大 -->
+    <string name="reaction_emoji_enlarge">Enlarge emoji</string>
+    <string name="reaction_emoji_add">Add to my emoji list</string>
+    <string name="reaction_emoji_adding">Adding…</string>
+    <string name="reaction_emoji_added">Added</string>
 </resources>
