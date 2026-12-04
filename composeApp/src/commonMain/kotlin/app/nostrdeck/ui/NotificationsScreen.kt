@@ -351,16 +351,20 @@ private fun NotificationsBody(
                 )
             }
         } else {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                itemsIndexed(items, key = { _, it -> it.id }) { index, n ->
-                    NoticeRow(
-                        n,
-                        selected = index == selectedIndex,
-                        onClick = { onNoticeClick(n) },
-                        onActorClick = { onActorClick(n.actor.pubkey) },
-                        onReply = onReply,
-                        onQuote = onQuote,
-                    )
+            // [#1071] リアクション絵文字の拡大ダイアログは一覧の外で描く（行が画面外へ出ても閉じない）
+            ReactionEmojiDialogHost {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(items, key = { _, it -> it.id }) { index, n ->
+                        NoticeRow(
+                            n,
+                            selected = index == selectedIndex,
+                            onClick = { onNoticeClick(n) },
+                            onActorClick = { onActorClick(n.actor.pubkey) },
+                            onReply = onReply,
+                            onQuote = onQuote,
+                            enlargeReaction = true,
+                        )
+                    }
                 }
             }
         }
@@ -391,6 +395,8 @@ fun NoticeRow(
     // [#876] 返信・メンションの本体（NoteItem）と、[#875] 受け取ったリアクションへの操作から投稿画面を開く。
     onReply: ((NoteUi) -> Unit)? = null,
     onQuote: ((NoteUi) -> Unit)? = null,
+    // [#1071] 通知欄ではリアクション絵文字を押すと拡大する。フォロー中カラムに混ざる通知は今までどおり（押すと行が開く）。
+    enlargeReaction: Boolean = false,
 ) {
     // [#1024] Yo（nostr-yo）は別の骨格の行（行そのものが「Yo!」だと分かる見た目。設定でモノクロ / 紫）。
     if (n.kind == NotificationKind.YO) {
@@ -509,7 +515,11 @@ fun NoticeRow(
                 // 右にそのリアクションへの操作（リポスト・リアクション）を出す。
                 if (n.kind == NotificationKind.REACTION) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { ReactionDisplay(n.reaction ?: "❤️", n.reactionImageUrl) }
+                        // [#1071] 通知欄の絵文字は押すと拡大（カスタム絵文字は自分のリストに追加できる）
+                        Box(Modifier.weight(1f)) {
+                            if (enlargeReaction) NotificationReactionEmoji(n.reaction ?: "❤️", n.reactionImageUrl)
+                            else ReactionDisplay(n.reaction ?: "❤️", n.reactionImageUrl)
+                        }
                         n.reactionNote?.let { rn -> ReactionEventActions(rn, onQuote = onQuote?.let { cb -> { cb(rn) } }) }
                     }
                     Spacer(Modifier.size(DeckDensity.NoteGap))
