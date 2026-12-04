@@ -41,6 +41,7 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,6 +82,9 @@ import app.nostrdeck.theme.DeckDimens
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import nostr_deck_client.composeapp.generated.resources.Res
+import nostr_deck_client.composeapp.generated.resources.notif_following_only
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * Deck の本体。レイアウトは [isCompact]（= ウィンドウ幅）で分岐：
@@ -442,8 +446,18 @@ private fun CompactTab(
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         if (active) {
+            val menu = rememberColumnMenuActions(spec, state)
+            // [#1067] 「フォロー中のみ」で絞っているあいだは、タブに印を出す。シングルカラムでは切り替えが ⋯ の中に
+            // あり、メニューを閉じると絞っていることが分からなくなるため。
+            if (menu.notifFollowingOnly == true) {
+                Spacer(Modifier.width(DeckSpace.Xs))
+                Icon(
+                    Icons.Outlined.FilterList, contentDescription = stringResource(Res.string.notif_following_only),
+                    tint = DeckColors.Accent, modifier = Modifier.size(DeckDimens.IconSm),
+                )
+            }
             Spacer(Modifier.width(DeckSpace.Xs))
-            ColumnMenuButton(rememberColumnMenuActions(spec, state))
+            ColumnMenuButton(menu)
         }
     }
 }
