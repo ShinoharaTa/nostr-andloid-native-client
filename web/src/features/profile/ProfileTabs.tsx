@@ -36,22 +36,25 @@ export function ProfileTabs({
 }) {
   const t = useT();
   return (
-    <div role="tablist" aria-label={t("web_profile_tabs_label")} className={styles.tabs} data-sticky={sticky}>
-      {TABS.map((key) => (
-        <button
-          key={key}
-          type="button"
-          role="tab"
-          id={`profile-tab-${key}`}
-          aria-selected={tab === key}
-          aria-controls="profile-tabpanel"
-          className={styles.tab}
-          onClick={() => onChange(key)}
-        >
-          <span className={styles.label}>{tabLabel(t, key)}</span>
-          <span className={styles.bar} aria-hidden="true" />
-        </button>
-      ))}
+    // [#1066] 取得中のバーは tablist の外（tablist の子は tab だけ）。見た目は下の線に重ねる
+    <div className={styles.tabs} data-sticky={sticky}>
+      <div role="tablist" aria-label={t("web_profile_tabs_label")} className={styles.list}>
+        {TABS.map((key) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            id={`profile-tab-${key}`}
+            aria-selected={tab === key}
+            aria-controls="profile-tabpanel"
+            className={styles.tab}
+            onClick={() => onChange(key)}
+          >
+            <span className={styles.label}>{tabLabel(t, key)}</span>
+            <span className={styles.bar} aria-hidden="true" />
+          </button>
+        ))}
+      </div>
       {loading && <div className={styles.progress} role="progressbar" aria-label={t("loading")} />}
     </div>
   );

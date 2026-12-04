@@ -752,7 +752,9 @@ describe("固定投稿（#531。その人の kind:10001）", () => {
       refresh: vi.fn(),
     });
     renderScreen();
-    expect(within(screen.getByRole("tablist")).getByRole("progressbar")).toBeInTheDocument();
+    // バーは tablist の外（tablist の子は tab だけ）
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    expect(within(screen.getByRole("tablist")).queryByRole("progressbar")).toBeNull();
   });
 
   it("固定投稿が無ければ見出しも出さない", () => {

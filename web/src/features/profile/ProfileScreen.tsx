@@ -18,6 +18,7 @@ import styles from "./ProfileScreen.module.css";
 import { type ProfileTab, ProfileTabs } from "./ProfileTabs";
 import { usePinnedPosts } from "./pinnedPosts";
 import { useContactsOf } from "./useContactsOf";
+import { useMediaBackfill } from "./useMediaBackfill";
 import { useProfileFeed } from "./useProfileFeed";
 
 const NO_PUBKEYS: readonly string[] = [];
@@ -122,6 +123,16 @@ export function ProfileScreen({
       saveProfilePosition(tab, scrollYRef.current);
     });
   }
+
+  // [#1066] メディアタブは画像が増えないと下端の合図が来ないので、続けて遡る
+  useMediaBackfill({
+    active: tab === "media",
+    loading: postsLoading,
+    loadingOlder,
+    postCount: posts.length,
+    mediaCount: media.length,
+    loadOlder,
+  });
 
   if (view === "following") {
     return <FollowingList pubkeys={followingList} onBack={() => setView("profile")} />;

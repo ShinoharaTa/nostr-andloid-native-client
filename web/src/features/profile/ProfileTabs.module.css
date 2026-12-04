@@ -1,9 +1,12 @@
 .tabs {
   position: relative;
   flex: none;
-  display: flex;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+}
+
+.list {
+  display: flex;
 }
 
 .tabs[data-sticky="true"] {
