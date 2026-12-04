@@ -314,6 +314,10 @@ fun App(
         val statusButtonPlace by (repository?.statusButtonPlaceFlow()?.collectAsState()
             ?: remember { mutableStateOf(app.nostrdeck.model.StatusButtonPlace.BUTTON) })
         app.nostrdeck.ui.StatusButtonSetting.apply(statusButtonPlace)
+        // [#1057] シングルカラムのナビゲーションの置き場所（幅に合わせる / 下のバー）。
+        val singleColumnNav by (repository?.singleColumnNavFlow()?.collectAsState()
+            ?: remember { mutableStateOf(app.nostrdeck.model.SingleColumnNav.AUTO) })
+        app.nostrdeck.ui.SingleColumnNavSetting.apply(singleColumnNav)
         val density = LocalDensity.current
         // [#196] スケール込み density を1つ作り、LocalDensity と（Dialog へ伝播させる用の）
         // LocalDeckDensity の両方へ供給する。Dialog/Popup 内では DeckScaled で再適用する。
