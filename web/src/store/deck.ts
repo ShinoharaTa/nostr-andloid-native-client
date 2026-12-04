@@ -23,6 +23,11 @@ export const FEED_CAT_HIDDEN_KEY = "nostrism.deck.feedCatHidden";
 export const STATUS_TYPE_KEY = "nostrism.deck.statusType";
 /** [#970] フォローしていない人の DM も出す DM カラム（id の配列。ネイティブ col_dm_show_others:<id>） */
 export const DM_SHOW_OTHERS_KEY = "nostrism.deck.dmShowOthers";
+/**
+ * [#1068] 「フォロー中のみ」の通知カラム（id の配列。通知画面は "notifications"。ネイティブ col_notif_following_only:<id>）。
+ * このブラウザだけ（同期しない）
+ */
+export const NOTIF_FOLLOWING_ONLY_KEY = "nostrism.deck.notifFollowingOnly";
 
 /**
  * フォロー中カラムに混ぜる行の種別（ネイティブ FeedNoticeCategory。⋯ メニューの並び順）。
@@ -50,6 +55,8 @@ export type DeckState = {
   statusType: Record<string, StatusType>;
   /** [#970] 「その他」（フォローしていない人から届いただけの会話）も出す DM カラムの id。既定は出さない */
   dmShowOthers: string[];
+  /** [#1068] 「フォロー中のみ」の通知カラム（通知画面は "notifications"） */
+  notifFollowingOnly: string[];
   /** ジャンプ要求のカラム id（デッキが消費して null に戻す） */
   jumpTarget: string | null;
   /** コンパクト表示で見えているカラム id */
@@ -83,6 +90,7 @@ export type DeckState = {
   setStatusType(id: string, type: StatusType | null): void;
   /** [#970] DM カラムに「その他」の会話も出すか（⋯ メニューの「フォローしていない人の DM も出す」） */
   setDmShowOthers(id: string, show: boolean): void;
+  setNotifFollowingOnly(id: string, on: boolean): void;
   jumpTo(id: string): void;
   consumeJump(): void;
   setVisibleColumn(id: string | null): void;
@@ -214,11 +222,25 @@ export function saveDmShowOthers(ids: readonly string[]) {
 
 /** 保存済みの「その他も出す」DM カラム（文字列だけを拾う。壊れていれば空 = どのカラムも出さない） */
 export function loadDmShowOthers(): string[] {
+  return loadIdList(DM_SHOW_OTHERS_KEY);
+}
+
+export function saveNotifFollowingOnly(ids: readonly string[]) {
+  writeItem(NOTIF_FOLLOWING_ONLY_KEY, JSON.stringify(ids));
+}
+
+/** [#1068] 保存済みの「フォロー中のみ」の通知カラム（壊れていれば空 = どのカラムも絞らない） */
+export function loadNotifFollowingOnly(): string[] {
+  return loadIdList(NOTIF_FOLLOWING_ONLY_KEY);
+}
+
+/** id の配列の保存値（文字列だけを拾う。壊れていれば空） */
+function loadIdList(key: string): string[] {
   try {
-    const value: unknown = JSON.parse(readItem(DM_SHOW_OTHERS_KEY) ?? "[]");
+    const value: unknown = JSON.parse(readItem(key) ?? "[]");
     if (Array.isArray(value)) return [...new Set(value.filter((v): v is string => typeof v === "string"))];
   } catch {
-    // 壊れた保存値は既定（出さない）へ
+    // 壊れた保存値は既定（空）へ
   }
   return [];
 }
@@ -253,6 +275,7 @@ export const useDeck = create<DeckState>()((set, get) => {
     feedCatHidden: loadFeedCatHidden(),
     statusType: loadStatusType(),
     dmShowOthers: loadDmShowOthers(),
+    notifFollowingOnly: loadNotifFollowingOnly(),
     jumpTarget: null,
     visibleColumnId: null,
     editingColumnId: null,
@@ -307,7 +330,8 @@ export const useDeck = create<DeckState>()((set, get) => {
     },
 
     removeColumn(id) {
-      const { columns, widths, revealMuted, feedCatHidden, statusType, dmShowOthers } = get();
+      const { columns, widths, revealMuted, feedCatHidden, statusType, dmShowOthers, notifFollowingOnly } =
+        get();
       const wasPinned = columns.some((c) => c.id === id && c.pinned);
       commit(
         columns.filter((c) => c.id !== id),
@@ -327,6 +351,7 @@ export const useDeck = create<DeckState>()((set, get) => {
       }
       if (Object.hasOwn(statusType, id)) get().setStatusType(id, null);
       if (dmShowOthers.includes(id)) get().setDmShowOthers(id, false);
+      if (notifFollowingOnly.includes(id)) get().setNotifFollowingOnly(id, false);
     },
 
     moveColumn(id, delta) {
@@ -386,6 +411,13 @@ export const useDeck = create<DeckState>()((set, get) => {
       const dmShowOthers = show ? [...rest, id] : rest;
       set({ dmShowOthers });
       saveDmShowOthers(dmShowOthers);
+    },
+
+    setNotifFollowingOnly(id, on) {
+      const rest = get().notifFollowingOnly.filter((c) => c !== id);
+      const notifFollowingOnly = on ? [...rest, id] : rest;
+      set({ notifFollowingOnly });
+      saveNotifFollowingOnly(notifFollowingOnly);
     },
 
     jumpTo(id) {
@@ -486,6 +518,11 @@ export function feedCatHiddenOf(s: DeckState, id: string): readonly FeedCategory
 /** [#970] この DM カラムに「その他」の会話も出すか */
 export function isDmShowOthers(s: DeckState, id: string): boolean {
   return s.dmShowOthers.includes(id);
+}
+
+/** [#1068] この通知カラム（通知画面）を「フォロー中のみ」にしているか */
+export function isNotifFollowingOnly(s: DeckState, id: string): boolean {
+  return s.notifFollowingOnly.includes(id);
 }
 
 /** このステータスカラムで出す種類（null = すべて） */

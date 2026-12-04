@@ -39,13 +39,13 @@ afterEach(() => {
 });
 
 it("紫（既定）では、設定を変えていなくても出す", () => {
-  render(<YoHeaderPill events={[yo(ALICE, 30)]} />);
+  render(<YoHeaderPill events={[yo(ALICE, 30)]} columnId="c_notif" />);
   expect(screen.getByText("Yo! 1")).toBeInTheDocument();
 });
 
 it("白黒（強調）では出さない", () => {
   setYoStyle("block");
-  const { container } = render(<YoHeaderPill events={[yo(ALICE, 30)]} />);
+  const { container } = render(<YoHeaderPill events={[yo(ALICE, 30)]} columnId="c_notif" />);
   expect(container).toBeEmptyDOMElement();
 });
 
@@ -54,7 +54,7 @@ it("紫では、まだ返していない相手の数を「Yo! 2」と出す。�
   const alice = yo(ALICE, 30);
   const bob = yo(BOB, 60);
   // 同じ人の Yo は 1 人と数える
-  const { container } = render(<YoHeaderPill events={[alice, yo(ALICE, 90), bob]} />);
+  const { container } = render(<YoHeaderPill events={[alice, yo(ALICE, 90), bob]} columnId="c_notif" />);
   expect(screen.getByText("Yo! 2")).toBeInTheDocument();
 
   act(() => useYoSending.setState({ sentAt: new Map([[ALICE, alice.created_at]]) }));
@@ -73,6 +73,6 @@ it("紫では、まだ返していない相手の数を「Yo! 2」と出す。�
 
 it("紫でも、Yo が無ければ出さない", () => {
   setYoStyle("color");
-  const { container } = render(<YoHeaderPill events={[]} />);
+  const { container } = render(<YoHeaderPill events={[]} columnId="c_notif" />);
   expect(container).toBeEmptyDOMElement();
 });
