@@ -44,11 +44,40 @@
 }
 
 /* [#970]「フォロー中」「その他」のタブ（ResultsPane.module.css の .tabs / .tab と同じ形） */
-.tabs {
+.tabBar {
   display: flex;
+  align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-3);
   border-bottom: 1px solid var(--border);
+}
+
+.tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+
+/* [#1054]「すべて既読にする」（タブの行の右。未読があるときだけ） */
+.markAll {
+  flex: none;
+  min-height: var(--touch-xs);
+  padding: 0 var(--sp-1);
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--type-label);
+  font-weight: var(--w-strong);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .markAll:hover {
+    text-decoration: underline;
+  }
 }
 
 .tab {

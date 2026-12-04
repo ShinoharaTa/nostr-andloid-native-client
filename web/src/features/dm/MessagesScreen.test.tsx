@@ -126,6 +126,55 @@ describe("一覧", () => {
   });
 });
 
+describe("[#1054] 会話から戻る・すべて既読にする", () => {
+  function seedWithStranger() {
+    seed();
+    useDm.getState().upsertMessages([dm("c1", CAROL, CAROL, "激安セール", 1_700_000_300)]);
+  }
+  const tab = (name: RegExp) => screen.getByRole("tab", { name });
+
+  it("スマホ幅: 「その他」から会話を開いて戻ると、「その他」のタブのまま", async () => {
+    seedWithStranger();
+    const router = renderAt("/messages", 400);
+    await userEvent.click(tab(/^その他/));
+    await userEvent.click(rowButtons()[0]);
+    expect(router.state.location.pathname).toBe(`/messages/${npubEncode(CAROL)}`);
+    // 会話を開いている間、一覧は画面に無い
+    expect(screen.queryByRole("tab", { name: /^その他/ })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "戻る" }));
+    expect(router.state.location.pathname).toBe("/messages");
+    expect(tab(/^その他/)).toHaveAttribute("aria-selected", "true");
+    expect(rowButtons()[0]).toHaveTextContent("激安セール");
+
+    // 「フォロー中」に切り替えてから開いて戻れば「フォロー中」
+    await userEvent.click(tab(/^フォロー中/));
+    await userEvent.click(rowButtons()[0]);
+    await userEvent.click(screen.getByRole("button", { name: "戻る" }));
+    expect(tab(/^フォロー中/)).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("「すべて既読にする」で、両方のタブの未読が消える。未読が無ければ出さない", async () => {
+    seedWithStranger();
+    renderAt("/messages", 400);
+    // 既定は全部既読 = ボタンは無い
+    expect(screen.queryByRole("button", { name: "すべて既読にする" })).not.toBeInTheDocument();
+
+    act(() => useDmSeen.setState({ first: 0 }));
+    expect(tab(/^その他/)).toHaveTextContent("その他1");
+    await userEvent.click(screen.getByRole("button", { name: "すべて既読にする" }));
+
+    expect(tab(/^その他/)).toHaveTextContent(/^その他$/);
+    expect(screen.queryByRole("button", { name: "すべて既読にする" })).not.toBeInTheDocument();
+    // 会話は消えない。相手ごとの既読が進み、保存される
+    expect(rowButtons()).toHaveLength(2);
+    const peers = useDmSeen.getState().peers;
+    expect(Object.keys(peers).sort()).toEqual([ALICE, BOB, CAROL].sort());
+    expect(Math.min(...Object.values(peers))).toBeGreaterThanOrEqual(1_700_000_300);
+    expect(localStorage.getItem(`nostrism.dm.seen.${ME}`)).toContain(CAROL);
+  });
+});
+
 describe("[#970] フォロー中・その他", () => {
   function seedWithStranger() {
     seed();
