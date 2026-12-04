@@ -92,9 +92,9 @@ function itemOf(event: NostrEvent): NotificationItem {
 }
 
 /** 行を描き、移動した先のパスを順に記録する（行とリンクの両方が移動したら 2 件になる） */
-function renderRow(item: NotificationItem, largeReaction = false) {
+function renderRow(item: NotificationItem, enlargeReaction = false) {
   const router = createMemoryRouter(
-    [{ path: "*", element: <NotificationRow item={item} largeReaction={largeReaction} /> }],
+    [{ path: "*", element: <NotificationRow item={item} enlargeReaction={enlargeReaction} /> }],
     {
       initialEntries: ["/"],
     },

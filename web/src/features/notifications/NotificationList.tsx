@@ -97,7 +97,7 @@ export function NotificationList({
           itemsRendered={onItemsRendered}
           itemContent={(index, item) => (
             <KbRow index={index}>
-              <NotificationRow item={item} largeReaction />
+              <NotificationRow item={item} enlargeReaction />
             </KbRow>
           )}
         />

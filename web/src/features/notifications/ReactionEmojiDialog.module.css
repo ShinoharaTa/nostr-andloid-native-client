@@ -1,7 +1,10 @@
-/* [#1071] 通知欄のリアクション絵文字（タイムラインの 2 倍）。押せる範囲は絵文字の大きさだけ */
+/* [#1071] 通知欄のリアクション絵文字（押すと拡大）。大きさはタイムラインと同じ（2 倍にする案は大きすぎたのでやめた）。
+   絵文字が小さいぶん、押せる範囲は右のアクション（--action-size）と同じ大きさまで広げる。
+   アクションと同じ高さなので、行の高さは変わらない */
 .trigger {
-  --reaction-size: calc(var(--type-emoji-lg) * 2);
   display: block;
+  min-width: var(--action-size);
+  min-height: var(--action-size);
   max-width: 100%;
   padding: 0;
   border: 0;

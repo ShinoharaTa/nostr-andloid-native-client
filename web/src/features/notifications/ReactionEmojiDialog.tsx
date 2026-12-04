@@ -41,7 +41,7 @@ export function ReactionEmojiDialogHost({ children }: { children: ReactNode }) {
 
 /**
  * [#1071] 通知欄のリアクション（ネイティブ ReactionNotice.kt NotificationReactionEmoji）。
- * 絵文字は 2 倍の大きさで出し、押すと拡大ダイアログ（[ReactionEmojiDialog]）を開く。
+ * 押すと拡大ダイアログ（[ReactionEmojiDialog]）を開く。絵文字の大きさはタイムラインと同じ。
  * [ReactionEmojiDialogHost] の内側ならダイアログはそこで描き、外ならこの場で描く。
  */
 export function NotificationReactionEmoji({

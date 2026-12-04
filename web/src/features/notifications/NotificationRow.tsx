@@ -65,11 +65,11 @@ const KIND_ICON: Record<NotificationKind, typeof ReplyIcon> = {
  */
 export const NotificationRow = memo(function NotificationRow({
   item,
-  largeReaction = false,
+  enlargeReaction = false,
 }: {
   item: NotificationItem;
-  /** [#1071] 通知欄ではリアクション絵文字を 2 倍にし、押すと拡大する。フォロー中カラムに混ざる通知は今までどおり */
-  largeReaction?: boolean;
+  /** [#1071] 通知欄ではリアクション絵文字を押すと拡大する。フォロー中カラムに混ざる通知は今までどおり（押すと行が開く） */
+  enlargeReaction?: boolean;
 }) {
   const t = useT();
   const isReply = item.kind === "reply" || item.kind === "mention";
@@ -147,7 +147,7 @@ export const NotificationRow = memo(function NotificationRow({
         yoState && <YoNoticeBody item={item} state={yoState} />
       ) : (
         <>
-          {item.kind === "reaction" && <ReactionLine item={item} large={largeReaction} />}
+          {item.kind === "reaction" && <ReactionLine item={item} enlarge={enlargeReaction} />}
           {targetIsProfile && <p className={styles.toProfile}>{t("notif_reaction_to_profile")}</p>}
           {targetReaction && (
             <YourReactionLine display={targetReaction.display} imageUrl={targetReaction.imageUrl} />
@@ -212,12 +212,12 @@ function reactionOf(item: NotificationItem): { display: string; imageUrl: string
  * [#878] リアクションの絵文字の行（ネイティブ NoticeRow の REACTION）。左に絵文字、右端にそのリアクション（kind:7）への
  * 操作（リポスト・既定リアクション・絵文字）。リアクションのイベントが無ければ操作は出さない。
  */
-function ReactionLine({ item, large }: { item: NotificationItem; large: boolean }) {
+function ReactionLine({ item, enlarge }: { item: NotificationItem; enlarge: boolean }) {
   const { display, imageUrl } = reactionOf(item);
   return (
     <div className={styles.reactionLine}>
       <div className={styles.reactionEmoji}>
-        {large ? (
+        {enlarge ? (
           <NotificationReactionEmoji display={display} imageUrl={imageUrl} />
         ) : (
           <ReactionDisplay display={display} imageUrl={imageUrl} />
