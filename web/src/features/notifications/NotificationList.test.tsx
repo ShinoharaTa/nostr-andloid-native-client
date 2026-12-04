@@ -3,9 +3,13 @@ import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from 
 import { VirtuosoMockContext } from "react-virtuoso";
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { unixNow } from "../../lib/time";
+import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
+import { useDeck } from "../../store/deck";
 import { renderWithRouter } from "../../test/renderWithRouter";
+import { followingOnlyItems } from "./followingOnly";
 import { NotificationList } from "./NotificationList";
+import type { NotificationItem } from "./notificationModel";
 
 let meKey: Uint8Array;
 let me: string;
@@ -29,6 +33,7 @@ beforeEach(() => {
 
 afterEach(() => {
   useSession.setState({ status: "loading", method: null, pubkey: null });
+  useDeck.setState({ notifFollowingOnly: [] });
 });
 
 function renderList(events: NostrEvent[], loading = false) {
@@ -84,4 +89,53 @@ it("自分の投稿は行にせず、種別の混ざった通知を新しい順�
   );
   expect(kinds).toEqual(["mention", "reaction", "repost"]);
   expect(screen.queryByText("自分の投稿")).toBeNull();
+});
+
+it("[#1068] フォロー中のみ: フォロー中の相手の通知だけ残し、DM は残す", () => {
+  const item = (id: string, kind: NotificationItem["kind"], actor: string) =>
+    ({ id, kind, actor, createdAt: 0 }) as NotificationItem;
+  const items = [
+    item("1", "reaction", "alice"),
+    item("2", "reply", "bob"),
+    item("3", "zap", "carol"),
+    item("4", "dm", "dave"),
+    item("5", "yo", "alice"),
+    item("6", "mention", "eve"),
+    item("7", "repost", "bob"),
+  ];
+  expect(followingOnlyItems(items, new Set(["alice", "bob"])).map((i) => i.id)).toEqual([
+    "1",
+    "2",
+    "4",
+    "5",
+    "7",
+  ]);
+  expect(followingOnlyItems(items, new Set()).map((i) => i.id)).toEqual(["4"]);
+});
+
+it("[#1068] カラムが「フォロー中のみ」なら、フォロー外の人の通知を出さない", () => {
+  const friendKey = generateSecretKey();
+  const strangerKey = generateSecretKey();
+  eventStore.add(signed(3, meKey, [["p", getPublicKey(friendKey)]], "", 1_000));
+  const fromFriend = signed(1, friendKey, [["p", me]], "フォロー中から", 100);
+  const fromStranger = signed(1, strangerKey, [["p", me]], "フォロー外から", 50);
+
+  const all = renderList([fromFriend, fromStranger]);
+  expect(screen.getByText("フォロー外から")).toBeInTheDocument();
+  all.unmount();
+
+  useDeck.getState().setNotifFollowingOnly("c_notif", true);
+  renderList([fromFriend, fromStranger]);
+  expect(screen.getByText("フォロー中から")).toBeInTheDocument();
+  expect(screen.queryByText("フォロー外から")).not.toBeInTheDocument();
+  // ほかのカラムの設定には影響しない
+  expect(useDeck.getState().notifFollowingOnly).toEqual(["c_notif"]);
+});
+
+it("[#1068] 「フォロー中のみ」で自分の kind:3 がまだ届いていない間は、「通知なし」ではなく読み込み中", () => {
+  const strangerKey = generateSecretKey();
+  useDeck.getState().setNotifFollowingOnly("c_notif", true);
+  renderList([signed(1, strangerKey, [["p", me]], "フォロー外から", 50)]);
+  expect(screen.getByText("読み込み中…")).toBeInTheDocument();
+  expect(screen.queryByText("フォロー外から")).not.toBeInTheDocument();
 });

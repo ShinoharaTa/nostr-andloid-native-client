@@ -207,6 +207,7 @@
   "web_note_actions_label": "操作",
   "web_note_loading_original": "元の投稿を読み込み中…",
   "web_note_unfollow_text": "%1$s のフォローを解除します。",
+  "web_notif_following_only": "フォロー中のみ",
   "web_notfound_text": "この URL に対応する画面はありません",
   "web_notfound_title": "ページが見つかりません",
   "web_notif_reaction_mark": "リアクション %1$s",

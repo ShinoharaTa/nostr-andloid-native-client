@@ -68,7 +68,12 @@ const DM: ColumnSpec = {
 const THREAD: ColumnSpec = { ...DM, id: "c_thread", title: "スレッド", kind: "THREAD", renderer: "THREAD" };
 
 beforeEach(() => {
-  useDeck.setState({ columns: [...DEFAULT_COLUMNS, DM], widths: {}, dmShowOthers: [] });
+  useDeck.setState({
+    columns: [...DEFAULT_COLUMNS, DM],
+    widths: {},
+    dmShowOthers: [],
+    notifFollowingOnly: [],
+  });
 });
 
 afterEach(() => {
@@ -291,13 +296,14 @@ it("⋯ の「タイムラインに混ぜる表示」: フォロー中カラム�
   expect(JSON.parse(localStorage.getItem(FEED_CAT_HIDDEN_KEY) ?? "null")).toEqual({});
   second.unmount();
 
-  // 他の種類のカラムには出さない（DM カラムは「フォローしていない人の DM も出す」だけ。#970）
+  // 他の種類のカラムには出さない（DM カラムは「フォローしていない人の DM も出す」だけ。#970。
+  // 通知カラムは「フォロー中のみ」だけ。#1068）
   for (const spec of [hashtag, notif, DM]) {
     const other = renderWithRouter(<DeckColumn spec={spec} showHeader />);
     await user.click(screen.getByRole("button", { name: "カラムメニュー" }));
     expect(screen.getByRole("menu")).toBeInTheDocument();
     expect(screen.queryAllByRole("menuitemcheckbox").map((t) => t.textContent)).toEqual(
-      spec === DM ? ["フォローしていない人の DM も出す"] : [],
+      spec === DM ? ["フォローしていない人の DM も出す"] : spec === notif ? ["フォロー中のみ"] : [],
     );
     expect(screen.queryByText("タイムラインに混ぜる表示")).not.toBeInTheDocument();
     other.unmount();
