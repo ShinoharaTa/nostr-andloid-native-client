@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +37,7 @@ import app.nostrdeck.i18n.stringResource
 import app.nostrdeck.model.CustomEmoji
 import app.nostrdeck.model.NoteUi
 import app.nostrdeck.theme.DeckColors
+import app.nostrdeck.theme.DeckDensity
 import app.nostrdeck.theme.DeckRadius
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
@@ -66,7 +68,7 @@ internal fun ReactionDisplay(
     display: String,
     imageUrl: String?,
     modifier: Modifier = Modifier,
-    // [#1071] 絵文字の大きさ。通知欄は [NotifReactionEmojiSize]（タイムラインの 2 倍）。文字数のあるものは変えない。
+    // [#1071] 絵文字の大きさ。拡大ダイアログだけ大きくする。文字数のあるものは変えない。
     size: TextUnit = DeckType.EmojiLg,
 ) {
     if (imageUrl != null) {
@@ -81,9 +83,6 @@ internal fun ReactionDisplay(
         )
     }
 }
-
-/** [#1071] 通知欄のリアクション絵文字の大きさ（タイムラインの [DeckType.EmojiLg] の 2 倍）。 */
-internal val NotifReactionEmojiSize: TextUnit = DeckType.EmojiLg * 2
 
 /** [#1071] 拡大ダイアログの絵文字の大きさ（タイムラインの 4 倍）。 */
 private val EnlargedReactionEmojiSize: TextUnit = DeckType.EmojiLg * 4
@@ -106,7 +105,10 @@ internal fun ReactionEmojiDialogHost(content: @Composable () -> Unit) {
 }
 
 /**
- * [#1071] 通知欄のリアクション。絵文字は 2 倍の大きさで出し、押すと拡大ダイアログ（[ReactionEmojiDialog]）を開く。
+ * [#1071] 通知欄のリアクション。押すと拡大ダイアログ（[ReactionEmojiDialog]）を開く。
+ * 絵文字の大きさはタイムラインと同じ（[DeckType.EmojiLg]。2 倍にする案は大きすぎたのでやめた）。
+ * 絵文字が小さいぶん、押せる範囲は右のアクション（[DeckDensity.ActionSize]）と同じ大きさまで広げる。
+ * アクションと同じ高さなので、行の高さは変わらない。
  * [ReactionEmojiDialogHost] の内側ならダイアログはそこで描き、外ならこの場で描く。
  */
 @Composable
@@ -114,15 +116,17 @@ internal fun NotificationReactionEmoji(display: String, imageUrl: String?, modif
     val openInHost = LocalOpenReactionEmoji.current
     var open by remember { mutableStateOf(false) }
     val label = stringResource(Res.string.reaction_emoji_enlarge)
-    ReactionDisplay(
-        display, imageUrl,
-        modifier = modifier
+    Box(
+        modifier
             .clip(RoundedCornerShape(DeckRadius.Sm))
             .clickable(onClickLabel = label, role = Role.Button) {
                 if (openInHost != null) openInHost(OpenedReactionEmoji(display, imageUrl)) else open = true
-            },
-        size = NotifReactionEmojiSize,
-    )
+            }
+            .defaultMinSize(minWidth = DeckDensity.ActionSize, minHeight = DeckDensity.ActionSize),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        ReactionDisplay(display, imageUrl)
+    }
     if (open) ReactionEmojiDialog(display, imageUrl, onDismiss = { open = false })
 }
 
