@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setDataSaver } from "../../lib/imageProxy";
 import type { MediaItem } from "../../lib/media";
-import { ImageGrid } from "./ImageGrid";
+import { clearLoadedRatiosForTest, ImageGrid, singleImageRatio } from "./ImageGrid";
 import styles from "./ImageGrid.module.css";
 import thumbStyles from "./Thumb.module.css";
 
@@ -15,6 +15,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearLoadedRatiosForTest();
   vi.restoreAllMocks();
   setDataSaver(false);
 });
@@ -63,6 +64,28 @@ it("dim の無い 1 枚は高さ固定（.single）で読み、読めた時点�
   fireEvent.load(img);
   expect(one).not.toHaveClass(styles.single);
   expect(Number.parseFloat(one?.style.getPropertyValue("--ratio") ?? "")).toBeCloseTo(1 / 3, 5);
+});
+
+it("読み込めた比は URL ごとに覚え、描き直しても最初からその枠にする（スクロールで戻っても高さが跳ねない）", () => {
+  const first = renderGrid([{ url: "https://i.test/a.jpg" }]);
+  const img = document.querySelector("img") as HTMLImageElement;
+  Object.defineProperty(img, "naturalWidth", { value: 500 });
+  Object.defineProperty(img, "naturalHeight", { value: 1500 });
+  fireEvent.load(img);
+  first.unmount();
+
+  renderGrid([{ url: "https://i.test/a.jpg" }]);
+  const one = screen.getByRole("button").parentElement;
+  expect(one).not.toHaveClass(styles.single);
+  expect(Number.parseFloat(one?.style.getPropertyValue("--ratio") ?? "")).toBeCloseTo(1 / 3, 5);
+});
+
+it("dim の比が実際と 1 割以上ずれていれば、読み込めた比に直す（EXIF の回転を考えていない dim など）", () => {
+  expect(singleImageRatio(4 / 3, null)).toBeCloseTo(4 / 3, 5);
+  expect(singleImageRatio(null, 0.75)).toBeCloseTo(0.75, 5);
+  expect(singleImageRatio(4 / 3, 0.75)).toBeCloseTo(0.75, 5);
+  // 少しのずれ（丸め・プロキシの縮小）は dim のまま（高さが動かない）
+  expect(singleImageRatio(4 / 3, 1.3)).toBeCloseTo(4 / 3, 5);
 });
 
 it("2 枚以上のサムネは切り抜く（contain は 1 枚だけ）", () => {
