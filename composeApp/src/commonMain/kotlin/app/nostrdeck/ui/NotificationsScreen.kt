@@ -277,17 +277,20 @@ private fun NotificationsBody(
                 Text(stringResource(Res.string.notif_empty), color = DeckColors.Text3, fontSize = DeckType.Sub)
             }
         } else {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                itemsIndexed(items, key = { _, it -> it.id }) { index, n ->
-                    NoticeRow(
-                        n,
-                        selected = index == selectedIndex,
-                        onClick = { onNoticeClick(n) },
-                        onActorClick = { onActorClick(n.actor.pubkey) },
-                        onReply = onReply,
-                        onQuote = onQuote,
-                        largeReaction = true,
-                    )
+            // [#1071] リアクション絵文字の拡大ダイアログは一覧の外で描く（行が画面外へ出ても閉じない）
+            ReactionEmojiDialogHost {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(items, key = { _, it -> it.id }) { index, n ->
+                        NoticeRow(
+                            n,
+                            selected = index == selectedIndex,
+                            onClick = { onNoticeClick(n) },
+                            onActorClick = { onActorClick(n.actor.pubkey) },
+                            onReply = onReply,
+                            onQuote = onQuote,
+                            largeReaction = true,
+                        )
+                    }
                 }
             }
         }

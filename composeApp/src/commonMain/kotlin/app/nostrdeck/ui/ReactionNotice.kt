@@ -15,6 +15,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +39,7 @@ import app.nostrdeck.theme.DeckColors
 import app.nostrdeck.theme.DeckRadius
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import nostr_deck_client.composeapp.generated.resources.Res
 import nostr_deck_client.composeapp.generated.resources.common_close
@@ -85,22 +88,63 @@ internal val NotifReactionEmojiSize: TextUnit = DeckType.EmojiLg * 2
 /** [#1071] 拡大ダイアログの絵文字の大きさ（タイムラインの 4 倍）。 */
 private val EnlargedReactionEmojiSize: TextUnit = DeckType.EmojiLg * 4
 
+/** [#1071] 拡大ダイアログで開くリアクション。 */
+internal data class OpenedReactionEmoji(val display: String, val imageUrl: String?)
+
+/**
+ * [#1071] 拡大ダイアログを開く口。ダイアログは一覧の外（[ReactionEmojiDialogHost]）で描く。
+ * LazyColumn の行の中に置くと、開いている間に行が画面外へ出て破棄されたとき、ダイアログごと消えるため。
+ */
+internal val LocalOpenReactionEmoji = staticCompositionLocalOf<((OpenedReactionEmoji) -> Unit)?> { null }
+
+/** [#1071] 通知の一覧を包み、拡大ダイアログを一覧の外に描く。 */
+@Composable
+internal fun ReactionEmojiDialogHost(content: @Composable () -> Unit) {
+    var opened by remember { mutableStateOf<OpenedReactionEmoji?>(null) }
+    CompositionLocalProvider(LocalOpenReactionEmoji provides { opened = it }) { content() }
+    opened?.let { o -> key(o) { ReactionEmojiDialog(o.display, o.imageUrl, onDismiss = { opened = null }) } }
+}
+
 /**
  * [#1071] 通知欄のリアクション。絵文字は 2 倍の大きさで出し、押すと拡大ダイアログ（[ReactionEmojiDialog]）を開く。
+ * [ReactionEmojiDialogHost] の内側ならダイアログはそこで描き、外ならこの場で描く。
  */
 @Composable
 internal fun NotificationReactionEmoji(display: String, imageUrl: String?, modifier: Modifier = Modifier) {
+    val openInHost = LocalOpenReactionEmoji.current
     var open by remember { mutableStateOf(false) }
     val label = stringResource(Res.string.reaction_emoji_enlarge)
     ReactionDisplay(
         display, imageUrl,
         modifier = modifier
             .clip(RoundedCornerShape(DeckRadius.Sm))
-            .clickable(onClickLabel = label, role = Role.Button) { open = true },
+            .clickable(onClickLabel = label, role = Role.Button) {
+                if (openInHost != null) openInHost(OpenedReactionEmoji(display, imageUrl)) else open = true
+            },
         size = NotifReactionEmojiSize,
     )
     if (open) ReactionEmojiDialog(display, imageUrl, onDismiss = { open = false })
 }
+
+/** NIP-30 のショートコードに使える文字（英数字と _ -）。 */
+private val SHORTCODE_RE = Regex("^[A-Za-z0-9_-]+$")
+
+/**
+ * [#1071] リアクションの `:shortcode:` からショートコードを取り出す（カスタム絵文字のときだけ）。
+ * 他人のリアクションの文字列なので、NIP-30 で使える文字だけのものに限る（自分の絵文字リストに書くため）。使えなければ null。
+ */
+internal fun reactionEmojiShortcode(display: String, imageUrl: String?): String? {
+    if (imageUrl == null) return null
+    val code = display.trim().removePrefix(":").removeSuffix(":")
+    return code.takeIf { SHORTCODE_RE.matches(it) }
+}
+
+/**
+ * [#1071] その絵文字をもう使えるか（同じショートコード・同じ画像が、自分の絵文字リストか、そこから参照している
+ * 絵文字セットにある）。使えるなら「追加済み」にして、自分のリストに重ねて足させない。
+ */
+internal fun isEmojiAvailable(shortcode: String, url: String, available: List<CustomEmoji>): Boolean =
+    available.any { it.shortcode == shortcode && it.url == url }
 
 /**
  * [#1071] リアクション絵文字の拡大表示。カスタム絵文字はショートコードを添え、自分の絵文字リスト（kind:10030）に
@@ -111,12 +155,15 @@ internal fun NotificationReactionEmoji(display: String, imageUrl: String?, modif
 internal fun ReactionEmojiDialog(display: String, imageUrl: String?, onDismiss: () -> Unit) {
     val repo = LocalRepository.current
     val scope = rememberCoroutineScope()
-    val shortcode = imageUrl?.let { display.trim().removeSurrounding(":").takeIf { it.isNotBlank() } }
-    val emptyList = remember { MutableStateFlow(emptyList<CustomEmoji>()) }
-    val myEmojis by (repo?.myEmojiListFlow() ?: emptyList).collectAsState()
+    val shortcode = reactionEmojiShortcode(display, imageUrl)
+    // 自分の絵文字リスト（kind:10030）とそこから参照している絵文字セット（kind:30030）の絵文字
+    val fromSets by remember(repo) { repo?.customEmojisFlow() ?: flowOf(emptyList()) }.collectAsState(emptyList())
+    val myList by remember(repo) { repo?.myEmojiListFlow() ?: flowOf(emptyList()) }.collectAsState(emptyList())
+    val available = myList + fromSets
     var saving by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<EventRepository.EmojiAppend?>(null) }
-    val owned = shortcode != null && myEmojis.any { it.shortcode == shortcode && it.url == imageUrl }
+    val owned = shortcode != null && imageUrl != null && isEmojiAvailable(shortcode, imageUrl, available)
+    val done = owned || result == EventRepository.EmojiAppend.SAVED
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DeckColors.Surface,
@@ -138,7 +185,8 @@ internal fun ReactionEmojiDialog(display: String, imageUrl: String?, onDismiss: 
                         Spacer(Modifier.height(DeckSpace.Sm))
                         Text(":$shortcode:", color = DeckColors.Text2, fontSize = DeckType.Sub, textAlign = TextAlign.Center)
                     }
-                    val message = when (result) {
+                    // 追加済みになったら（取り直した版に同じものがあった）理由は出さない
+                    val message = if (done) null else when (result) {
                         EventRepository.EmojiAppend.DUPLICATE -> Res.string.picker_make_save_duplicate
                         EventRepository.EmojiAppend.UNREACHABLE -> Res.string.emoji_no_base
                         EventRepository.EmojiAppend.FAILED -> Res.string.emoji_save_failed
@@ -154,7 +202,6 @@ internal fun ReactionEmojiDialog(display: String, imageUrl: String?, onDismiss: 
         confirmButton = {
             if (shortcode != null && imageUrl != null && repo != null) {
                 DeckScaled {
-                    val done = owned || result == EventRepository.EmojiAppend.SAVED
                     DeckTextButton(
                         stringResource(
                             when {
@@ -167,8 +214,10 @@ internal fun ReactionEmojiDialog(display: String, imageUrl: String?, onDismiss: 
                             if (done || saving) return@DeckTextButton
                             saving = true
                             result = null
+                            // 追加はリポジトリのスコープで走らせる（ダイアログを閉じても止めない）。ここでは結果を待つだけ
+                            val pending = repo.appendToEmojiListDetached(CustomEmoji(shortcode, imageUrl))
                             scope.launch {
-                                result = repo.appendToEmojiList(CustomEmoji(shortcode, imageUrl))
+                                result = pending.await()
                                 saving = false
                             }
                         },

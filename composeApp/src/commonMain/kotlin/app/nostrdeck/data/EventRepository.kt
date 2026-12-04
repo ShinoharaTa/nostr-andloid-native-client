@@ -149,6 +149,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -5115,12 +5116,26 @@ class EventRepository(
      * [#838] 足し方はエディタの保存と同じ [EmojiListEdit]（最新版のタグ・content はそのまま、末尾に 1 つ足す）。
      * 同じショートコードの判定は一覧に出さない形の emoji タグも含める（Web と同じ）。
      */
-    suspend fun appendToEmojiList(emoji: CustomEmoji): EmojiAppend {
+    suspend fun appendToEmojiList(emoji: CustomEmoji): EmojiAppend = emojiListLock.withLock {
         val r = refreshOwn(10030, notify = false) { emojiListRep.at } as? OwnRefetch.Result.Reached
-            ?: return EmojiAppend.UNREACHABLE
-        val next = EmojiListEdit.append(emojiListRep.tags, r.latest?.content.orEmpty(), emoji) ?: return EmojiAppend.DUPLICATE
-        return if (publishEmojiListNow(next, emojiListRep.state.value + emoji)) EmojiAppend.SAVED else EmojiAppend.FAILED
+            ?: return@withLock EmojiAppend.UNREACHABLE
+        val next = EmojiListEdit.append(emojiListRep.tags, r.latest?.content.orEmpty(), emoji)
+            ?: return@withLock EmojiAppend.DUPLICATE
+        if (publishEmojiListNow(next, emojiListRep.state.value + emoji)) EmojiAppend.SAVED else EmojiAppend.FAILED
     }
+
+    /**
+     * [#1071] 絵文字リストへの追加を 1 つずつ行う（ピッカーの保存と通知の拡大ダイアログが同時に足すと、
+     * 同じ土台から 2 回発行して片方が消えるため）。
+     */
+    private val emojiListLock = Mutex()
+
+    /**
+     * [#1071] [appendToEmojiList] をリポジトリのスコープで走らせる（画面を閉じても止めない）。
+     * 画面側のスコープで走らせると、閉じたときに取り直しの途中で黙って止まったり、発行した後に手元の版を
+     * 記録する前に止まったりする（[publishEmojiListNow] の runCatching がキャンセルを握るため）。
+     */
+    fun appendToEmojiListDetached(emoji: CustomEmoji): Deferred<EmojiAppend> = scope.async { appendToEmojiList(emoji) }
 
     /**
      * [#838] [EmojiListEdit] で組み立てた [next] を発行する。custom_emoji 表は今までどおり画面の一覧 [emojis] に合わせる
