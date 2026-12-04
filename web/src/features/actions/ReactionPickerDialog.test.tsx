@@ -75,6 +75,107 @@ it("検索なしは「最近」→「カスタム絵文字」→ カテゴリタ
   expect(tabs[0]).toHaveAttribute("aria-selected", "true");
 });
 
+describe("一覧の先頭（#1050）", () => {
+  /** 区画の中のボタンの名前（並んでいる順） */
+  function cells(region: string): string[] {
+    return within(screen.getByRole("region", { name: region }))
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label") ?? "");
+  }
+
+  /** 1 行に perRow 個入る幅で折り返したことにする（jsdom はレイアウトしないので offsetTop を決める） */
+  function wrapAt(perRow: number) {
+    return vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const index = Array.prototype.indexOf.call(this.parentElement?.children ?? [], this);
+      return Math.floor(index / perRow) * 44;
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("「最近」が 1 行に満たなければ、残りを定番の絵文字で埋める（もう出ているものは重ねない）", () => {
+    wrapAt(5);
+    open();
+    expect(cells("最近")).toEqual(["🔥", "👍", "❤️", "😂", "🎉"]);
+  });
+
+  it("使った絵文字が無ければ、見出しは「定番」で定番だけを 1 行", () => {
+    localStorage.removeItem(RECENT_EMOJIS_KEY);
+    wrapAt(4);
+    open();
+    expect(sectionTitles()).toEqual(["定番", "カスタム絵文字", "表情"]);
+    expect(cells("定番")).toEqual(["👍", "❤️", "😂", "🎉"]);
+  });
+
+  it("「最近」は 3 行まで。2 行以上あれば定番で埋めない", () => {
+    const recent = Array.from({ length: 20 }, (_, i) => ({
+      content: `:r${i}:`,
+      imageUrl: `https://e/r${i}.png`,
+      lastUsed: unixNow() - i,
+      uses: 1,
+    }));
+    localStorage.setItem(RECENT_EMOJIS_KEY, JSON.stringify(recent));
+    wrapAt(4);
+    open();
+    expect(cells("最近")).toEqual(recent.slice(0, 12).map((r) => r.content));
+  });
+
+  it("定番を選ぶと onPick(文字, null) して閉じる", async () => {
+    wrapAt(5);
+    const { onPick, onClose } = open();
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "最近" })).getByRole("button", { name: "👍" }),
+    );
+    expect(onPick).toHaveBeenCalledWith("👍", null);
+    expect(onClose).toHaveBeenCalled();
+  });
+});
+
+it("カスタム絵文字は絵文字リスト（kind:10030）の順。並べ替えない（#1050）", async () => {
+  const set = finalizeEvent(
+    {
+      kind: 30030,
+      created_at: unixNow(),
+      tags: [
+        ["d", "cats"],
+        ["emoji", "neko", "https://e/neko.png"],
+        ["emoji", "mike", "https://e/mike.png"],
+      ],
+      content: "",
+    },
+    meKey,
+  );
+  eventStore.add(set);
+  eventStore.add(
+    finalizeEvent(
+      {
+        kind: 10030,
+        created_at: unixNow() + 10,
+        tags: [
+          ["emoji", "zebra", "https://e/zebra.png"],
+          ["a", `30030:${getPublicKey(meKey)}:cats`],
+          ["emoji", "apple", "https://e/apple.png"],
+        ],
+        content: "",
+      },
+      meKey,
+    ),
+  );
+  open();
+  const region = await screen.findByRole("region", { name: "カスタム絵文字" });
+  await waitFor(() =>
+    expect(
+      within(region)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual([":zebra:", ":neko:", ":mike:", ":apple:"]),
+  );
+});
+
 it("タブを切り替えると、そのカテゴリのグリッドに変わる", async () => {
   const user = userEvent.setup();
   open();
