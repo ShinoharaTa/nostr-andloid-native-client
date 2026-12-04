@@ -8,12 +8,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddReaction
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -38,6 +42,7 @@ import app.nostrdeck.model.CustomEmoji
 import app.nostrdeck.model.NoteUi
 import app.nostrdeck.theme.DeckColors
 import app.nostrdeck.theme.DeckDensity
+import app.nostrdeck.theme.DeckDimens
 import app.nostrdeck.theme.DeckRadius
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
@@ -200,22 +205,26 @@ internal fun ReactionEmojiDialog(display: String, imageUrl: String?, onDismiss: 
                         Spacer(Modifier.height(DeckSpace.Sm))
                         Text(stringResource(message), color = DeckColors.Warn, fontSize = DeckType.Caption, textAlign = TextAlign.Center)
                     }
+                    // もう使える絵文字は、押せないボタンではなく状態として出す（「閉じる」と並ぶとボタンに見えるため）
+                    if (done && shortcode != null) {
+                        Spacer(Modifier.height(DeckSpace.Sm))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Check, null, tint = DeckColors.Text2, modifier = Modifier.size(DeckDimens.IconSm))
+                            Spacer(Modifier.width(DeckSpace.Xs))
+                            Text(stringResource(Res.string.reaction_emoji_added), color = DeckColors.Text2, fontSize = DeckType.Caption)
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
-            if (shortcode != null && imageUrl != null && repo != null) {
+            // 追加済みのときはボタンを出さない（本文に「✓ 追加済み」と出す）
+            if (shortcode != null && imageUrl != null && repo != null && !done) {
                 DeckScaled {
                     DeckTextButton(
-                        stringResource(
-                            when {
-                                done -> Res.string.reaction_emoji_added
-                                saving -> Res.string.reaction_emoji_adding
-                                else -> Res.string.reaction_emoji_add
-                            },
-                        ),
+                        stringResource(if (saving) Res.string.reaction_emoji_adding else Res.string.reaction_emoji_add),
                         onClick = {
-                            if (done || saving) return@DeckTextButton
+                            if (saving) return@DeckTextButton
                             saving = true
                             result = null
                             // 追加はリポジトリのスコープで走らせる（ダイアログを閉じても止めない）。ここでは結果を待つだけ
@@ -225,7 +234,7 @@ internal fun ReactionEmojiDialog(display: String, imageUrl: String?, onDismiss: 
                                 saving = false
                             }
                         },
-                        color = if (done || saving) DeckColors.Text3 else DeckColors.Text,
+                        color = if (saving) DeckColors.Text3 else DeckColors.Text,
                     )
                 }
             }
