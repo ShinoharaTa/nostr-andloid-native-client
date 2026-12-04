@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { markProxyBlocked, originOf, proxiedEmoji } from "../../lib/imageProxy";
+import { markProxyBlocked, originOf, proxied, proxiedEmoji } from "../../lib/imageProxy";
 import styles from "./ReactionDisplay.module.css";
 
 /**
@@ -7,8 +7,25 @@ import styles from "./ReactionDisplay.module.css";
  *  - カスタム絵文字は高さ固定・幅は縦横比どおり（横長はそのまま。行に収まらなければ縮む）
  *  - 文字は、絵文字や 1〜2 文字（「草」など）なら大きく 1 行、文字数のあるもの（「ありがとう」など）は本文に近い大きさで 3 行まで
  */
-export function ReactionDisplay({ display, imageUrl }: { display: string; imageUrl: string | null }) {
-  if (imageUrl !== null) return <ReactionImage key={imageUrl} url={imageUrl} text={display} />;
+export function ReactionDisplay({
+  display,
+  imageUrl,
+  proxyHeight,
+}: {
+  display: string;
+  imageUrl: string | null;
+  /** [#1071] カスタム絵文字をプロキシで取る高さ（px）。拡大表示で粗くならないよう大きめに取る。既定は proxiedEmoji の高さ */
+  proxyHeight?: number;
+}) {
+  if (imageUrl !== null)
+    return (
+      <ReactionImage
+        key={`${imageUrl} ${proxyHeight}`}
+        url={imageUrl}
+        text={display}
+        proxyHeight={proxyHeight}
+      />
+    );
   return <ReactionText text={display} />;
 }
 
@@ -22,8 +39,10 @@ function ReactionText({ text }: { text: string }) {
 }
 
 /** カスタム絵文字の画像。プロキシが読めなければ元 URL で 1 度だけ取り直し、それも読めなければ :code: の文字 */
-function ReactionImage({ url, text }: { url: string; text: string }) {
-  const [src, setSrc] = useState<string | null>(() => proxiedEmoji(url, 80));
+function ReactionImage({ url, text, proxyHeight }: { url: string; text: string; proxyHeight?: number }) {
+  const [src, setSrc] = useState<string | null>(() =>
+    proxyHeight === undefined ? proxiedEmoji(url, 80) : proxied(url, 600, 80, true, proxyHeight),
+  );
   if (!src) return <ReactionText text={text} />;
 
   function onError() {

@@ -1,0 +1,57 @@
+/* [#1071] 通知欄のリアクション絵文字（押すと拡大）。大きさはタイムラインと同じ（2 倍にする案は大きすぎたのでやめた）。
+   絵文字が小さいぶん、押せる範囲は右のアクション（--action-size）と同じ大きさまで広げる。
+   アクションと同じ高さなので、行の高さは変わらない */
+.trigger {
+  display: block;
+  min-width: var(--action-size);
+  min-height: var(--action-size);
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: zoom-in;
+}
+
+/* [#1071] 拡大ダイアログ（タイムラインの 4 倍。文字数のあるものは見出しの大きさで全文） */
+.enlarged {
+  --reaction-size: calc(var(--type-emoji-lg) * 4);
+  --reaction-wordy-size: var(--type-title);
+  --reaction-wordy-lines: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  text-align: center;
+}
+
+.shortcode {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--type-sub);
+  overflow-wrap: anywhere;
+}
+
+.error {
+  margin: 0;
+  color: var(--warn);
+  font-size: var(--type-caption);
+}
+
+/* [#1071] もう使える絵文字の「✓ 追加済み」（ボタンではなく状態として出す） */
+.added {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--type-caption);
+}
+
+.addedIcon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}

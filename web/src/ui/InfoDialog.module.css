@@ -67,9 +67,16 @@
   overflow-y: auto;
 }
 
+/* 見出しの無いダイアログ（拡大表示など）は本文から始める */
+.bodyOnly {
+  margin-top: 0;
+}
+
+/* 狭い画面で 2 つのボタンが並ばなければ、ラベルを折らずにボタンごと次の行へ送る */
 .buttons {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--sp-2);
   margin-top: var(--sp-5);
@@ -85,6 +92,7 @@
   font: inherit;
   font-size: var(--type-body);
   font-weight: var(--w-link);
+  white-space: nowrap;
   cursor: pointer;
 }
 
