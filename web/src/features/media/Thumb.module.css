@@ -35,6 +35,11 @@
   object-fit: cover;
 }
 
+/* [#1069] 1 枚表示は切り抜かない */
+.contain {
+  object-fit: contain;
+}
+
 /* 原 URL でも読めなかった（blurhash があればそれ、無ければ Surface2 の箱が残る） */
 .hidden {
   display: none;

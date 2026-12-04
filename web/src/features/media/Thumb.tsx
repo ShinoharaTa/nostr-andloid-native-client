@@ -23,6 +23,10 @@ type Props = {
   total: number;
   onOpen: (index: number) => void;
   className?: string;
+  /** [#1069] 切り抜かず全体を出す（1 枚表示） */
+  contain?: boolean;
+  /** [#1069] 読み込めた画像の大きさ。1 枚表示で dim が無いときに枠を決め直すのに使う */
+  onSize?: (width: number, height: number) => void;
 };
 
 /**
@@ -30,7 +34,7 @@ type Props = {
  * blurhash があれば読み込み中 / 失敗時の下敷きにし、読み込めたらフェードで消す。
  * データセーバー中はアニメーション（GIF / アニメ WebP）を先頭フレームだけにする。
  */
-export function Thumb({ item, proxyWidth, index, total, onOpen, className }: Props) {
+export function Thumb({ item, proxyWidth, index, total, onOpen, className, contain, onSize }: Props) {
   const t = useT();
   const [src, setSrc] = useState<string | null>(() =>
     /^https?:\/\//i.test(item.url) ? proxied(item.url, proxyWidth, 75, !isDataSaver()) : null,
@@ -61,14 +65,20 @@ export function Thumb({ item, proxyWidth, index, total, onOpen, className }: Pro
       )}
       {src && (
         <img
-          className={failed ? `${styles.img} ${styles.hidden}` : styles.img}
+          className={[styles.img, contain && styles.contain, failed && styles.hidden]
+            .filter(Boolean)
+            .join(" ")}
           src={src}
           alt={item.alt ?? ""}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           draggable={false}
-          onLoad={() => setLoaded(true)}
+          onLoad={(e) => {
+            setLoaded(true);
+            const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+            if (onSize && w > 0 && h > 0) onSize(w, h);
+          }}
           onError={onError}
         />
       )}

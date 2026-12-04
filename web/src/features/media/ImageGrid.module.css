@@ -1,12 +1,19 @@
 /* ネイティブの NoteImages.kt（1 枚 / グリッド / カルーセル） */
 
-/* 1 枚。dim があれば style の aspect-ratio で高さを決める */
+/*
+ * [#1069] 1 枚。--ratio（幅 / 高さ）どおりの枠に全体を出す。幅は全幅まで、高さは 420px まで（ImageGrid.tsx の SINGLE_MAX_HEIGHT）。
+ * 縦長は高さ 420 に合わせて幅が細くなり、左に寄る。極端に細い・平たい画像も各辺 64px より小さくしない（はみ出た分は余白）。
+ */
 .one {
-  width: 100%;
+  width: min(100%, max(64px, calc(420px * var(--ratio, 1))));
+  aspect-ratio: var(--ratio, auto);
+  min-height: 64px;
+  max-height: 420px;
 }
 
-/* dim の無い 1 枚（NoteImages.kt の height(200.dp)） */
+/* 縦横比がまだ分からない 1 枚（dim が無く、読み込み前）。NoteImages.kt の height(200.dp) */
 .single {
+  width: 100%;
   height: 200px;
 }
 
