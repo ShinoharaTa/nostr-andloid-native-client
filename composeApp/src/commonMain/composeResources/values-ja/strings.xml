@@ -218,6 +218,10 @@
     <string name="status_place_desc">「ステータスを更新」をどこから開くかを選びます。「自分のアイコンのメニュー」にすると、ボタンを出さず、自分のアイコンを押して開くメニューに項目を出します。</string>
     <string name="status_place_button">投稿ボタンの上</string>
     <string name="status_place_menu">自分のアイコンのメニュー</string>
+    <string name="single_nav_title">シングルカラムのナビゲーション</string>
+    <string name="single_nav_desc">幅の広いスマホ（440dp 以上）では、シングルカラムのときナビゲーションを左に出します。「下のバー」にすると、幅に関係なく下に出します。</string>
+    <string name="single_nav_auto">幅に合わせる</string>
+    <string name="single_nav_bottom">下のバー</string>
     <string name="status_edit_desc">プロフィールやステータスのカラムに出る、ひとことです。公開されます。</string>
     <string name="status_edit_placeholder">いま何してる？</string>
     <string name="status_edit_expiry">期限</string>
