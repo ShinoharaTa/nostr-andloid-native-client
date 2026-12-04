@@ -32,6 +32,7 @@ import {
   notificationSnippet,
   targetPointerOf,
 } from "./notificationModel";
+import { NotificationReactionEmoji } from "./ReactionEmojiDialog";
 
 /**
  * 種別マーク（ネイティブの kindIcon）。[#878] リアクションも ♡ のアイコン（絵文字は本体の 1 行）。
@@ -62,7 +63,14 @@ const KIND_ICON: Record<NotificationKind, typeof ReplyIcon> = {
  * 見出しは相手と時刻、本体は件数と「Yo を返す」（返したあとは「✓ 返しました」）。引用カードは無く、行を押すと相手のプロフィール。
  * プロフィール（kind:0）へのリアクションも引用カードを出さない（プロフィールの JSON がそのまま出ていた）。
  */
-export const NotificationRow = memo(function NotificationRow({ item }: { item: NotificationItem }) {
+export const NotificationRow = memo(function NotificationRow({
+  item,
+  enlargeReaction = false,
+}: {
+  item: NotificationItem;
+  /** [#1071] 通知欄ではリアクション絵文字を押すと拡大する。フォロー中カラムに混ざる通知は今までどおり（押すと行が開く） */
+  enlargeReaction?: boolean;
+}) {
   const t = useT();
   const isReply = item.kind === "reply" || item.kind === "mention";
   // [#1025] Yo の行の状態（まだ返していない = 設定の見た目 / 返したあと = done）。Yo でなければ null
@@ -139,7 +147,7 @@ export const NotificationRow = memo(function NotificationRow({ item }: { item: N
         yoState && <YoNoticeBody item={item} state={yoState} />
       ) : (
         <>
-          {item.kind === "reaction" && <ReactionLine item={item} />}
+          {item.kind === "reaction" && <ReactionLine item={item} enlarge={enlargeReaction} />}
           {targetIsProfile && <p className={styles.toProfile}>{t("notif_reaction_to_profile")}</p>}
           {targetReaction && (
             <YourReactionLine display={targetReaction.display} imageUrl={targetReaction.imageUrl} />
@@ -204,12 +212,16 @@ function reactionOf(item: NotificationItem): { display: string; imageUrl: string
  * [#878] リアクションの絵文字の行（ネイティブ NoticeRow の REACTION）。左に絵文字、右端にそのリアクション（kind:7）への
  * 操作（リポスト・既定リアクション・絵文字）。リアクションのイベントが無ければ操作は出さない。
  */
-function ReactionLine({ item }: { item: NotificationItem }) {
+function ReactionLine({ item, enlarge }: { item: NotificationItem; enlarge: boolean }) {
   const { display, imageUrl } = reactionOf(item);
   return (
     <div className={styles.reactionLine}>
       <div className={styles.reactionEmoji}>
-        <ReactionDisplay display={display} imageUrl={imageUrl} />
+        {enlarge ? (
+          <NotificationReactionEmoji display={display} imageUrl={imageUrl} />
+        ) : (
+          <ReactionDisplay display={display} imageUrl={imageUrl} />
+        )}
       </div>
       {item.event && <ReactionEventActions event={item.event} />}
     </div>
