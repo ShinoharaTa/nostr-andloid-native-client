@@ -435,7 +435,8 @@ fun NoticeRow(
                 // 右にそのリアクションへの操作（リポスト・リアクション）を出す。
                 if (n.kind == NotificationKind.REACTION) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { ReactionDisplay(n.reaction ?: "❤️", n.reactionImageUrl) }
+                        // [#1071] 通知欄の絵文字は 2 倍。押すと拡大（カスタム絵文字は自分のリストに追加できる）
+                        Box(Modifier.weight(1f)) { NotificationReactionEmoji(n.reaction ?: "❤️", n.reactionImageUrl) }
                         n.reactionNote?.let { rn -> ReactionEventActions(rn, onQuote = onQuote?.let { cb -> { cb(rn) } }) }
                     }
                     Spacer(Modifier.size(DeckDensity.NoteGap))
