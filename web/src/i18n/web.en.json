@@ -383,5 +383,9 @@
   "web_zap_other_wallets": "Open in another wallet",
   "web_zap_other_wallets_hint": "Pick a wallet you have installed (others won’t open).",
   "web_zap_qr_title": "Scan this with a wallet on your phone",
-  "web_zap_qr_enlarge": "Show larger QR"
+  "web_zap_qr_enlarge": "Show larger QR",
+  "web_reaction_emoji_enlarge": "Enlarge %1$s",
+  "web_reaction_emoji_add": "Add to my emoji list",
+  "web_reaction_emoji_adding": "Adding…",
+  "web_reaction_emoji_added": "Added"
 }

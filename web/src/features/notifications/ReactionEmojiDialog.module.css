@@ -1,0 +1,39 @@
+/* [#1071] 通知欄のリアクション絵文字（タイムラインの 2 倍）。押せる範囲は絵文字の大きさだけ */
+.trigger {
+  --reaction-size: calc(var(--type-emoji-lg) * 2);
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: zoom-in;
+}
+
+/* [#1071] 拡大ダイアログ（タイムラインの 4 倍。文字数のあるものは見出しの大きさで全文） */
+.enlarged {
+  --reaction-size: calc(var(--type-emoji-lg) * 4);
+  --reaction-wordy-size: var(--type-title);
+  --reaction-wordy-lines: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  text-align: center;
+}
+
+.shortcode {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--type-sub);
+  overflow-wrap: anywhere;
+}
+
+.error {
+  margin: 0;
+  color: var(--warn);
+  font-size: var(--type-caption);
+}

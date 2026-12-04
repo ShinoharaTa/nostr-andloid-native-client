@@ -15,6 +15,7 @@ import { useFollowingOnlyFilter } from "./followingOnly";
 import styles from "./NotificationList.module.css";
 import { NotificationRow } from "./NotificationRow";
 import { notificationsFrom, withDmNotices } from "./notificationModel";
+import { ReactionEmojiDialogHost } from "./ReactionEmojiDialog";
 import { useDmNotices } from "./useDmNotices";
 
 // 先頭から 40px 以内なら「先頭にいる」とみなす（Timeline と同じ）
@@ -81,26 +82,29 @@ export function NotificationList({
   return (
     <div className={styles.root}>
       <PullToRefreshIndicator progress={progress} refreshing={refreshing} />
-      <Virtuoso
-        ref={list}
-        className={styles.list}
-        scrollerRef={scrollerRef}
-        data={items}
-        computeItemKey={(_, item) => item.id}
-        atTopThreshold={AT_TOP_THRESHOLD}
-        atTopStateChange={(value) => {
-          atTopRef.current = value;
-        }}
-        rangeChanged={(range: ListRange) => {
-          topRow.current = range.startIndex;
-        }}
-        itemsRendered={onItemsRendered}
-        itemContent={(index, item) => (
-          <KbRow index={index}>
-            <NotificationRow item={item} />
-          </KbRow>
-        )}
-      />
+      {/* [#1071] リアクション絵文字の拡大ダイアログは行の外で描く（行が描画範囲から外れても閉じない） */}
+      <ReactionEmojiDialogHost>
+        <Virtuoso
+          ref={list}
+          className={styles.list}
+          scrollerRef={scrollerRef}
+          data={items}
+          computeItemKey={(_, item) => item.id}
+          atTopThreshold={AT_TOP_THRESHOLD}
+          atTopStateChange={(value) => {
+            atTopRef.current = value;
+          }}
+          rangeChanged={(range: ListRange) => {
+            topRow.current = range.startIndex;
+          }}
+          itemsRendered={onItemsRendered}
+          itemContent={(index, item) => (
+            <KbRow index={index}>
+              <NotificationRow item={item} largeReaction />
+            </KbRow>
+          )}
+        />
+      </ReactionEmojiDialogHost>
     </div>
   );
 }
