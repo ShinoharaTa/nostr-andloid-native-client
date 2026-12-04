@@ -285,6 +285,7 @@
     <string name="cat_reposts_of_me">自分へのリポスト</string>
     <string name="cat_my_reactions">自分がしたリアクション</string>
     <string name="cat_dms">未読のメッセージ</string>
+    <string name="notif_following_only">フォロー中のみ</string>
     <string name="col_dm_show_others">フォローしていない人の DM も出す</string>
     <string name="cat_public_chat">パブリックチャットの発言</string>
     <string name="feed_chat_in_channel_fmt">#%1$s で発言</string>
@@ -1064,6 +1065,8 @@
     <string name="nick_removed">ニックネームを消しました</string>
     <string name="nick_unsupported">この署名方法では、ニックネームを保存できません（暗号化に対応していません）</string>
     <string name="nick_failed">ニックネームを保存できませんでした。通信状態を確認して、もう一度試してください。</string>
+    <!-- [#1067] 「フォロー中のみ」で 0 件 -->
+    <string name="notif_empty_following_only">フォロー中の人からの通知はありません</string>
     <!-- [#1071] 通知欄のリアクション絵文字の拡大 -->
     <string name="reaction_emoji_enlarge">絵文字を拡大</string>
     <string name="reaction_emoji_add">絵文字リストに追加</string>

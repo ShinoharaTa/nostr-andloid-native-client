@@ -289,6 +289,7 @@
     <string name="cat_reposts_of_me">Reposts of your posts</string>
     <string name="cat_my_reactions">Your reactions</string>
     <string name="cat_dms">Unread messages</string>
+    <string name="notif_following_only">Following only</string>
     <string name="col_dm_show_others">Show messages from people you don’t follow</string>
     <string name="cat_public_chat">Public chat messages</string>
     <string name="feed_chat_in_channel_fmt">Posted in #%1$s</string>
@@ -1068,6 +1069,8 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="nick_removed">Nickname removed</string>
     <string name="nick_unsupported">This sign-in method can’t save nicknames (it doesn’t support encryption)</string>
     <string name="nick_failed">Couldn’t save the nickname. Check your connection and try again.</string>
+    <!-- [#1067] 「フォロー中のみ」で 0 件 -->
+    <string name="notif_empty_following_only">No notifications from people you follow</string>
     <!-- [#1071] 通知欄のリアクション絵文字の拡大 -->
     <string name="reaction_emoji_enlarge">Enlarge emoji</string>
     <string name="reaction_emoji_add">Add to emoji list</string>
