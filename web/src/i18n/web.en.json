@@ -193,6 +193,7 @@
   "web_note_actions_label": "Actions",
   "web_note_loading_original": "Loading the original post…",
   "web_note_unfollow_text": "You’ll unfollow %1$s.",
+  "web_notif_following_only": "Following only",
   "web_notfound_text": "There’s no page for this URL",
   "web_notfound_title": "Page not found",
   "web_notif_reaction_mark": "Reaction %1$s",

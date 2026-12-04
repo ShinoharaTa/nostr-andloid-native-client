@@ -6,6 +6,7 @@ import { SingleColumnPane } from "../../ui/SingleColumnPane";
 import { NOTIFICATIONS_SCREEN_SCROLL_ID } from "../deck/columnScroll";
 import { useColumnFeed } from "../deck/useColumnFeed";
 import { YoHeaderPill } from "../yo/YoHeaderPill";
+import { FollowingOnlyChip } from "./followingOnly";
 import { NotificationList } from "./NotificationList";
 import styles from "./NotificationsScreen.module.css";
 
@@ -35,7 +36,12 @@ export function NotificationsScreen() {
         title={t("nav_notifications")}
         subtitle={t("notif_subtitle")}
         icon={<Icon name="notifications" size="lg" />}
-        trailing={<YoHeaderPill events={events} />}
+        trailing={
+          <>
+            <FollowingOnlyChip columnId={NOTIFICATIONS_SCREEN_SPEC.id} />
+            <YoHeaderPill events={events} columnId={NOTIFICATIONS_SCREEN_SPEC.id} />
+          </>
+        }
       />
       <hr className={styles.divider} />
       <div className={styles.body}>

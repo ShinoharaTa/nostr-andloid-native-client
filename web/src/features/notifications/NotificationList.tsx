@@ -11,6 +11,7 @@ import { usePullToRefresh } from "../../ui/usePullToRefresh";
 import { registerColumnScroll } from "../deck/columnScroll";
 import { KbRow, useKbColumnId, useKbList } from "../keyboard/KbList";
 import { useScrollToTop } from "../timeline/useScrollToTop";
+import { useFollowingOnlyFilter } from "./followingOnly";
 import styles from "./NotificationList.module.css";
 import { NotificationRow } from "./NotificationRow";
 import { notificationsFrom, withDmNotices } from "./notificationModel";
@@ -46,10 +47,12 @@ export function NotificationList({
   const dms = useDmNotices(me !== null, revealed);
   // [#1025] 自分の kind:7（送った Yo から、Yo の行の「返しました」を決める）
   const myReactions = use$(() => (me ? eventStore.timeline({ kinds: [7], authors: [me] }) : undefined), [me]);
-  const items = useMemo(
-    () => withDmNotices(notificationsFrom(events, me, { myReactions: myReactions ?? [] }), dms),
-    [events, me, dms, myReactions],
-  );
+  // [#1068] このカラム（通知画面）が「フォロー中のみ」なら、相手がフォロー中の人の通知だけ（DM はそのまま）
+  const { apply: followingOnly, waiting: followsWaiting } = useFollowingOnlyFilter(columnId);
+  const items = useMemo(() => {
+    const all = withDmNotices(notificationsFrom(events, me, { myReactions: myReactions ?? [] }), dms);
+    return followingOnly ? followingOnly(all) : all;
+  }, [events, me, dms, myReactions, followingOnly]);
   const list = useRef<VirtuosoHandle>(null);
   // デッキのカラムならキー操作の対象にする（通知の行は r / t / f の対象外）
   useKbList(list, items.length);
@@ -71,7 +74,7 @@ export function NotificationList({
     return (
       <div className={styles.root} ref={scrollerRef}>
         <PullToRefreshIndicator progress={progress} refreshing={refreshing} />
-        <p className={styles.empty}>{loading ? t("loading") : t("notif_empty")}</p>
+        <p className={styles.empty}>{loading || followsWaiting ? t("loading") : t("notif_empty")}</p>
       </div>
     );
   }

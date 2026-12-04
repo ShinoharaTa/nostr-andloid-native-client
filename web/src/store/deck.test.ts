@@ -284,3 +284,19 @@ describe("HomeColumnTest", () => {
     expect(homeColumnId(useDeck.getState())).toBeNull();
   });
 });
+
+it("[#1068] setNotifFollowingOnly: カラムごとに保存し、カラムを消すと設定も消す。壊れた保存値は空", async () => {
+  const { useDeck, NOTIF_FOLLOWING_ONLY_KEY, isNotifFollowingOnly, loadNotifFollowingOnly } =
+    await freshDeck();
+  useDeck.getState().setNotifFollowingOnly("c_notif", true);
+  useDeck.getState().setNotifFollowingOnly("notifications", true);
+  expect(isNotifFollowingOnly(useDeck.getState(), "c_notif")).toBe(true);
+  expect(localStorage.getItem(NOTIF_FOLLOWING_ONLY_KEY)).toBe('["c_notif","notifications"]');
+
+  useDeck.getState().removeColumn("c_notif");
+  expect(useDeck.getState().notifFollowingOnly).toEqual(["notifications"]);
+  expect(localStorage.getItem(NOTIF_FOLLOWING_ONLY_KEY)).toBe('["notifications"]');
+
+  localStorage.setItem(NOTIF_FOLLOWING_ONLY_KEY, "{broken");
+  expect(loadNotifFollowingOnly()).toEqual([]);
+});
