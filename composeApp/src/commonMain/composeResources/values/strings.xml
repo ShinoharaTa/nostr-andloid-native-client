@@ -1068,4 +1068,6 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="nick_removed">Nickname removed</string>
     <string name="nick_unsupported">This sign-in method can’t save nicknames (it doesn’t support encryption)</string>
     <string name="nick_failed">Couldn’t save the nickname. Check your connection and try again.</string>
+    <!-- [#1067] 「フォロー中のみ」で 0 件 -->
+    <string name="notif_empty_following_only">No notifications from people you follow</string>
 </resources>

@@ -1064,4 +1064,6 @@
     <string name="nick_removed">ニックネームを消しました</string>
     <string name="nick_unsupported">この署名方法では、ニックネームを保存できません（暗号化に対応していません）</string>
     <string name="nick_failed">ニックネームを保存できませんでした。通信状態を確認して、もう一度試してください。</string>
+    <!-- [#1067] 「フォロー中のみ」で 0 件 -->
+    <string name="notif_empty_following_only">フォロー中の人からの通知はありません</string>
 </resources>

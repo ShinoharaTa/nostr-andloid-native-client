@@ -116,6 +116,7 @@ fun NotificationsScreen(state: DeckState) {
         HorizontalDivider(color = DeckColors.Border)
         NotificationsBody(
             items, listState,
+            followingOnly = followingOnly,
             onNoticeClick = rememberNotificationOpener(state),  // [#837]
             onActorClick = { pk -> state.openProfile(pk) },
             // [#254] 引っ張って更新: REQ を張り直してリレーから取り直す。
@@ -235,6 +236,7 @@ fun NotificationsColumn(
         HorizontalDivider(color = DeckColors.Border)
         NotificationsBody(
             items, listState,
+            followingOnly = followingOnly,
             selectedIndex = selIdx,
             onNoticeClick = openNotice,
             onActorClick = { pk -> state.openProfile(pk) },
@@ -337,11 +339,16 @@ private fun NotificationsBody(
     onRefresh: (() -> Unit)? = null,   // [#254] 引っ張って更新
     onReply: ((NoteUi) -> Unit)? = null,   // [#876]
     onQuote: ((NoteUi) -> Unit)? = null,   // [#876]
+    // [#1067] 「フォロー中のみ」で 0 件のときは、そう分かる文言にする（フォロー一覧の復元前・フォロー 0 人でも「通知なし」に見えないように）
+    followingOnly: Boolean = false,
 ) {
     RefreshableBox(onRefresh) {
         if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(Res.string.notif_empty), color = DeckColors.Text3, fontSize = DeckType.Sub)
+                Text(
+                    stringResource(if (followingOnly) Res.string.notif_empty_following_only else Res.string.notif_empty),
+                    color = DeckColors.Text3, fontSize = DeckType.Sub,
+                )
             }
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
