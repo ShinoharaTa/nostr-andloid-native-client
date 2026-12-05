@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -17,6 +18,9 @@ import app.nostrdeck.model.Profile
 import app.nostrdeck.theme.DeckColors
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
+import nostr_deck_client.composeapp.generated.resources.Res
+import nostr_deck_client.composeapp.generated.resources.pinned_post
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * [M8-repost][#254] NIP-18 リポストのヘッダ。
@@ -43,6 +47,30 @@ fun RepostHeader(reposter: Profile, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(DeckSpace.Xs))
         Text(
             reposter.name,
+            color = DeckColors.Text3,
+            fontSize = DeckType.Label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * [#1073] プロフィールのピン留め（NIP-51 kind:10001）の投稿の上に出す 1 行。
+ * リポストのヘッダ（[RepostHeader]）と同じ「アイコン → 文言」の体裁にする。
+ */
+@Composable
+fun PinnedHeader(modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            Icons.Outlined.PushPin,
+            contentDescription = null,
+            tint = DeckColors.Text3,
+            modifier = Modifier.size(13.dp),
+        )
+        Spacer(Modifier.width(DeckSpace.Xs))
+        Text(
+            stringResource(Res.string.pinned_post),
             color = DeckColors.Text3,
             fontSize = DeckType.Label,
             maxLines = 1,
