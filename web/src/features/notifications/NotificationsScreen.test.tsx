@@ -8,6 +8,7 @@ import type { Subject } from "rxjs";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { subscribeTo } from "../../nostr/pool";
 import { useSession } from "../../signer/session";
+import { loadNotifFollowingOnly, useDeck } from "../../store/deck";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { markSeen, useDmSeen } from "../dm/dmSeen";
 import { useDm } from "../dm/dmStore";
@@ -54,6 +55,7 @@ afterEach(() => {
   useDm.getState().reset(null);
   useDmSeen.setState({ me: null, first: 0, peers: {} });
   localStorage.clear();
+  useDeck.setState({ notifFollowingOnly: [] });
 });
 
 /** 相手から未読の DM が 3 通ある状態（既読は 0 から） */
@@ -137,4 +139,19 @@ it("見出しと説明を出し、自分宛ての 6 種を 200 件で購読す�
 
   unmount();
   expect(req.observed).toBe(false);
+});
+
+it("[#1068] 見出しの「フォロー中のみ」を押すたびに切り替え、このブラウザに覚える（通知画面は notifications）", async () => {
+  const user = userEvent.setup();
+  renderScreen();
+  const chip = screen.getByRole("button", { name: "フォロー中のみ" });
+  expect(chip).toHaveAttribute("aria-pressed", "false");
+
+  await user.click(chip);
+  expect(screen.getByRole("button", { name: "フォロー中のみ" })).toHaveAttribute("aria-pressed", "true");
+  expect(loadNotifFollowingOnly()).toEqual(["notifications"]);
+
+  await user.click(screen.getByRole("button", { name: "フォロー中のみ" }));
+  expect(screen.getByRole("button", { name: "フォロー中のみ" })).toHaveAttribute("aria-pressed", "false");
+  expect(loadNotifFollowingOnly()).toEqual([]);
 });
