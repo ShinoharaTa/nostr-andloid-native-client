@@ -590,6 +590,20 @@ fun NoteItem(
                                 onClick = { moreMenu = false; clipboard(nevent) },
                             )
                         }
+                        // [#1061] フォロー中に出ているパブリックチャットの発言: そのチャットをフォロー中に出さない
+                        // （この端末だけの設定。戻すのはルームの ⋯ か、設定 > ミュート）。
+                        val chat = note.chatChannel
+                        if (chat != null && repo != null) {
+                            val hiddenMsg = stringResource(Res.string.chat_following_hidden_toast_fmt, hiddenChatLabel(chat.id, chat.name))
+                            DropdownMenuItem(
+                                text = { Text(stringResource(Res.string.chat_hide_in_following)) },
+                                onClick = {
+                                    moreMenu = false
+                                    repo.setChatHiddenFromFollowing(chat.id, chat.name, hidden = true)
+                                    toast(hiddenMsg)
+                                },
+                            )
+                        }
                         // [#351] 開発者モード ON のときだけ生JSONの導線を出す（通常利用者には出さない）。
                         val devMode by (repo?.developerModeFlow()?.collectAsState()
                             ?: remember { mutableStateOf(false) })
