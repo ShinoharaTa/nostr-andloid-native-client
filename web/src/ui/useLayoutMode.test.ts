@@ -2,12 +2,49 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { DEFAULT_THEME_PREFS, useThemePrefs } from "../features/theme/themePrefs";
 import { clearViewport, mockViewport, setViewportHover, setViewportWidth } from "../test/viewport";
+import { reloadSingleColumnNavForTest, SINGLE_COLUMN_NAV_KEY, setSingleColumnNav } from "./singleColumnNav";
 import { EXPANDED_BREAKPOINT_DP, prefersReducedMotion, scrollBehavior, useLayoutMode } from "./useLayoutMode";
 
 afterEach(() => {
   // uiScale を戻す購読の再評価が matchMedia を使うため、外す前に戻す
   useThemePrefs.setState(DEFAULT_THEME_PREFS);
   clearViewport();
+  localStorage.removeItem(SINGLE_COLUMN_NAV_KEY);
+  reloadSingleColumnNavForTest();
+});
+
+it("[#1058]「下のバー」なら、rail になる幅・端末でも compact。マルチカラムは変えない", () => {
+  setSingleColumnNav("bottom");
+  // マウスのある端末の狭いウィンドウ
+  mockViewport(500, { hover: true });
+  expect(renderHook(() => useLayoutMode()).result.current).toBe("compact");
+  // タブレット縦（タッチ端末・600px 以上）
+  mockViewport(768, { hover: false });
+  expect(renderHook(() => useLayoutMode()).result.current).toBe("compact");
+  // 2 カラム入る幅は今までどおり
+  mockViewport(1200, { hover: true });
+  expect(renderHook(() => useLayoutMode()).result.current).toBe("expanded");
+});
+
+it("[#1058] 設定を切り替えると、その場でレイアウトが変わる", () => {
+  mockViewport(800, { hover: true });
+  const { result } = renderHook(() => useLayoutMode());
+  expect(result.current).toBe("rail");
+  act(() => setSingleColumnNav("bottom"));
+  expect(result.current).toBe("compact");
+  act(() => setSingleColumnNav("auto"));
+  expect(result.current).toBe("rail");
+});
+
+it("[#1058] 設定は保存し、読み直しても同じ。壊れた値は既定（幅に合わせる）", () => {
+  setSingleColumnNav("bottom");
+  expect(localStorage.getItem(SINGLE_COLUMN_NAV_KEY)).toBe("bottom");
+  reloadSingleColumnNavForTest();
+  mockViewport(800, { hover: true });
+  expect(renderHook(() => useLayoutMode()).result.current).toBe("compact");
+  localStorage.setItem(SINGLE_COLUMN_NAV_KEY, "sideways");
+  reloadSingleColumnNavForTest();
+  expect(renderHook(() => useLayoutMode()).result.current).toBe("rail");
 });
 
 it("[#661] 390px はタッチ端末なら compact", () => {
