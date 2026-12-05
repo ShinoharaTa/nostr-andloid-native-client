@@ -41,6 +41,7 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,6 +82,9 @@ import app.nostrdeck.theme.DeckDimens
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import nostr_deck_client.composeapp.generated.resources.Res
+import nostr_deck_client.composeapp.generated.resources.notif_following_only
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * Deck の本体。レイアウトは [isCompact]（= ウィンドウ幅）で分岐：
@@ -442,8 +446,18 @@ private fun CompactTab(
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         if (active) {
+            val menu = rememberColumnMenuActions(spec, state)
+            // [#1067] 「フォロー中のみ」で絞っているあいだは、タブに印を出す。シングルカラムでは切り替えが ⋯ の中に
+            // あり、メニューを閉じると絞っていることが分からなくなるため。
+            if (menu.notifFollowingOnly == true) {
+                Spacer(Modifier.width(DeckSpace.Xs))
+                Icon(
+                    Icons.Outlined.FilterList, contentDescription = stringResource(Res.string.notif_following_only),
+                    tint = DeckColors.Accent, modifier = Modifier.size(DeckDimens.IconSm),
+                )
+            }
             Spacer(Modifier.width(DeckSpace.Xs))
-            ColumnMenuButton(rememberColumnMenuActions(spec, state))
+            ColumnMenuButton(menu)
         }
     }
 }
@@ -475,6 +489,8 @@ fun rememberColumnMenuActions(spec: ColumnSpec, state: DeckState): ColumnMenuAct
     val hiddenCategories = if (isFollowing && repoForMenu != null)
         repoForMenu.columnHiddenCategoriesFlow().collectAsState().value[spec.id].orEmpty() else emptySet()
     val dmShowOthers = if (isDm && repoForMenu != null) repoForMenu.dmShowOthersColumns().collectAsState().value else emptySet()
+    val isNotif = spec.kind == ColumnKind.NOTIFICATIONS
+    val notifFollowingOnly = if (isNotif && repoForMenu != null) spec.id in repoForMenu.notifFollowingOnlyColumns().collectAsState().value else false
     // [#421] ルームのカラムだけ「参加する／参加をやめる」を出す。
     val joinItem = if (spec.kind == ColumnKind.CHANNEL_ROOM) rememberChannelJoinItem(spec.filter.channelId) else null
     // [#1061] ルームのカラムだけ「フォロー中に出さない／出す」を出す。
@@ -504,6 +520,10 @@ fun rememberColumnMenuActions(spec: ColumnSpec, state: DeckState): ColumnMenuAct
         dmShowOthers = if (isDm && repoForMenu != null) spec.id in dmShowOthers else null,
         onToggleDmShowOthers = if (isDm && repoForMenu != null)
             ({ repoForMenu.setColumnDmShowOthers(spec.id, spec.id !in dmShowOthers) }) else null,
+        // [#1067] 通知カラムだけ「フォロー中のみ」（見出しのチップと同じ切り替え）。
+        notifFollowingOnly = if (isNotif && repoForMenu != null) notifFollowingOnly else null,
+        onToggleNotifFollowingOnly = if (isNotif && repoForMenu != null)
+            ({ repoForMenu.setNotifFollowingOnly(spec.id, !notifFollowingOnly) }) else null,
     )
 }
 

@@ -532,6 +532,10 @@ class EventRepository(
         dmShowOthersFlow.value = q.settingsByPrefix(DM_SHOW_OTHERS_PREFIX).executeAsList()
             .filter { it.value_ == "1" }
             .map { it.key.removePrefix(DM_SHOW_OTHERS_PREFIX) }.toSet()
+        // [#1067] 通知カラム別「フォロー中のみ」を KV から復元。
+        notifFollowingOnlyFlow.value = q.settingsByPrefix(NOTIF_FOLLOWING_ONLY_PREFIX).executeAsList()
+            .filter { it.value_ == "1" }
+            .map { it.key.removePrefix(NOTIF_FOLLOWING_ONLY_PREFIX) }.toSet()
         // [M18] カラム別「非表示にする通知系カテゴリ」を KV から復元。
         loadHiddenCategories()
         // [#10] カラム別の幅を KV から復元。
@@ -4652,6 +4656,17 @@ class EventRepository(
     }
 
     // [#970] DM カラムで「フォローしていない人の DM（その他）も出す」カラムの集合。KV 永続。既定は出さない。
+    /**
+     * [#1067] 「フォロー中のみ」にしている通知カラムの id（下タブの通知画面は [NOTIFICATIONS_SCREEN_ID]）。
+     * 相手がフォロー中の人の通知だけを出す（DM は除かない）。この端末だけの設定。
+     */
+    private val notifFollowingOnlyFlow = MutableStateFlow<Set<String>>(emptySet())
+    fun notifFollowingOnlyColumns(): StateFlow<Set<String>> = notifFollowingOnlyFlow
+    fun setNotifFollowingOnly(columnId: String, on: Boolean) {
+        notifFollowingOnlyFlow.update { if (on) it + columnId else it - columnId }
+        putSettingAsync(NOTIF_FOLLOWING_ONLY_PREFIX + columnId, if (on) "1" else "0")
+    }
+
     private val dmShowOthersFlow = MutableStateFlow<Set<String>>(emptySet())
     fun dmShowOthersColumns(): StateFlow<Set<String>> = dmShowOthersFlow
     fun setColumnDmShowOthers(columnId: String, show: Boolean) {
@@ -7754,6 +7769,10 @@ class EventRepository(
 
         /** [#970] DM カラム別「フォローしていない人の DM も出す」設定の KV キー接頭辞。 */
         const val DM_SHOW_OTHERS_PREFIX = "col_dm_show_others:"
+        /** [#1067] 通知カラム別「フォロー中のみ」（"1"/"0"）。 */
+        const val NOTIF_FOLLOWING_ONLY_PREFIX = "col_notif_following_only:"
+        /** [#1067] 下タブの通知画面（カラムではない）の「フォロー中のみ」の置き場所の id。 */
+        const val NOTIFICATIONS_SCREEN_ID = "notifications"
 
         /** [M18] フォロー中カラム別「非表示にする通知系カテゴリ」の KV キー接頭辞（カンマ区切り）。 */
         const val FEED_CAT_HIDDEN_PREFIX = "col_feedcat_hidden:"
