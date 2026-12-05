@@ -344,3 +344,18 @@ data class ThemeEntry(
         }
     }
 }
+
+/**
+ * [#1057] シングルカラム（幅 600dp 未満）のときのナビゲーションの置き場所。
+ *  - [AUTO]: 幅に合わせる（既定。幅 440dp 以上は左のレール、それ未満は下のバー。#332）
+ *  - [BOTTOM]: 幅に関係なく下のバー（大きめのスマホでも、ふつうのスマホのレイアウトにする）
+ * マルチカラム（600dp 以上）には関係しない。
+ */
+enum class SingleColumnNav(val id: String) {
+    AUTO("auto"),
+    BOTTOM("bottom");
+
+    companion object {
+        fun fromId(id: String?): SingleColumnNav = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}

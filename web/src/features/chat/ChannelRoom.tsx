@@ -65,6 +65,7 @@ import { ChannelIcon } from "./ChannelList";
 import styles from "./ChannelRoom.module.css";
 import { ChatComposer } from "./ChatComposer";
 import { replyParentIdOf } from "./chatMessage";
+import { toggleChatHiddenWithToast, useIsChatHidden } from "./hiddenChats";
 import { useChannelJoin } from "./useChannelJoin";
 import { useChannelRoom } from "./useChannelRoom";
 
@@ -277,6 +278,13 @@ export function RoomHeader({
 }) {
   const t = useT();
   const joinAction = useChannelJoin(channelId);
+  // [#1062] フォロー中のタイムラインに出さない／出す（このブラウザだけの設定。ログインしていなくても切り替えられる）
+  const hiddenFromFollowing = useIsChatHidden(channelId);
+  const followingEntry: MenuEntry = {
+    type: "item",
+    label: hiddenFromFollowing ? t("web_chat_following_show") : t("web_chat_following_hide"),
+    onSelect: () => toggleChatHiddenWithToast(channelId, title, !hiddenFromFollowing),
+  };
   return (
     <header className={styles.header}>
       {onBack && (
@@ -289,15 +297,18 @@ export function RoomHeader({
         <h2 className={styles.headerTitle}>{title}</h2>
         {subtitle !== "" && <span className={styles.headerSubtitle}>{subtitle}</span>}
       </span>
-      {joinAction && (
-        <MenuButton
-          label={t("col_menu")}
-          triggerClassName={`${styles.back} ${styles.more}`}
-          entries={[{ type: "item", label: joinAction.label, onSelect: joinAction.onSelect }]}
-        >
-          <MoreHorizIcon className={styles.backIcon} />
-        </MenuButton>
-      )}
+      <MenuButton
+        label={t("col_menu")}
+        triggerClassName={`${styles.back} ${styles.more}`}
+        entries={[
+          ...(joinAction
+            ? [{ type: "item", label: joinAction.label, onSelect: joinAction.onSelect } satisfies MenuEntry]
+            : []),
+          followingEntry,
+        ]}
+      >
+        <MoreHorizIcon className={styles.backIcon} />
+      </MenuButton>
       {onClose && (
         <button type="button" className={styles.back} aria-label={t("web_chat_deselect")} onClick={onClose}>
           <CloseIcon className={styles.backIcon} />

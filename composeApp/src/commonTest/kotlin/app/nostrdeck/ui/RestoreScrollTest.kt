@@ -32,10 +32,10 @@ class RestoreScrollTest {
     }
 
     @Test
-    fun profile_body_item_count_counts_the_pinned_label() {
+    fun profile_body_item_count_counts_pinned_posts() {
         assertEquals(20, profileBodyItemCount(visibleCount = 20, pinnedCount = 0))
-        // 固定投稿2件 + 「📌 固定された投稿」ラベル1件。
-        assertEquals(23, profileBodyItemCount(visibleCount = 20, pinnedCount = 2))
+        // [#1073] 固定投稿2件（見出しの行はやめて、各投稿の上に 1 行を出す）。
+        assertEquals(22, profileBodyItemCount(visibleCount = 20, pinnedCount = 2))
         // 0件（データ未着）は 0 のまま＝再適用を待つ。
         assertEquals(0, profileBodyItemCount(visibleCount = 0, pinnedCount = 0))
     }

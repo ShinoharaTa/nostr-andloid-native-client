@@ -73,6 +73,44 @@ function kinds(rows: FeedRow[]): string[] {
 }
 
 describe("mixFollowingFeed", () => {
+  it("[#1062] 「フォロー中に出さない」にしたチャットの発言だけ出さない。ほかのチャットと投稿はそのまま", () => {
+    const cats = "1".repeat(64);
+    const dogs = "2".repeat(64);
+    const post = ev({ pubkey: FOLLOW, created_at: 1_000, content: "投稿" });
+    const inCats = ev({
+      kind: 42,
+      pubkey: FOLLOW,
+      created_at: 900,
+      content: "ねこ",
+      tags: [["e", cats, "", "root"]],
+    });
+    const replyInCats = ev({
+      kind: 42,
+      pubkey: FOLLOW,
+      created_at: 850,
+      content: "ねこへの返信",
+      tags: [
+        ["e", cats, "", "root"],
+        ["e", inCats.id, "", "reply"],
+      ],
+    });
+    const inDogs = ev({
+      kind: 42,
+      pubkey: FOLLOW,
+      created_at: 800,
+      content: "いぬ",
+      tags: [["e", dogs, "", "root"]],
+    });
+    const contents = (hiddenChats?: ReadonlySet<string>) =>
+      mix({ posts: [post, inCats, replyInCats, inDogs], hiddenChats }).map((row) =>
+        row.type === "post" ? row.event.content : row.type,
+      );
+    expect(contents()).toEqual(["投稿", "ねこ", "ねこへの返信", "いぬ"]);
+    expect(contents(new Set())).toEqual(["投稿", "ねこ", "ねこへの返信", "いぬ"]);
+    expect(contents(new Set([cats]))).toEqual(["投稿", "いぬ"]);
+    expect(contents(new Set([cats, dogs]))).toEqual(["投稿"]);
+  });
+
   it("(a) リポスト・返信・メンションは相手がフォロー中なら出さず、フォロー外なら出す", () => {
     const followRepost = toMe(6, FOLLOW, 900);
     const followReply = toMe(1, FOLLOW, 800);

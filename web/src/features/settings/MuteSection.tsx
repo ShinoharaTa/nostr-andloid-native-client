@@ -5,6 +5,7 @@ import { displayName, useProfile } from "../../nostr/loaders";
 import { currentSigner, useSession } from "../../signer/session";
 import { Icon } from "../../ui/icons";
 import { showToast } from "../../ui/toast";
+import { hiddenChatLabel, setChatHiddenFromFollowing, useHiddenChats } from "../chat/hiddenChats";
 import { blockNoticeText, notifyDeveloper } from "../mute/developerNotice";
 import { type MuteCategory, type MuteEntry, useMute } from "../mute/muteList";
 import { addMuteWord, MuteListError, saveMuteList, signerCanPrivateMute } from "../mute/muteSync";
@@ -162,7 +163,43 @@ export function MuteSection() {
         )}
         {draft !== null && <SaveBar saving={saving} onSave={() => void save()} />}
       </div>
+      <HiddenChatsBlock />
     </>
+  );
+}
+
+/**
+ * [#1062] フォロー中のタイムラインに出さないパブリックチャットの一覧。ミュートリスト（kind:10000）とは別の、
+ * このブラウザだけの設定なので、保存バーを通さずその場で反映する（ミュートリストが読めていなくても出す）。
+ */
+function HiddenChatsBlock() {
+  const t = useT();
+  const chats = useHiddenChats();
+  return (
+    <section className={styles.block} aria-label={t("web_hidden_chats_title")}>
+      <h3 className={styles.caption}>
+        {t("web_hidden_chats_title")} ({chats.length})
+      </h3>
+      <p className={styles.desc}>{t("web_hidden_chats_desc")}</p>
+      {chats.length === 0 ? (
+        <p className={styles.desc}>{t("web_hidden_chats_empty")}</p>
+      ) : (
+        <ul className={styles.relays}>
+          {chats.map((chat) => (
+            <li key={chat.id} className={styles.relay}>
+              <span className={styles.relayUrl}>#{hiddenChatLabel(chat.id, chat.name)}</span>
+              <button
+                type="button"
+                className={styles.ghost}
+                onClick={() => setChatHiddenFromFollowing(chat.id, chat.name, false)}
+              >
+                {t("web_chat_following_show")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

@@ -71,6 +71,8 @@ import app.nostrdeck.model.ImageCompressionPrefs
 import app.nostrdeck.model.VideoCompressionPrefs
 import app.nostrdeck.model.DmConversation
 import app.nostrdeck.model.DmSource
+import app.nostrdeck.model.HiddenChat
+import app.nostrdeck.model.HiddenChats
 import app.nostrdeck.model.MuteMatcher
 import app.nostrdeck.model.MuteCategory
 import app.nostrdeck.model.EmbedPrefs
@@ -559,9 +561,11 @@ class EventRepository(
         discardDeveloperOutbox()   // [#961]
         loadYoStyle()   // [#1024]
         loadStatusButtonPlace()   // [#1044]
+        loadSingleColumnNav()   // [#1057]
         loadYoEmojiUrl()   // [#1024]
         loadNyanMode()   // [#378]
         loadTimeDisplay()   // [#930]
+        loadHiddenChats()   // [#1061]
         loadNostrConnectRelay()   // [#886]
         loadTtsVoice()   // [#948]
         loadDeveloperMode()   // [#351]
@@ -1357,15 +1361,37 @@ class EventRepository(
                     unsubscribeAll("$columnId~relaylist2")
                 }
             }
-            // DB から write リレーを取り出し、著者の投稿を outbox リレーからも購読（未接続のものだけ）。
-            val writeRelays = filter.authors.flatMap { authorWriteRelays(it) }.distinct()
-                .map { normalizeRelayUrl(it) }.filter { it.isNotBlank() && it !in relays.keys }
+            // DB から write リレーを取り出し、著者の投稿を outbox リレーからも購読（自分の読み込みリレーにあるものは上で張った）。
+            // [#1065] 以前は「接続中のリレー」（relays.keys）を除いていた。プロフィール名の取得などで一時的に繋いだリレーも
+            // 外れるので、著者がそこに書いていても、自分の読み込みリレーでなければどちらの経路でも取りに行かなかった。
+            val own = withContext(relayDispatcher) { listRelays }
+            val writeRelays = RelayRouting.outboxTargets(filter.authors.flatMap { authorWriteRelays(it) }.map { normalizeRelayUrl(it) }, own)
             if (writeRelays.isNotEmpty() && columnId in openColumns) {
-                trackCoverageSub("$columnId~outbox", columnId)   // [#955]
-                subscribeTargeted("$columnId~outbox", writeRelays.toSet(), proto)
+                val outboxId = "$columnId~outbox"
+                columnLoadedState.update { it - outboxId }   // 前に開いたときの EOSE を数えない
+                trackCoverageSub(outboxId, columnId)   // [#955]
+                subscribeTargeted(outboxId, writeRelays, proto)
+                // [#1065] 書き込み先リレーの最初の返事（EOSE）までは「取得中」として出す（[columnFetchingFlow]）。
+                withTimeoutOrNull(OUTBOX_FETCH_WAIT_MS) { columnLoadedState.first { outboxId in it } }
             }
+        }.also { job ->
+            // [#1065] 待っているジョブごと持ち、終わったらそのジョブのときだけ外す（張り直しで次のジョブが入っていれば残す）。
+            // outboxJobs（同期なしの map）は終わったスレッドから読まない。
+            outboxPending.update { it + (columnId to job) }
+            job.invokeOnCompletion { outboxPending.update { m -> if (m[columnId] === job) m - columnId else m } }
         }
     }
+
+    /** [#1065] 書き込み先リレー（アウトボックス）の解決と最初の取得を待っているカラム（→ 待っているジョブ）。 */
+    private val outboxPending = MutableStateFlow<Map<String, Job>>(emptyMap())
+
+    /**
+     * [#1065] カラムがまだ最初の取得中か（自分の読み込みリレーの EOSE 待ち、または著者の書き込み先リレーの解決・EOSE 待ち）。
+     * 0 件のときに「投稿がありません」と「読み込み中」を分けるのと、取得中の細いバーに使う。
+     */
+    fun columnFetchingFlow(columnId: String): Flow<Boolean> =
+        combine(columnLoadedState, outboxPending) { loaded, pending -> columnId !in loaded || columnId in pending.keys }
+            .distinctUntilChanged()
 
     /**
      * [#209] 著者の kind:10002 から write リレー URL を取り出す。
@@ -1395,6 +1421,12 @@ class EventRepository(
      * 取り込まれた古いイベントは feedBy* クエリ(降順・上限)に載って表示される。
      */
     fun loadOlderColumn(columnId: String, filter: ReqFilter, untilSec: Long) {
+        // [#1065] プロフィール（投稿 + リポスト）は手元の行数の上限も広げる（遡って取った分が上限で切れないように）。
+        if (filter.isAuthorsWithReposts()) {
+            authorRowLimits.update { m ->
+                m + (filter to minOf(AUTHOR_ROWS_MAX, (m[filter] ?: AUTHOR_ROWS_INITIAL) + AUTHOR_ROWS_STEP))
+            }
+        }
         // [#955] 検索以外は、リレーごとに自分の境界から遡る（[untilSec] で全リレーに聞くと、取れた幅の差で歯抜けが出る）。
         if (filter.words.isEmpty() && filter.search.isNullOrBlank()) {
             pageOlder(columnId) { until -> filter.toProtocol(limit = COLUMN_FETCH_LIMIT).copy(until = until) }
@@ -1721,7 +1753,8 @@ class EventRepository(
     /** フォロー中フィード（フォロー集合の更新に追従。自分の投稿も含む）。 */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun followingFeed(): Flow<List<NoteUi>> =
-        follows.flatMapLatest { follows ->
+        // [#1061] 「フォロー中に出さない」にしたチャットが変わったら、発言の取り直しから組み直す。
+        combine(follows, hiddenChatIds) { follows, hidden -> follows to hidden }.flatMapLatest { (follows, hiddenChannels) ->
             // [M10] 自分の投稿も表示するため authors に自分を含める。
             val authors = (follows + listOfNotNull(myPubkey)).distinct()
             if (authors.isEmpty()) flowOf(emptyList())
@@ -1729,7 +1762,7 @@ class EventRepository(
                 // [M8-repost] kind:1 + kind:6/16 リポストを含めて取得し、表示用に展開する。
                 q.feedFollowingWithReposts(authors, 0L).asFlow().mapToList(Dispatchers.Default),
                 // [#793] パブリックチャットの発言（kind:42）。件数の枠は投稿と別（Nostr.sq の feedFollowingChat）。
-                q.feedFollowingChat(authors).asFlow().mapToList(Dispatchers.Default),
+                q.feedFollowingChat(authors, hiddenChannels).asFlow().mapToList(Dispatchers.Default),
                 profilesFlow,
                 noteMetaFlow,  // [M10] 自分の♡/リポスト済み状態（ボタンのハイライト用）
                 channelNamesFlow(),  // [#793] 発言先のチャンネル名（kind:40 が届けば組み直す）
@@ -2246,6 +2279,22 @@ class EventRepository(
             dmSeenByPeer.value = dmSeenByPeer.value + (peer to mark)
             putSettingAsync(DM_SEEN_PREFIX + peer, mark.toString())
         }
+    }
+
+    /**
+     * [#1053] 未読のある会話をすべて既読にする（「フォロー中」も「その他」も）。終わったら、既読にした会話の数を返す。
+     * 基準は [markDmSeen] と同じ（「今」と相手の最新発言時刻の大きいほう）。
+     */
+    suspend fun markAllDmSeen(): Int = withContext(Dispatchers.Default) {
+        val unread = withTimeoutOrNull(5_000) { dmConversationsFlow().first { it != null } }
+            .orEmpty().filter { it.unread > 0 }
+        if (unread.isEmpty()) return@withContext 0
+        val now = currentUnixTime()
+        val marks = unread.associate { it.pubkey to maxOf(now, it.lastIncomingAt) }
+            .filter { (peer, mark) -> mark > (dmSeenByPeer.value[peer] ?: 0L) }
+        dmSeenByPeer.update { it + marks }
+        marks.forEach { (peer, mark) -> putSettingAsync(DM_SEEN_PREFIX + peer, mark.toString()) }
+        unread.size
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -2781,6 +2830,22 @@ class EventRepository(
         q.transaction { ids.forEach { id -> q.deleteEventById(id); q.deleteTagsForEvent(id) } }
     }
 
+    /** [#134] プロフィール（本人の投稿 + リポスト）の読み出しか。 */
+    private fun ReqFilter.isAuthorsWithReposts(): Boolean =
+        authors.isNotEmpty() && kinds.any { it == 6 || it == 16 }
+
+    /** [#1065] プロフィールの行数の上限（フィルタごと。[loadOlderColumn] で遡るたびに広げ、閉じたら [resetAuthorRowLimit] で戻す）。 */
+    private val authorRowLimits = MutableStateFlow<Map<ReqFilter, Int>>(emptyMap())
+
+    /**
+     * [#1065] 遡って広げた行数の上限を最初の大きさに戻す（プロフィールを閉じたとき）。
+     * 戻さないと、一度深く遡った人のプロフィールは開き直すたびに最大 [AUTHOR_ROWS_MAX] 行を読み、表も大きくなり続ける。
+     */
+    fun resetAuthorRowLimit(filter: ReqFilter) {
+        authorRowLimits.update { it - filter }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun rowsFlow(filter: ReqFilter): Flow<List<Event>> {
         // [#135] 複合検索: SQL では広めに取り、AND/OR の締めは Kotlin 側で行う。
         if (filter.words.isNotEmpty()) return compositeSearchRows(filter)
@@ -2791,8 +2856,12 @@ class EventRepository(
         return when {
             filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
             // [#134] プロフィール（投稿+リポスト）: kind:6/16 を含む要求は専用クエリで。
-            filter.authors.isNotEmpty() && filter.kinds.any { it == 6 || it == 16 } ->
-                q.feedAuthorsWithReposts(filter.authors, 0L)
+            filter.isAuthorsWithReposts() -> return authorRowLimits
+                .map { it[filter] ?: AUTHOR_ROWS_INITIAL }
+                .distinctUntilChanged()
+                .flatMapLatest { limit ->
+                    q.feedAuthorsWithReposts(filter.authors, 0L, limit.toLong()).asFlow().mapToList(Dispatchers.Default)
+                }
             filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
             else -> q.recentNotes(300L)
@@ -6335,6 +6404,28 @@ class EventRepository(
         yoStyleState.value = app.nostrdeck.model.YoStyle.fromId(q.getSetting(YO_STYLE_KEY).executeAsOneOrNull())
     }
 
+    // ---- [#1061] フォロー中のタイムラインに出さないパブリックチャット ----
+    // 端末ローカル設定（同期しない・ミュートリスト kind:10000 には入れない）。ルームを開く・通知・ほかのカラムには関係しない。
+    private val hiddenChatsState = MutableStateFlow<List<HiddenChat>>(emptyList())
+    fun hiddenChatsFlow(): StateFlow<List<HiddenChat>> = hiddenChatsState
+    /** [followingFeed] が発言を除くのに使う id の集合（一覧の名前だけが変わったときは流さない）。 */
+    private val hiddenChatIds: Flow<Set<String>> = hiddenChatsState.map { list -> list.map { it.id }.toSet() }.distinctUntilChanged()
+
+    /**
+     * チャンネル [channelId] の発言をフォロー中のタイムラインに出さない（[hidden] = true）／出す（false）。
+     * [name] は設定の一覧に出す名前（分からなければ null。手元のチャンネル一覧にあればそれを使う）。
+     */
+    fun setChatHiddenFromFollowing(channelId: String, name: String?, hidden: Boolean) {
+        val current = hiddenChatsState.value
+        val next = if (hidden) HiddenChats.hide(current, channelId, name) else HiddenChats.show(current, channelId)
+        if (next == current) return
+        hiddenChatsState.value = next
+        putSettingAsync(HIDDEN_CHATS_KEY, HiddenChats.encode(next))
+    }
+    private fun loadHiddenChats() {
+        hiddenChatsState.value = HiddenChats.decode(q.getSetting(HIDDEN_CHATS_KEY).executeAsOneOrNull())
+    }
+
     // ---- [#1044] 「ステータスを更新」をどこから開くか（投稿ボタンの上 / 自分のアイコンのメニュー。既定はボタン）----
     // 端末ローカル設定（Yo の見た目と同じく、SettingsSync ホワイトリストには入れない）。
     private val statusButtonPlaceState = MutableStateFlow(app.nostrdeck.model.StatusButtonPlace.BUTTON)
@@ -6346,6 +6437,19 @@ class EventRepository(
     private fun loadStatusButtonPlace() {
         statusButtonPlaceState.value =
             app.nostrdeck.model.StatusButtonPlace.fromId(q.getSetting(STATUS_BUTTON_PLACE_KEY).executeAsOneOrNull())
+    }
+
+    // ---- [#1057] シングルカラムのナビゲーションの置き場所（幅に合わせる / 下のバー。既定は幅に合わせる）----
+    // 端末ローカル設定（画面の大きさで決めるものなので、SettingsSync ホワイトリストには入れない）。
+    private val singleColumnNavState = MutableStateFlow(app.nostrdeck.model.SingleColumnNav.AUTO)
+    fun singleColumnNavFlow(): StateFlow<app.nostrdeck.model.SingleColumnNav> = singleColumnNavState
+    fun setSingleColumnNav(nav: app.nostrdeck.model.SingleColumnNav) {
+        singleColumnNavState.value = nav
+        putSettingAsync(SINGLE_COLUMN_NAV_KEY, nav.id)
+    }
+    private fun loadSingleColumnNav() {
+        singleColumnNavState.value =
+            app.nostrdeck.model.SingleColumnNav.fromId(q.getSetting(SINGLE_COLUMN_NAV_KEY).executeAsOneOrNull())
     }
 
     // ---- [#1024] Yo に付ける絵文字の画像（標準は nostr-yo の絵。自分のカスタム絵文字に替えられる）----
@@ -7624,6 +7728,15 @@ class EventRepository(
         )
         /** [#955] カラムの 1 回の取得で各リレーに頼む件数（最初の取得・遡りとも）。 */
         const val COLUMN_FETCH_LIMIT = 100
+        /**
+         * [#1065] プロフィール（投稿 + リポスト）の表示件数。最初は 150（300 だとスクロール中の全件再構築でカクつく [#134]）、
+         * 遡るたびに [AUTHOR_ROWS_STEP] ずつ広げ、[AUTHOR_ROWS_MAX] で止める。
+         */
+        const val AUTHOR_ROWS_INITIAL = 150
+        const val AUTHOR_ROWS_STEP = 100
+        const val AUTHOR_ROWS_MAX = 1_500
+        /** [#1065] 書き込み先リレーへの最初の取得を「取得中」として待つ上限。 */
+        const val OUTBOX_FETCH_WAIT_MS = 8_000L
         /** [#1036] 言語で絞るカラムの表示件数（recentNotes の窓と同じ）。 */
         const val LANG_ROWS = 300L
         /** [#955] 遡りの要求で、リレーの返事（EOSE）を待つ時間。過ぎたら閉じて、何も返さなかったリレーは下限の計算から外す。 */
@@ -7728,9 +7841,11 @@ class EventRepository(
         const val DEVELOPER_MODE_KEY = "developer_mode"   // [#351]
         const val YO_STYLE_KEY = "ui:yo_style"   // [#1024] Yo の通知の見た目（block/color）
         const val STATUS_BUTTON_PLACE_KEY = "ui:status_button_place"   // [#1044] ステータスの更新の入口（button/menu）
+        const val SINGLE_COLUMN_NAV_KEY = "ui:single_column_nav"   // [#1057] シングルカラムのナビゲーションの置き場所
         const val YO_EMOJI_URL_KEY = "ui:yo_emoji_url"   // [#1024] Yo に付ける絵文字の画像の URL
         const val NYAN_MODE_KEY = "ui:nyan_mode"   // [#378] にゃにゃにゃウイルス（off/self/all）
         const val TIME_DISPLAY_KEY = "ui:time_display"   // [#930] 時刻の表示（relative/absolute/absolute_seconds）
+        const val HIDDEN_CHATS_KEY = "feed:hidden_chats"   // [#1061] フォロー中に出さないパブリックチャット（端末ごと）
         const val NOSTRCONNECT_RELAY_KEY = "nip46:relay"   // [#886] nostrconnect:// の中継リレー（wss:// の URL）
         const val TTS_VOICE_KEY = "tts:voice"   // [#948] 読み上げの声（marine/hashiro/kai/kikka）
         const val TTS_TONE_KEY = "tts:tone"     // [#1008] 読み上げのトーン（neutral/happy/sad/angry/apologetic）

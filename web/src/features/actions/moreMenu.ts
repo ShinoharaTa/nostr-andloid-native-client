@@ -34,6 +34,7 @@ export type MoreMenuActions = {
  * 「このユーザーをブロック」、muted = 「ミュートを解除」「このユーザーをブロック」、blocked = 「ブロックを解除」）。
  * translationVisible が undefined / null（Translator 非対応・本文が空）なら「翻訳」は出さない。
  * false なら「翻訳」、true なら「翻訳を隠す」（操作系との区切りの後、コピー系の前。#541）。
+ * hideChat があれば（パブリックチャットの発言）コピー系の後に「このチャットをフォロー中に出さない」（#1062）。
  * 開発者モード（developerMode）の間は末尾に区切り＋「イベントJSONを表示」。
  */
 export function moreMenuEntries(a: {
@@ -47,6 +48,8 @@ export function moreMenuEntries(a: {
   nevent: string;
   developerMode?: boolean;
   translationVisible?: boolean | null;
+  /** [#1062] パブリックチャットの発言で、まだ隠していないチャットなら「このチャットをフォロー中に出さない」を出す */
+  hideChat?: (() => void) | null;
   on: MoreMenuActions;
 }): MenuEntry[] {
   const entries: MenuEntry[] = [];
@@ -98,6 +101,9 @@ export function moreMenuEntries(a: {
     { type: "item", label: t("note_copy_fmt", a.note1.slice(0, 12)), onSelect: a.on.copyNote1 },
     { type: "item", label: t("note_copy_fmt", a.nevent.slice(0, 12)), onSelect: a.on.copyNevent },
   );
+  if (a.hideChat) {
+    entries.push({ type: "item", label: t("web_chat_hide_in_following"), onSelect: a.hideChat });
+  }
   if (a.developerMode) {
     entries.push(
       { type: "separator" },

@@ -32,20 +32,58 @@ function event(kind: number, tags: string[][], createdAt = 1, content = ""): Nos
   return finalizeEvent({ kind, created_at: createdAt, tags, content }, generateSecretKey());
 }
 
-it("10030 直下が 30030 のセットより先勝ち、http:// は捨て、shortcode 昇順", () => {
+it("並べ替えない: 10030 のタグの順。a タグの位置にセットの絵文字がセットの順で入る（#1050）", () => {
+  const list = event(10030, [
+    ["emoji", "zebra", "https://a/zebra.png"],
+    ["a", "30030:pk:cats"],
+    ["emoji", "apple", "https://a/apple.png"],
+    ["x", "知らないタグ"],
+    ["a", "30030:pk2:birds:x"],
+  ]);
+  const cats = event(30030, [
+    ["d", "cats"],
+    ["emoji", "neko", "https://b/neko.png"],
+    ["emoji", "mike", "https://b/mike.png"],
+  ]);
+  const birds = event(30030, [
+    ["d", "birds:x"],
+    ["emoji", "tori", "https://c/tori.png"],
+    ["emoji", "hato", "https://c/hato.png"],
+  ]);
+  expect(customEmojisFrom(list, [cats, birds]).map((e) => e.shortcode)).toEqual([
+    "zebra",
+    "neko",
+    "mike",
+    "apple",
+    "tori",
+    "hato",
+  ]);
+  // まだ届いていないセットは飛ばす（届いたらその位置に入る）
+  expect(customEmojisFrom(list, [undefined, birds]).map((e) => e.shortcode)).toEqual([
+    "zebra",
+    "apple",
+    "tori",
+    "hato",
+  ]);
+  expect(customEmojisFrom(undefined, [])).toEqual([]);
+});
+
+it("同じ shortcode は先にあるものを使う。http:// と空の shortcode は捨てる", () => {
   const list = event(10030, [
     ["emoji", "cat", "https://a/cat.png"],
     ["emoji", "old", "http://a/old.png"],
     ["emoji", " ", "https://a/blank.png"],
+    ["a", "30030:pk:s"],
+    ["emoji", "bird", "https://a/later-bird.png"],
   ]);
   const set = event(30030, [
     ["d", "s"],
     ["emoji", "cat", "https://b/cat.png"],
     ["emoji", "bird", "https://b/bird.png"],
   ]);
-  expect(customEmojisFrom(list, [set, undefined])).toEqual([
-    { shortcode: "bird", url: "https://b/bird.png" },
+  expect(customEmojisFrom(list, [set])).toEqual([
     { shortcode: "cat", url: "https://a/cat.png" },
+    { shortcode: "bird", url: "https://b/bird.png" },
   ]);
 });
 

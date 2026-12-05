@@ -275,7 +275,7 @@ fun FollowingFeedColumn(
 
 /** [#3] 無限スクロールの読み込み中フッター。 */
 @Composable
-private fun LoadMoreFooter() {
+internal fun LoadMoreFooter() {
     Row(
         Modifier.fillMaxWidth().padding(DeckSpace.Md),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,

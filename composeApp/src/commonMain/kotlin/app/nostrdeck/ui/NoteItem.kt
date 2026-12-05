@@ -106,6 +106,8 @@ fun NoteItem(
     selected: Boolean = false,
     // [#793] パブリックチャットの発言（note.chatChannel あり）の「#チャンネル名 で発言」行のタップ。チャンネル id を渡す。
     onChannelClick: ((channelId: String) -> Unit)? = null,
+    // [#1073] プロフィールのピン留めの投稿として出す（上に「📌 固定された投稿」の 1 行）。
+    showPinnedLabel: Boolean = false,
 ) {
   val repo = LocalRepository.current
   val scope = rememberCoroutineScope()
@@ -194,6 +196,7 @@ fun NoteItem(
       drawRect(color = selBar, size = Size(3.dp.toPx(), size.height))
   } else withAccent
   Column(rootModifier) {
+    if (showPinnedLabel) PinnedHeader(Modifier.padding(start = DeckSpace.Md, top = DeckSpace.Sm))
     note.repostedBy?.let {  // [M8-repost][#254] 🔁 (アバター) 名前
         RepostHeader(it, Modifier.padding(start = DeckSpace.Md, top = DeckSpace.Sm))
     }
@@ -588,6 +591,20 @@ fun NoteItem(
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.note_copy_fmt, nevent.take(12))) },
                                 onClick = { moreMenu = false; clipboard(nevent) },
+                            )
+                        }
+                        // [#1061] フォロー中に出ているパブリックチャットの発言: そのチャットをフォロー中に出さない
+                        // （この端末だけの設定。戻すのはルームの ⋯ か、設定 > ミュート）。
+                        val chat = note.chatChannel
+                        if (chat != null && repo != null) {
+                            val hiddenMsg = stringResource(Res.string.chat_following_hidden_toast_fmt, hiddenChatLabel(chat.id, chat.name))
+                            DropdownMenuItem(
+                                text = { Text(stringResource(Res.string.chat_hide_in_following)) },
+                                onClick = {
+                                    moreMenu = false
+                                    repo.setChatHiddenFromFollowing(chat.id, chat.name, hidden = true)
+                                    toast(hiddenMsg)
+                                },
                             )
                         }
                         // [#351] 開発者モード ON のときだけ生JSONの導線を出す（通常利用者には出さない）。

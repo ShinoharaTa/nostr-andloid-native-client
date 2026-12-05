@@ -22,6 +22,7 @@ import {
   feedCatHiddenOf,
   isDmShowOthers,
   isMutedRevealed,
+  isNotifFollowingOnly,
   statusTypeOf,
   useDeck,
   widthOf,
@@ -30,11 +31,13 @@ import { columnIcon, Icon } from "../../ui/icons";
 import { MyReactionRow } from "../actions/MyReactionRow";
 import { ChannelList } from "../chat/ChannelList";
 import { ChannelRoom } from "../chat/ChannelRoom";
+import { toggleChatHiddenWithToast, useIsChatHidden } from "../chat/hiddenChats";
 import { pinRoom, usePinnedRoomIds } from "../chat/pin";
 import { useChannelJoin } from "../chat/useChannelJoin";
 import { ConversationList } from "../dm/ConversationList";
 import { startDecrypting } from "../dm/dmService";
 import { KbRow, useKbList } from "../keyboard/KbList";
+import { FollowingOnlyChip } from "../notifications/followingOnly";
 import { NotificationList } from "../notifications/NotificationList";
 import { NotificationRow } from "../notifications/NotificationRow";
 import { StatusCard } from "../status/StatusCard";
@@ -207,7 +210,15 @@ function FeedColumn({ spec, showHeader }: { spec: ColumnSpec; showHeader: boolea
         <ColumnHeader
           spec={spec}
           // [#1025] 通知カラムの見出しに、まだ返していない Yo の数（Yo の表示が「紫」のときだけ）
-          trailing={spec.kind === "NOTIFICATIONS" ? <YoHeaderPill events={events} /> : undefined}
+          // [#1068] 「フォロー中のみ」のチップも
+          trailing={
+            spec.kind === "NOTIFICATIONS" ? (
+              <>
+                <FollowingOnlyChip columnId={spec.id} />
+                <YoHeaderPill events={events} columnId={spec.id} />
+              </>
+            ) : undefined
+          }
         />
       )}
       <div className={styles.body}>
@@ -396,6 +407,37 @@ function FavsList({
   );
 }
 
+/**
+ * [#1062] ルームのカラムの ⋯ の「フォロー中に出さない／フォロー中に出す」（参加の項目の下。ネイティブ rememberChannelFollowingItem）。
+ * このブラウザだけの設定なので、押したらその場で切り替わる。
+ */
+function ChannelFollowingMenuItem({
+  channelId,
+  title,
+  onSelected,
+}: {
+  channelId: string;
+  title: string;
+  onSelected(): void;
+}) {
+  const t = useT();
+  const hidden = useIsChatHidden(channelId);
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className={styles.menuItem}
+      onClick={() => {
+        onSelected();
+        toggleChatHiddenWithToast(channelId, title, !hidden);
+      }}
+    >
+      <Icon name={hidden ? "visibility" : "visibilityOff"} size="md" />
+      {hidden ? t("web_chat_following_show") : t("web_chat_following_hide")}
+    </button>
+  );
+}
+
 function FavItem({ reaction }: { reaction: NostrEvent }) {
   return <MyReactionRow reaction={reaction} />;
 }
@@ -441,6 +483,7 @@ export function ColumnMenu({ spec }: { spec: ColumnSpec }) {
   const hiddenCategories = useDeck((s) => feedCatHiddenOf(s, spec.id));
   const statusType = useDeck((s) => statusTypeOf(s, spec.id));
   const dmShowOthers = useDeck((s) => isDmShowOthers(s, spec.id));
+  const notifFollowingOnly = useDeck((s) => isNotifFollowingOnly(s, spec.id));
 
   // [#540] 開いている間の「戻る」はメニューを閉じるだけにする
   useCloseMenuOnBack(open, () => setOpen(false));
@@ -521,7 +564,14 @@ export function ColumnMenu({ spec }: { spec: ColumnSpec }) {
             </button>
           )}
           {spec.kind === "CHANNEL_ROOM" && spec.filter.channelId && (
-            <ChannelJoinMenuItem channelId={spec.filter.channelId} onSelected={() => setOpen(false)} />
+            <>
+              <ChannelJoinMenuItem channelId={spec.filter.channelId} onSelected={() => setOpen(false)} />
+              <ChannelFollowingMenuItem
+                channelId={spec.filter.channelId}
+                title={spec.title}
+                onSelected={() => setOpen(false)}
+              />
+            </>
           )}
           {!UNSUPPORTED_KINDS.has(spec.kind) &&
             (spec.renderer === "FEED" || spec.renderer === "THREAD" || spec.renderer === "ROOM") && (
@@ -579,6 +629,19 @@ export function ColumnMenu({ spec }: { spec: ColumnSpec }) {
             >
               <Icon name={dmShowOthers ? "checkBox" : "checkBoxOutlineBlank"} size="md" />
               {t("col_dm_show_others")}
+            </button>
+          )}
+          {spec.kind === "NOTIFICATIONS" && (
+            // [#1068] 見出しのチップと同じ切り替え（見出しを出さない並べ方のため）。メニューは閉じない
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={notifFollowingOnly}
+              className={styles.menuItem}
+              onClick={() => deck().setNotifFollowingOnly(spec.id, !notifFollowingOnly)}
+            >
+              <Icon name={notifFollowingOnly ? "checkBox" : "checkBoxOutlineBlank"} size="md" />
+              {t("web_notif_following_only")}
             </button>
           )}
           {spec.kind === "STATUS" && (

@@ -20,4 +20,13 @@ internal object RelayRouting {
      */
     fun idleTransients(connected: Set<String>, listRelays: Set<String>, targeted: Set<String>, pinned: Set<String>): List<String> =
         connected.filter { it !in listRelays && it !in targeted && it !in pinned }
+
+    /**
+     * [#1065] 少数著者（プロフィール）の投稿を、著者の書き込みリレー（NIP-65）のどこへ追加で聞くか。
+     * 自分の読み込みリレー（[ownRead]。カラムの購読をすでに張っている）以外のすべて。
+     * 接続中かどうかでは決めない（プロフィール名の取得などで一時的に繋いだリレーにも、カラムの購読は張っていない）。
+     * どちらも正規化済みの URL で渡す。
+     */
+    fun outboxTargets(write: List<String>, ownRead: Set<String>): Set<String> =
+        write.filter { it.isNotBlank() && it !in ownRead }.toSet()
 }

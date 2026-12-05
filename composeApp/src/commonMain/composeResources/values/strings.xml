@@ -222,6 +222,10 @@
     <string name="status_place_desc">Choose where “Update status” opens from. With “Menu on my icon”, the button is hidden and the item appears in the menu that opens from your own icon.</string>
     <string name="status_place_button">Above the post button</string>
     <string name="status_place_menu">Menu on my icon</string>
+    <string name="single_nav_title">Single-column navigation</string>
+    <string name="single_nav_desc">On wide phones (440dp or more), the navigation sits on the left in single-column mode. Choose “Bottom bar” to always show it at the bottom.</string>
+    <string name="single_nav_auto">Match the width</string>
+    <string name="single_nav_bottom">Bottom bar</string>
     <string name="status_edit_desc">A short line shown on your profile and in status columns. It is public.</string>
     <string name="status_edit_placeholder">What are you up to?</string>
     <string name="status_edit_expiry">Expires</string>
@@ -294,6 +298,14 @@
     <string name="cat_public_chat">Public chat messages</string>
     <string name="feed_chat_in_channel_fmt">Posted in #%1$s</string>
     <string name="feed_chat_in_channel_unknown">Posted in a public chat</string>
+    <string name="chat_hide_in_following">Hide this chat from Following</string>
+    <string name="chat_following_hide">Hide from Following</string>
+    <string name="chat_following_show">Show in Following</string>
+    <string name="chat_following_hidden_toast_fmt">Messages in “%1$s” no longer appear in Following</string>
+    <string name="chat_following_shown_toast_fmt">Messages in “%1$s” appear in Following again</string>
+    <string name="hidden_chats_title">Public chats hidden from Following</string>
+    <string name="hidden_chats_desc">Messages in these chats don’t appear in the Following timeline. You can still open the rooms. This setting stays on this device and is not part of your mute list.</string>
+    <string name="hidden_chats_empty">None. Add one from the ⋯ menu of a chat message in Following, or of a room.</string>
     <string name="col_width">Column width</string>
     <string name="width_narrow">Narrow</string>
     <string name="width_default">Default</string>
@@ -750,6 +762,8 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="dm_empty">No conversations yet</string>
     <string name="dm_tab_following">Following</string>
     <string name="dm_tab_others">Others</string>
+    <string name="dm_mark_all_read">Mark all as read</string>
+    <string name="dm_marked_all_read">Marked all as read</string>
     <string name="dm_others_desc">Messages from people you don’t follow. They don’t show up in notifications or unread counts. Once you send a message, the conversation moves to Following.</string>
     <string name="dm_others_empty">No messages from people you don’t follow</string>
     <string name="feed_empty">No posts</string>
