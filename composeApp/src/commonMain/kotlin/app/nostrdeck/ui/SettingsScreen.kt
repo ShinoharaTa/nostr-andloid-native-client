@@ -1958,7 +1958,8 @@ private fun AccountDeleteDialog(state: DeckState, onDismiss: () -> Unit) {
     val repo = LocalRepository.current
     val toast = rememberToaster()
     val deletedMsg = stringResource(Res.string.account_deleted_toast)
-    val imageLoader = SingletonImageLoader.get(LocalPlatformContext.current)
+    val platformContext = LocalPlatformContext.current
+    val imageLoader = SingletonImageLoader.get(platformContext)
     val scope = rememberCoroutineScope()
     var typed by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
@@ -2017,6 +2018,7 @@ private fun AccountDeleteDialog(state: DeckState, onDismiss: () -> Unit) {
                                 toast(deletedMsg)
                                 imageLoader.memoryCache?.clear()
                                 withContext(Dispatchers.Default) { imageLoader.diskCache?.clear() }
+                                EmojiImageCache.clear(platformContext)   // [#1049] 絵文字の画像は別枠
                             }
                         }
                     },

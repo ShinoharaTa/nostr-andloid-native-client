@@ -682,6 +682,7 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="picker_custom">Custom</string>
     <string name="picker_emoji">Emoji</string>
     <string name="picker_recent">Recent</string>
+    <string name="picker_popular">Popular</string>
     <string name="picker_custom_emoji">Custom emoji</string>
     <string name="zap_desc_fmt">Send sats to %1$s. Choose an amount and pay with your wallet.</string>
     <string name="zap_custom_amount">Custom amount (sats)</string>
