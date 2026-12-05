@@ -1,5 +1,6 @@
 package app.nostrdeck.ui
 
+import app.nostrdeck.model.SingleColumnNav
 import app.nostrdeck.model.ColumnKind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -98,11 +99,13 @@ fun AppScaffold(state: DeckState) {
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
     ) {
-        val isCompact = maxWidth.value < COMPACT_BREAKPOINT_DP
+        val layout = navLayoutOf(maxWidth.value, SingleColumnNavSetting.nav)
+        val isCompact = layout != NavLayout.DECK
         // [#332] スマホ表示（シングルカラム）だけど幅広 — Fold のカバー画面など。
         // 縦の短い画面で下部ナビの72dpは高くつくので、ナビだけ Deck と同じ左レールにする。
         // 本文・戻る処理・詳細オーバーレイは isCompact のまま（変わるのはナビの器だけ）。
-        val railCompact = isCompact && maxWidth.value >= RAIL_COMPACT_MIN_WIDTH_DP
+        // [#1057] 設定で「下のバー」にしていれば、この幅でも下に出す。
+        val railCompact = layout == NavLayout.SINGLE_RAIL
 
         // Android 戻る: まず全幅詳細(プロフィール/スレッド)を閉じ、無ければ宛先ごとの処理。
         val backEnabled = state.hasDetail || when (state.navDest) {
@@ -217,6 +220,40 @@ private const val COMPACT_BREAKPOINT_DP = 600  // WindowSizeClass の Compact �
 // [#332] コンパクトのまま左レールに切り替える最小幅。一般的なスマホは 360〜412dp なので
 // それより上、コンパクト上限(600)より下に置く。Fold 8 カバー画面の実測で要調整（1箇所の定数）。
 private const val RAIL_COMPACT_MIN_WIDTH_DP = 440
+
+/** [#1057] 画面の幅とナビゲーションの組み合わせ。 */
+internal enum class NavLayout {
+    /** シングルカラム + 下のナビゲーションバー（ふつうのスマホ）。 */
+    SINGLE_BOTTOM,
+    /** シングルカラム + 左のレール（#332。幅 440dp 以上）。 */
+    SINGLE_RAIL,
+    /** マルチカラムのデッキ + 左のレール（幅 600dp 以上）。 */
+    DECK,
+}
+
+/**
+ * [#1057] 幅 [widthDp] と設定 [nav] からレイアウトを決める。
+ * シングルカラムで幅が広い（440dp 以上）ときだけ設定が効く: 「下のバー」ならレールにしない。
+ */
+internal fun navLayoutOf(widthDp: Float, nav: SingleColumnNav): NavLayout = when {
+    widthDp >= COMPACT_BREAKPOINT_DP -> NavLayout.DECK
+    widthDp >= RAIL_COMPACT_MIN_WIDTH_DP && nav == SingleColumnNav.AUTO -> NavLayout.SINGLE_RAIL
+    else -> NavLayout.SINGLE_BOTTOM
+}
+
+/**
+ * [#1057] シングルカラムのナビゲーションの置き場所の設定。App が設定 Flow から [apply] する snapshot state
+ * （StatusButtonSetting と同じ作り）。[AppScaffold] が描画中に読む。
+ */
+object SingleColumnNavSetting {
+    private val state = mutableStateOf(SingleColumnNav.AUTO)
+    val nav: SingleColumnNav get() = state.value
+
+    /** 値が変わる時のみ代入。 */
+    fun apply(n: SingleColumnNav) {
+        if (state.value != n) state.value = n
+    }
+}
 
 /** [#332] 左レールが出ているか。CompactPager が自前の接続ステータスを重複表示しないために見る。 */
 val LocalHasNavRail = staticCompositionLocalOf { false }

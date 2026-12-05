@@ -554,6 +554,7 @@ class EventRepository(
         discardDeveloperOutbox()   // [#961]
         loadYoStyle()   // [#1024]
         loadStatusButtonPlace()   // [#1044]
+        loadSingleColumnNav()   // [#1057]
         loadYoEmojiUrl()   // [#1024]
         loadNyanMode()   // [#378]
         loadTimeDisplay()   // [#930]
@@ -6334,6 +6335,19 @@ class EventRepository(
             app.nostrdeck.model.StatusButtonPlace.fromId(q.getSetting(STATUS_BUTTON_PLACE_KEY).executeAsOneOrNull())
     }
 
+    // ---- [#1057] シングルカラムのナビゲーションの置き場所（幅に合わせる / 下のバー。既定は幅に合わせる）----
+    // 端末ローカル設定（画面の大きさで決めるものなので、SettingsSync ホワイトリストには入れない）。
+    private val singleColumnNavState = MutableStateFlow(app.nostrdeck.model.SingleColumnNav.AUTO)
+    fun singleColumnNavFlow(): StateFlow<app.nostrdeck.model.SingleColumnNav> = singleColumnNavState
+    fun setSingleColumnNav(nav: app.nostrdeck.model.SingleColumnNav) {
+        singleColumnNavState.value = nav
+        putSettingAsync(SINGLE_COLUMN_NAV_KEY, nav.id)
+    }
+    private fun loadSingleColumnNav() {
+        singleColumnNavState.value =
+            app.nostrdeck.model.SingleColumnNav.fromId(q.getSetting(SINGLE_COLUMN_NAV_KEY).executeAsOneOrNull())
+    }
+
     // ---- [#1024] Yo に付ける絵文字の画像（標準は nostr-yo の絵。自分のカスタム絵文字に替えられる）----
     // 端末ローカル設定。値は画像の URL（ショートコードは Yo の決まりで `yo` のまま）。使えない URL は標準に戻す。
     private val yoEmojiUrlState = MutableStateFlow(Yo.IMAGE_URL)
@@ -7710,6 +7724,7 @@ class EventRepository(
         const val DEVELOPER_MODE_KEY = "developer_mode"   // [#351]
         const val YO_STYLE_KEY = "ui:yo_style"   // [#1024] Yo の通知の見た目（block/color）
         const val STATUS_BUTTON_PLACE_KEY = "ui:status_button_place"   // [#1044] ステータスの更新の入口（button/menu）
+        const val SINGLE_COLUMN_NAV_KEY = "ui:single_column_nav"   // [#1057] シングルカラムのナビゲーションの置き場所
         const val YO_EMOJI_URL_KEY = "ui:yo_emoji_url"   // [#1024] Yo に付ける絵文字の画像の URL
         const val NYAN_MODE_KEY = "ui:nyan_mode"   // [#378] にゃにゃにゃウイルス（off/self/all）
         const val TIME_DISPLAY_KEY = "ui:time_display"   // [#930] 時刻の表示（relative/absolute/absolute_seconds）
