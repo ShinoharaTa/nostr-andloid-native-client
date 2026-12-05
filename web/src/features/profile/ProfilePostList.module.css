@@ -11,11 +11,19 @@
   text-align: center;
 }
 
-/* 「📌 固定された投稿」見出し（ネイティブ notesItems の pin_label） */
-.pinnedLabel {
+/* [#1074] 固定投稿の上の 1 行（リポストのヘッダ RepostHeader.module.css と同じ体裁） */
+.pinnedHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
   margin: 0;
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3) 0;
   color: var(--text-3);
   font-size: var(--type-label);
-  font-weight: var(--w-strong);
+}
+
+.pinnedIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
 }
