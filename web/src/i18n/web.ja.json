@@ -52,6 +52,8 @@
   "web_dm_banner_paused": "復号を一時停止しました（署名の要求が拒否されたか、応答がありません）",
   "web_dm_banner_resume": "再開",
   "web_dm_cannot_send": "このログイン方法では DM を送れません",
+  "web_dm_mark_all_read": "すべて既読にする",
+  "web_dm_marked_all_read": "すべて既読にしました",
   "web_dm_new_peer_label": "相手の npub または hex",
   "web_dm_no_nip04": "この拡張機能は NIP-04 に対応していないため、このメッセージを送れません",
   "web_dm_no_nip44": "この拡張機能は NIP-44 に対応していないため、このメッセージを送れません",

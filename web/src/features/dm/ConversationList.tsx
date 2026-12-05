@@ -5,8 +5,10 @@ import { hrefForProfile } from "../../lib/content/labels";
 import { displayName, pictureOf, useProfile } from "../../nostr/loaders";
 import { badgeText } from "../../ui/badge";
 import { AddIcon } from "../../ui/icons";
+import { showToast } from "../../ui/toast";
 import { Avatar } from "../timeline/NoteItem";
 import styles from "./ConversationList.module.css";
+import { markAllSeen } from "./dmSeen";
 import { resumeDecrypting } from "./dmService";
 import { type DmConversation, useConversations, useDm } from "./dmStore";
 import { NewConversationDialog } from "./NewConversationDialog";
@@ -17,7 +19,8 @@ import { NewConversationDialog } from "./NewConversationDialog";
  */
 export type ConversationScope = "tabs" | "accepted" | "all";
 
-type Tab = "following" | "others";
+/** メッセージ画面のタブ（#970） */
+export type DmTab = "following" | "others";
 
 /**
  * 会話の一覧（ネイティブ DmConversationRows。メッセージ画面と DM カラムで使う）。新しい順。
@@ -25,6 +28,9 @@ type Tab = "following" | "others";
  * showBanners なら上に復号の状態（NIP-44 が無い・一時停止・復号中）を出す。
  * showNewRow なら先頭に「新しいメッセージを送る」（相手を入れて onSelect。まだ会話の無い相手でもよい）。
  * scope で出す会話を選ぶ（#970。ネイティブ DmList / DmColumn と同じ）
+ * [#1054] tab / onTabChange = 開いているタブを外で持つ（メッセージ画面）。スマホ幅では会話を開くとこの一覧が
+ * アンマウントされるので、ここだけで持つと会話から戻ったときに「フォロー中」に戻ってしまう。
+ * タブの行の右に「すべて既読にする」（未読のある会話を両方のタブのぶんまとめて既読に。未読が無ければ出さない）
  */
 export function ConversationList({
   selectedPeer,
@@ -32,21 +38,35 @@ export function ConversationList({
   showBanners,
   showNewRow,
   scope,
+  tab: chosenTab,
+  onTabChange,
 }: {
   selectedPeer: string | null;
   onSelect(peer: string): void;
   showBanners: boolean;
   showNewRow: boolean;
   scope: ConversationScope;
+  tab?: DmTab;
+  onTabChange?(tab: DmTab): void;
 }) {
   const t = useT();
   const all = useConversations();
   const loaded = useDm((s) => s.loaded);
+  const me = useDm((s) => s.owner);
   const [composing, setComposing] = useState(false);
   // 開いている会話が「その他」なら、最初は「その他」を見せる（選んだ行が隠れないように）
-  const [tab, setTab] = useState<Tab>(() =>
+  const [ownTab, setOwnTab] = useState<DmTab>(() =>
     all.find((c) => c.peer === selectedPeer)?.accepted === false ? "others" : "following",
   );
+  const tab = chosenTab ?? ownTab;
+  function setTab(next: DmTab) {
+    setOwnTab(next);
+    onTabChange?.(next);
+  }
+  const anyUnread = all.some((c) => c.unread > 0);
+  function markAll() {
+    if (me !== null && markAllSeen(me, all) > 0) showToast(t("web_dm_marked_all_read"));
+  }
   const others = all.filter((c) => !c.accepted);
   const othersUnread = others.reduce((sum, c) => sum + c.unread, 0);
   const othersTab = scope === "tabs" && tab === "others";
@@ -56,31 +76,38 @@ export function ConversationList({
     <div className={styles.root}>
       {showBanners && <Banners />}
       {scope === "tabs" && (
-        <div role="tablist" aria-label={t("nav_dm")} className={styles.tabs}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "following"}
-            className={styles.tab}
-            onClick={() => setTab("following")}
-          >
-            {t("dm_tab_following")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "others"}
-            className={styles.tab}
-            onClick={() => setTab("others")}
-          >
-            {t("dm_tab_others")}
-            {/* 通知と未読の合計には数えないので、ここで気付けるように件数を出す */}
-            {othersUnread > 0 && (
-              <span className={styles.tabCount} aria-hidden="true">
-                {badgeText(othersUnread)}
-              </span>
-            )}
-          </button>
+        <div className={styles.tabBar}>
+          <div role="tablist" aria-label={t("nav_dm")} className={styles.tabs}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "following"}
+              className={styles.tab}
+              onClick={() => setTab("following")}
+            >
+              {t("dm_tab_following")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "others"}
+              className={styles.tab}
+              onClick={() => setTab("others")}
+            >
+              {t("dm_tab_others")}
+              {/* 通知と未読の合計には数えないので、ここで気付けるように件数を出す */}
+              {othersUnread > 0 && (
+                <span className={styles.tabCount} aria-hidden="true">
+                  {badgeText(othersUnread)}
+                </span>
+              )}
+            </button>
+          </div>
+          {anyUnread && (
+            <button type="button" className={styles.markAll} onClick={markAll}>
+              {t("web_dm_mark_all_read")}
+            </button>
+          )}
         </div>
       )}
       {othersTab && <p className={styles.caption}>{t("dm_others_desc")}</p>}
