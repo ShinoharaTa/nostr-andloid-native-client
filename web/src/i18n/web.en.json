@@ -215,6 +215,7 @@
   "web_picker_make_shortcode_hint": "Leave empty to name it automatically",
   "web_picker_make_shortcode_invalid": "Shortcodes can only use letters, numbers, _ and -",
   "web_picker_make_shortcode_label": "Shortcode (optional)",
+  "web_picker_popular": "Popular",
   "web_picker_search_label": "Search emoji",
   "web_pin_added": "Pinned to your profile",
   "web_pin_removed": "Unpinned",

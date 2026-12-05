@@ -215,6 +215,7 @@
   "web_picker_make_shortcode_hint": "空なら自動で名前を付けます",
   "web_picker_make_shortcode_invalid": "ショートコードは英数字と _ - だけ使えます",
   "web_picker_make_shortcode_label": "ショートコード（任意）",
+  "web_picker_popular": "定番",
   "web_picker_search_label": "絵文字を検索",
   "web_pin_added": "プロフィールに固定しました",
   "web_pin_removed": "固定を解除しました",
