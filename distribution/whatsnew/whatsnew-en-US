@@ -1,10 +1,9 @@
-- Nicknames: give anyone a name only you can see (profile ⋯). Synced across your devices
-- "Japanese" column: add from Add column → Global (posts with kana, plus people you follow)
-- Follow buttons show "Working" until done; buttons in follow lists
-- Choose where the status button goes (Settings → Display)
-- Status and Now Playing
-- Yo (nostr-yo) in notifications
-- Request deletion of your own chat messages
-- Read aloud (ZEN-TTS)
-- Block and report from ⋯
-- Pick a wallet on each zap
+- Fixed profile posts not loading or stopping; pinned posts are labeled
+- Filter notifications to people you follow
+- Single images are shown uncropped
+- Tap a reaction emoji in notifications to enlarge it and add custom emoji to your list
+- Faster emoji picker; custom emoji follow your list's order
+- "Mark all as read" in DMs
+- Bottom navigation bar option for single column (Settings → Display)
+- Hide chosen public chats from Following
+- Nicknames only you can see (profile ⋯)
