@@ -43,9 +43,33 @@ internal object OwnRefetch {
         .sortedByDescending { it.createdAt }
         .firstOrNull(verify)
 
-    /** EOSE を返したリレー数と届いた最新版から結果を決める。イベントが届いていれば応答があったとみなす */
-    fun outcome(eoseRelays: Int, latest: NostrEvent?): Result =
-        if (eoseRelays == 0 && latest == null) Result.Unreachable else Result.Reached(latest)
+    /**
+     * 取り直しの結果を決める。イベントが届いていれば応答があったとみなす。
+     *
+     * [#1108] どこからも版が届かず（[latest] が null）、手元にも一度も版が無い（[haveLocal] が false）ときは、
+     * 「まだリストを作っていない」と決める前に、**リストを置いているはずのリレー**から十分な応答を待つ。
+     * EOSE が 1 つあるだけで「無い」と決めると、ログイン直後やキャッシュ消去直後に、リストを持たないリレー
+     * （インデクサ・足したばかりのリレー）だけが応答したとき、空を土台に発行してリレー上のリストを上書きする
+     * （フォローが 1 人だけになる）。
+     *
+     * [eose] は EOSE を返したリレー、[targets] は聞いたリレー、[writeRelays] は自分の書き込みリレー（どれも正規化した URL）。
+     * 書き込みリレーの過半（無ければ、聞いたリレーの過半）が応答していれば「無い」と判断する。
+     */
+    fun outcome(
+        eose: Set<String>,
+        latest: NostrEvent?,
+        haveLocal: Boolean,
+        targets: Set<String>,
+        writeRelays: Set<String>,
+    ): Result = when {
+        latest != null -> Result.Reached(latest)
+        eose.isEmpty() -> Result.Unreachable
+        haveLocal -> Result.Reached(null)
+        else -> {
+            val must = writeRelays.intersect(targets).ifEmpty { targets }
+            if (must.count { it in eose } * 2 > must.size) Result.Reached(null) else Result.Unreachable
+        }
+    }
 
     /**
      * 丸ごと置き換える編集（エディタで作った一覧で発行するもの）で、編集の土台にした版 [basedOnAt] より新しい版が

@@ -3780,7 +3780,7 @@ class EventRepository(
             // 最新版を採る（他の端末で変えたピン留めを消さない）。楽観更新中は受信を止めているので
             // 手元への反映は待たず、取り直した版を直接使う。
             val basedOnAt = pinnedRollback?.at ?: 0L
-            val r = refetchOwnReplaceable(PinnedHashtags.KIND, PinnedHashtags.D_TAG)
+            val r = refetchOwnReplaceable(PinnedHashtags.KIND, PinnedHashtags.D_TAG, haveLocal = basedOnAt > 0L)
             val latest = (r as? OwnRefetch.Result.Reached)?.latest
             if (r is OwnRefetch.Result.Reached && latest != null && OwnRefetch.isStale(latest, basedOnAt)) {
                 pinnedRollback = null
@@ -4371,12 +4371,14 @@ class EventRepository(
      * [#475][#478] 自分の置換可能イベントを read ∪ write ∪ インデクサから取り直す（規則は [OwnRefetch]）。
      * 全リレーの EOSE が揃うか [OwnRefetch.TIMEOUT_MS] で打ち切る。届いた版は通常の取り込み経路にも流れる。
      */
-    private suspend fun refetchOwnReplaceable(kind: Int, dTag: String? = null): OwnRefetch.Result {
+    private suspend fun refetchOwnReplaceable(kind: Int, dTag: String? = null, haveLocal: Boolean = true): OwnRefetch.Result {
         val me = myPubkey ?: return OwnRefetch.Result.Unreachable
         val subId = "ownref_${kind}_${Random.nextInt(1_000_000)}"
         val collector = OwnRefetchCollector()
-        val targets = (q.allRelays().executeAsList().filter { it.read != 0L || it.write != 0L }.map { it.url } + indexerRelays)
+        val rows = q.allRelays().executeAsList()
+        val targets = (rows.filter { it.read != 0L || it.write != 0L }.map { it.url } + indexerRelays)
             .map { normalizeRelayUrl(it) }.filter { it.isNotBlank() }.toSet()
+        val writeRelays = rows.filter { it.write != 0L }.map { normalizeRelayUrl(it.url) }.toSet()
         ownRefetches.update { it + (subId to collector) }
         try {
             subscribeTargeted(
@@ -4391,7 +4393,9 @@ class EventRepository(
         val latest = withContext(Dispatchers.Default) {
             OwnRefetch.latest(collector.events.value, me, kind, dTag) { EventCrypto.verify(it) }
         }
-        return OwnRefetch.outcome(collector.eose.value.size, latest)
+        // [#1108] 手元に一度も版が無いときは、書き込みリレーの過半が応答していなければ「リストが無い」と決めない
+        val eose = collector.eose.value.mapTo(HashSet()) { normalizeRelayUrl(it) }
+        return OwnRefetch.outcome(eose, latest, haveLocal, targets, writeRelays)
     }
 
     /**
@@ -4405,7 +4409,8 @@ class EventRepository(
         notify: Boolean = true,
         localAt: () -> Long,
     ): OwnRefetch.Result {
-        val r = refetchOwnReplaceable(kind, dTag)
+        // [#1108] 手元に版があるか（無ければ、取り直しの「どこにも無い」の判断を厳しくする）
+        val r = refetchOwnReplaceable(kind, dTag, haveLocal = localAt() > 0L)
         val latest = (r as? OwnRefetch.Result.Reached)?.latest
         val caughtUp = latest == null || localAt() >= latest.createdAt ||
             withTimeoutOrNull(OwnRefetch.CATCH_UP_MS) { while (localAt() < latest.createdAt) delay(50); true } == true
