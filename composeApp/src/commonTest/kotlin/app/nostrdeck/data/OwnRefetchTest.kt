@@ -53,15 +53,50 @@ class OwnRefetchTest {
 
     // ---- outcome ----
 
+    private val w1 = "wss://write1.example"
+    private val w2 = "wss://write2.example"
+    private val w3 = "wss://write3.example"
+    private val indexer = "wss://indexer.example"
+    private fun outcome(
+        eose: Set<String>, latest: app.nostrdeck.model.NostrEvent? = null, haveLocal: Boolean = false,
+        targets: Set<String> = setOf(w1, w2, w3, indexer), write: Set<String> = setOf(w1, w2, w3),
+    ) = OwnRefetch.outcome(eose, latest, haveLocal, targets, write)
+
     @Test
     fun no_eose_and_no_event_is_unreachable() {
-        assertIs<OwnRefetch.Result.Unreachable>(OwnRefetch.outcome(eoseRelays = 0, latest = null))
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = emptySet()))
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = emptySet(), haveLocal = true))
     }
 
     @Test
-    fun eose_without_event_means_the_list_does_not_exist_yet() {
-        // 応答はあったが誰も持っていない = まだリストを作っていない（新規アカウント）。空から発行してよい。
-        val r = OwnRefetch.outcome(eoseRelays = 2, latest = null)
+    fun eose_from_most_write_relays_without_event_means_the_list_does_not_exist_yet() {
+        // 書き込みリレーの過半が「無い」と答えた = まだリストを作っていない（新規アカウント）。空から発行してよい。
+        val r = outcome(eose = setOf(w1, w2))
+        assertIs<OwnRefetch.Result.Reached>(r)
+        assertNull(r.latest)
+        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1, w2, w3, indexer)))
+    }
+
+    @Test
+    fun without_a_local_version_an_answer_from_relays_that_do_not_hold_my_lists_is_not_enough() {
+        // [#1108] ログイン直後・キャッシュ消去直後。インデクサだけ、または書き込みリレーの半分以下しか応答していない。
+        // ここで「無い」と決めると、フォロー 1 人だけの kind:3 を発行してリレー上のリストを上書きする。
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(indexer)))
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1, indexer)))
+        // 書き込みリレーが 2 つなら両方、1 つならその 1 つ
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1), targets = setOf(w1, w2), write = setOf(w1, w2)))
+        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1, w2), targets = setOf(w1, w2), write = setOf(w1, w2)))
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(indexer), targets = setOf(w1, indexer), write = setOf(w1)))
+        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1), targets = setOf(w1, indexer), write = setOf(w1)))
+        // 書き込みリレーが 1 つも無ければ、聞いたリレーの過半
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1), targets = setOf(w1, w2), write = emptySet()))
+        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1, w2), targets = setOf(w1, w2, w3), write = emptySet()))
+    }
+
+    @Test
+    fun with_a_local_version_any_answer_is_enough() {
+        // 手元に版があれば、今までどおり 1 つの応答で進める（手元の版を土台にする）
+        val r = outcome(eose = setOf(indexer), haveLocal = true)
         assertIs<OwnRefetch.Result.Reached>(r)
         assertNull(r.latest)
     }
@@ -69,7 +104,8 @@ class OwnRefetchTest {
     @Test
     fun an_event_counts_as_a_response_even_before_eose() {
         val e = ev("e", 3, 100)
-        assertEquals(OwnRefetch.Result.Reached(e), OwnRefetch.outcome(eoseRelays = 0, latest = e))
+        assertEquals(OwnRefetch.Result.Reached(e), outcome(eose = emptySet(), latest = e))
+        assertEquals(OwnRefetch.Result.Reached(e), outcome(eose = setOf(indexer), latest = e))
     }
 
     // ---- isStale ----
