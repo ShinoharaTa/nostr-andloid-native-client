@@ -54,10 +54,12 @@ class BlockUserTest {
         dbFile: File,
         scope: CoroutineScope,
         db: NostrDb = createDatabase(DriverFactory(dbFile)),
+        refetchTimeoutMs: Long = REFETCH_TIMEOUT_MS,
     ): EventRepository {
         SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(me) }))
         // リレーにつながない（offline）ので、ミュートリストの取り直しは届かず、保存できない。
-        val repo = EventRepository(db, scope, emptyList(), offline = true)
+        // [#1090] 取り直しは誰も返事をしないまま打ち切りまで待つ。本番の 5 秒を待たないよう短くする。
+        val repo = EventRepository(db, scope, emptyList(), offline = true, ownRefetchTimeoutMs = refetchTimeoutMs)
         repo.start()
         withTimeout(5_000) { repo.loggedInPubkey().first { it != null } }
         return repo
@@ -76,7 +78,9 @@ class BlockUserTest {
         val dbFile = File.createTempFile("block-user", ".db").apply { deleteOnExit() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val repo = openRepo(dbFile, scope)
+            // [#1090] 「保存する前から隠れている」を見るので、取り直しの打ち切りは下の隠れるまでの待ち（1 秒）より長くしておく
+            // （保存の試みが終わってから隠すようになったら、1 秒では隠れず落ちる）。
+            val repo = openRepo(dbFile, scope, refetchTimeoutMs = 1_500)
             val result = async(start = CoroutineStart.UNDISPATCHED) { repo.blockResultFlow().first() }
             repo.blockUser(target)
             // 保存する前（取り直しを待っている間）からもう隠れている
@@ -281,6 +285,9 @@ class BlockUserTest {
     }
 
     private companion object {
+        /** [#1090] テストでの取り直しの打ち切り（本番は [app.nostrdeck.data.OwnRefetch.TIMEOUT_MS] = 5 秒）。 */
+        const val REFETCH_TIMEOUT_MS = 200L
+
         /** rc3 が書いた規約の版（[EventRepository.TERMS_VERSION] を #963 で上げる前）。 */
         const val RC3_TERMS_VERSION = "2026-10-30"
     }

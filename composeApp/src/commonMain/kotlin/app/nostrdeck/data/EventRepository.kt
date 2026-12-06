@@ -207,6 +207,11 @@ class EventRepository(
      */
     private val offline: Boolean = false,
     /**
+     * [#1090] 自分の置換可能イベントの取り直し（[refetchOwnReplaceable]）を打ち切るまでの時間。通常は [OwnRefetch.TIMEOUT_MS]。
+     * テストは短くする: リレーにつながないテストでは誰も EOSE を返さず、取り直しのたびに上限まで待つ。
+     */
+    private val ownRefetchTimeoutMs: Long = OwnRefetch.TIMEOUT_MS,
+    /**
      * [#1040] 自分のリストの取り直し・プロフィールの解決で聞きに行くインデクサ。通常は [INDEXER_RELAYS]。
      * テストは空にする: 取り直しのあいだインデクサに一時接続が残り、そこへも発行が届く（発行先 = write ∪ 接続中）ので、
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
@@ -4286,7 +4291,7 @@ class EventRepository(
 
     /**
      * [#475][#478] 自分の置換可能イベントを read ∪ write ∪ インデクサから取り直す（規則は [OwnRefetch]）。
-     * 全リレーの EOSE が揃うか [OwnRefetch.TIMEOUT_MS] で打ち切る。届いた版は通常の取り込み経路にも流れる。
+     * 全リレーの EOSE が揃うか [ownRefetchTimeoutMs]（通常は [OwnRefetch.TIMEOUT_MS]）で打ち切る。届いた版は通常の取り込み経路にも流れる。
      */
     private suspend fun refetchOwnReplaceable(kind: Int, dTag: String? = null): OwnRefetch.Result {
         val me = myPubkey ?: return OwnRefetch.Result.Unreachable
@@ -4300,7 +4305,7 @@ class EventRepository(
                 subId, targets,
                 Filter(kinds = listOf(kind), authors = listOf(me), dTags = dTag?.let { listOf(it) }, limit = 1),
             )
-            withTimeoutOrNull(OwnRefetch.TIMEOUT_MS) { collector.eose.first { it.size >= targets.size } }
+            withTimeoutOrNull(ownRefetchTimeoutMs) { collector.eose.first { it.size >= targets.size } }
         } finally {
             ownRefetches.update { it - subId }
             scheduleTransientCleanup(subId, delayMs = 3_000L)   // REQ と、インデクサへの一時接続を閉じる
