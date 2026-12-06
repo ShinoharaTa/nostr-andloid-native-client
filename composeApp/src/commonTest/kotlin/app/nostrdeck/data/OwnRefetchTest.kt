@@ -69,8 +69,8 @@ class OwnRefetchTest {
     }
 
     @Test
-    fun eose_from_most_write_relays_without_event_means_the_list_does_not_exist_yet() {
-        // 書き込みリレーの過半が「無い」と答えた = まだリストを作っていない（新規アカウント）。空から発行してよい。
+    fun eose_from_enough_write_relays_without_event_means_the_list_does_not_exist_yet() {
+        // 書き込みリレーの半数以上が「無い」と答えた = まだリストを作っていない（新規アカウント）。空から発行してよい。
         val r = outcome(eose = setOf(w1, w2))
         assertIs<OwnRefetch.Result.Reached>(r)
         assertNull(r.latest)
@@ -78,18 +78,29 @@ class OwnRefetchTest {
     }
 
     @Test
+    fun one_slow_relay_out_of_two_does_not_block_a_new_account() {
+        // 既定の構成は書き込みリレーが 2 つ。片方が遅い・落ちているだけで最初のフォローを止めない。
+        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1), targets = setOf(w1, w2, indexer), write = setOf(w1, w2)))
+        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w2, indexer), targets = setOf(w1, w2, indexer), write = setOf(w1, w2)))
+        // 4 つなら 2 つ
+        val w4 = "wss://write4.example"
+        val four = setOf(w1, w2, w3, w4)
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1), targets = four, write = four))
+        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1, w3), targets = four, write = four))
+    }
+
+    @Test
     fun without_a_local_version_an_answer_from_relays_that_do_not_hold_my_lists_is_not_enough() {
-        // [#1108] ログイン直後・キャッシュ消去直後。インデクサだけ、または書き込みリレーの半分以下しか応答していない。
+        // [#1108] ログイン直後・キャッシュ消去直後。インデクサだけ、または書き込みリレーの半数未満しか応答していない。
         // ここで「無い」と決めると、フォロー 1 人だけの kind:3 を発行してリレー上のリストを上書きする。
         assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(indexer)))
         assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1, indexer)))
-        // 書き込みリレーが 2 つなら両方、1 つならその 1 つ
-        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1), targets = setOf(w1, w2), write = setOf(w1, w2)))
-        assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1, w2), targets = setOf(w1, w2), write = setOf(w1, w2)))
+        // 書き込みリレーが応答していなければ、インデクサが応答していても足りない
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(indexer), targets = setOf(w1, w2, indexer), write = setOf(w1, w2)))
         assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(indexer), targets = setOf(w1, indexer), write = setOf(w1)))
         assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1), targets = setOf(w1, indexer), write = setOf(w1)))
-        // 書き込みリレーが 1 つも無ければ、聞いたリレーの過半
-        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1), targets = setOf(w1, w2), write = emptySet()))
+        // 書き込みリレーが 1 つも無ければ、聞いたリレーの半数以上
+        assertIs<OwnRefetch.Result.Unreachable>(outcome(eose = setOf(w1), targets = setOf(w1, w2, w3), write = emptySet()))
         assertIs<OwnRefetch.Result.Reached>(outcome(eose = setOf(w1, w2), targets = setOf(w1, w2, w3), write = emptySet()))
     }
 

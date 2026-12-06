@@ -53,7 +53,9 @@ internal object OwnRefetch {
      * （フォローが 1 人だけになる）。
      *
      * [eose] は EOSE を返したリレー、[targets] は聞いたリレー、[writeRelays] は自分の書き込みリレー（どれも正規化した URL）。
-     * 書き込みリレーの過半（無ければ、聞いたリレーの過半）が応答していれば「無い」と判断する。
+     * 書き込みリレーの半数以上（無ければ、聞いたリレーの半数以上）が応答していれば「無い」と判断する。
+     * 「過半」にすると、書き込みリレーが 2 つ（既定の構成）のとき両方の応答が要り、片方が遅い・落ちているだけで
+     * 新しいアカウントの最初のフォローやプロフィールの保存が止まる。
      */
     fun outcome(
         eose: Set<String>,
@@ -67,7 +69,7 @@ internal object OwnRefetch {
         haveLocal -> Result.Reached(null)
         else -> {
             val must = writeRelays.intersect(targets).ifEmpty { targets }
-            if (must.count { it in eose } * 2 > must.size) Result.Reached(null) else Result.Unreachable
+            if (must.count { it in eose } * 2 >= must.size) Result.Reached(null) else Result.Unreachable
         }
     }
 

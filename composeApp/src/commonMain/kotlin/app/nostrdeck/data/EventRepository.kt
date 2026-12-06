@@ -4393,7 +4393,7 @@ class EventRepository(
         val latest = withContext(Dispatchers.Default) {
             OwnRefetch.latest(collector.events.value, me, kind, dTag) { EventCrypto.verify(it) }
         }
-        // [#1108] 手元に一度も版が無いときは、書き込みリレーの過半が応答していなければ「リストが無い」と決めない
+        // [#1108] 手元に一度も版が無いときは、書き込みリレーの半数以上が応答していなければ「リストが無い」と決めない
         val eose = collector.eose.value.mapTo(HashSet()) { normalizeRelayUrl(it) }
         return OwnRefetch.outcome(eose, latest, haveLocal, targets, writeRelays)
     }
