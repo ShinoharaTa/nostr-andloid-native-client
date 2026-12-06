@@ -738,6 +738,11 @@ SELECT key, value FROM app_setting WHERE key LIKE ? || '%';
 putSetting:
 INSERT OR REPLACE INTO app_setting(key, value) VALUES (?, ?);
 
+-- 取り込みのトランザクションの先頭で呼び、書き込みロックを先に取る（1 行も変えない）。
+-- 「読んでから書く」トランザクションは、読んだあとに別の接続が書き込むと、書き込みに移れず失敗する。
+takeWriteLock:
+UPDATE app_setting SET value = value WHERE key = '';
+
 -- [#961] 使わなくなったキーを消す（開発者のリレーへの送信待ち developer_outbox）。
 deleteSetting:
 DELETE FROM app_setting WHERE key = ?;
