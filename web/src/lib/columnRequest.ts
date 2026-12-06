@@ -69,6 +69,18 @@ export function toSearchProtocols(f: ReqFilter, limit: number): Filter[] {
   ];
 }
 
+/**
+ * [#1136] 検索用のリレー（SEARCH_RELAYS）へ聞く検索カラムか（requestFor が SEARCH_RELAYS へ投げる条件と同じ）。
+ * 表示（viewFor）は「ストアの kind:1 全部のうち語に当たるもの」なので、ほかのカラム・スレッド・引用元・
+ * プロフィールの取得で入った投稿にも当たる。読む側（useColumnFeed）は、このカラムの REQ で受け取った最古の
+ * 時刻を下限と遡りの起点にする
+ */
+export function isSearchColumn(spec: ColumnSpec): boolean {
+  if (spec.kind !== "GLOBAL") return false;
+  const f = spec.filter;
+  return f.words.length > 0 || (f.search !== null && f.search.trim() !== "");
+}
+
 function followAuthors(follows: readonly string[], me: string | null): string[] {
   return [...new Set(me ? [...follows, me] : follows)];
 }
