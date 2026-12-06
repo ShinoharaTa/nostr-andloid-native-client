@@ -217,6 +217,11 @@ class EventRepository(
      */
     private val dmRelaysFetchWaitMs: Long = DM_RELAYS_FETCH_WAIT_MS,
     /**
+     * [#1090] ログインしてから、保存できていないブロックを最初にやり直すまでの時間。通常は [MODERATION_RETRY_FIRST_MS]。
+     * テストは短くする（「やり直しが走っても通報は出ない」を、本番の 15 秒を待たずに見るため）。
+     */
+    private val moderationRetryFirstMs: Long = MODERATION_RETRY_FIRST_MS,
+    /**
      * [#1040] 自分のリストの取り直し・プロフィールの解決で聞きに行くインデクサ。通常は [INDEXER_RELAYS]。
      * テストは空にする: 取り直しのあいだインデクサに一時接続が残り、そこへも発行が届く（発行先 = write ∪ 接続中）ので、
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
@@ -488,7 +493,7 @@ class EventRepository(
         // （リレーにつながらなかった分が、つながったあとに届くように）。
         scope.launch {
             myPubkeyFlow.filterNotNull().collectLatest {
-                delay(MODERATION_RETRY_FIRST_MS)
+                delay(moderationRetryFirstMs)
                 while (true) {
                     retryPendingBlocks()
                     delay(MODERATION_RETRY_INTERVAL_MS)
