@@ -1,0 +1,7 @@
+-- v16 -> v17: [#1093] 投稿（kind:1）が届いたリレー。リレーを指定したグローバルカラムが、指定したリレーから
+-- 届いた投稿だけを並べるために引く。既にある投稿の分は無い（起動のたびにタイムラインを解放して読み直す）。
+CREATE TABLE event_relay (
+    event_id TEXT NOT NULL,
+    relay    TEXT NOT NULL,
+    PRIMARY KEY (event_id, relay)
+);
