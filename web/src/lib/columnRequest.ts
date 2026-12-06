@@ -1,6 +1,7 @@
 import type { Filter } from "applesauce-core/helpers/filter";
+import { getSeenRelays } from "applesauce-core/helpers/relays";
 import type { NostrEvent } from "nostr-tools/pure";
-import { rootOf } from "../features/compose/tags";
+import { normalizeRelayUrl, rootOf } from "../features/compose/tags";
 import { isStatusVisible, STATUS_KIND, STATUS_MAX_AGE_SEC } from "../features/status/statusModel";
 import type { ColumnKind, ColumnSpec, ReqFilter } from "./columns";
 import { matchesLang } from "./contentLang";
@@ -47,7 +48,12 @@ function hasChannelIfChat(e: NostrEvent): boolean {
 }
 
 export type RequestPlan = { relays: readonly string[]; filters: Filter[] } | null;
-export type ViewPlan = { filters: Filter[]; predicate?: (e: NostrEvent) => boolean };
+/**
+ * EventStore から読む条件。predicate は読んだ後の絞り込み。
+ * bySeenRelay: predicate が「届いたリレー」を見る（#1092）。届いたリレーはあとから増えるので、
+ * 読む側は EventStore の update$ でも絞り直す
+ */
+export type ViewPlan = { filters: Filter[]; predicate?: (e: NostrEvent) => boolean; bySeenRelay?: boolean };
 export type Ctx = { me: string | null; follows: readonly string[] | null; relays: readonly string[] };
 
 /** ReqFilter → NIP-01 のフィルタ（ネイティブの toProtocol） */
@@ -191,6 +197,24 @@ export function pagedFilterFor(spec: ColumnSpec, plan: RequestPlan): Filter | nu
   return plan.filters.length === 1 ? plan.filters[0] : null;
 }
 
+/**
+ * [#1092] リレーを指定したグローバルが並べてよい投稿か（指定したリレーのどれかから届いた投稿だけ）。
+ * リレーを指定していないカラム・語句で探すカラム（検索用のリレーへ投げる）は null（届いたリレーで絞らない）。
+ * REQ（requestFor）が f.relays へ投げる条件と同じ。URL は末尾の / をそろえて比べる
+ */
+export function seenOnColumnRelays(spec: ColumnSpec): ((e: NostrEvent) => boolean) | null {
+  const f = spec.filter;
+  if (spec.kind !== "GLOBAL" || f.relays.length === 0) return null;
+  if (f.words.length > 0 || (f.search !== null && f.search.trim() !== "")) return null;
+  const relays = new Set(f.relays.map(normalizeRelayUrl));
+  return (e) => {
+    const seen = getSeenRelays(e);
+    if (!seen) return false;
+    for (const relay of seen) if (relays.has(normalizeRelayUrl(relay))) return true;
+    return false;
+  };
+}
+
 /** EventStore から読む条件（limit なし・kind:5 は含めない）。predicate は読んだ後の絞り込み */
 export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
   const f = spec.filter;
@@ -236,15 +260,22 @@ export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
       },
     };
   }
+  // [#1092] リレーを指定したグローバルは、指定したリレーから届いた投稿だけを並べる
+  // （ほかのカラムが別のリレーから受け取った投稿を混ぜない）
+  const fromColumnRelays = seenOnColumnRelays(spec);
   // [#1037] 言語で絞るグローバル（「日本語」）: かなを含む投稿と、フォロー中の人の投稿（かなが無くても出す）。
-  // 母集合はストアの kind:1 全部（どのリレーから届いたかは見ない。ほかのグローバルと同じ）
+  // かなを含む投稿は指定したリレーから届いたものだけ。フォロー中の人の投稿は、指定リレーに無くても届くよう
+  // 読むリレーへも張っている（followsFilterFor）ので、どのリレーから届いても出す
   if (spec.kind === "GLOBAL" && f.lang !== null && f.search === null) {
     const lang = f.lang;
     const follows = f.withFollows ? new Set(ctx.follows ?? []) : null;
     const { limit: _l, search: _s, ...filter } = toProtocol(f, 0);
     return {
       filters: [filter],
-      predicate: (e) => matchesLang(lang, e.content) || (follows?.has(e.pubkey) ?? false),
+      predicate: (e) =>
+        (matchesLang(lang, e.content) && (fromColumnRelays?.(e) ?? true)) ||
+        (follows?.has(e.pubkey) ?? false),
+      ...(fromColumnRelays ? { bySeenRelay: true } : {}),
     };
   }
   // EventStore のメモリ DB は search 付きのフィルタに常に空を返す（matchFilters は無視する）ので外し、
@@ -254,6 +285,7 @@ export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
   if (search !== null && search.trim() !== "") {
     return { filters: [filter], predicate: (e) => matchesSearch(e, search) };
   }
+  if (fromColumnRelays) return { filters: [filter], predicate: fromColumnRelays, bySeenRelay: true };
   return { filters: [filter] };
 }
 

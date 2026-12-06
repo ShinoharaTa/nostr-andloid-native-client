@@ -2,7 +2,7 @@ import { type EventPointer, getEventPointerFromETag } from "applesauce-core/help
 import { use$ } from "applesauce-react/hooks/use-$";
 import type { NostrEvent } from "nostr-tools/pure";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { combineLatest, map, Subscription, startWith } from "rxjs";
+import { auditTime, combineLatest, filter, map, Subscription, startWith } from "rxjs";
 import { useT } from "../../i18n";
 import {
   type Ctx,
@@ -66,6 +66,8 @@ export type ColumnFeed = {
 };
 
 const NO_EVENTS: NostrEvent[] = [];
+/** [#1092] 届いたリレーが増えたときの絞り直しをまとめる間隔（同じ投稿が複数のリレーから続けて届く） */
+const SEEN_RECHECK_MS = 150;
 
 const resolveEvent = (id: string) => eventStore.getEvent(id);
 
@@ -171,13 +173,22 @@ export function useColumnFeed(
   }, [plan, paged, epoch, outboxKey, followsReq, relays]);
 
   const events =
-    use$(
-      () =>
-        eventStore
-          .timeline(view.filters)
-          .pipe(map((list) => (view.predicate ? list.filter(view.predicate) : list))),
-      [view],
-    ) ?? NO_EVENTS;
+    use$(() => {
+      const list$ = eventStore.timeline(view.filters);
+      // [#1092] 届いたリレーで絞るカラムは、手元にある投稿が指定リレーからも届いたとき（update$）にも絞り直す。
+      // timeline は投稿が増減したときしか流れない
+      const source$ = view.bySeenRelay
+        ? combineLatest([
+            list$,
+            eventStore.update$.pipe(
+              filter((e) => e.kind === 1),
+              auditTime(SEEN_RECHECK_MS),
+              startWith(null),
+            ),
+          ]).pipe(map(([list]) => list))
+        : list$;
+      return source$.pipe(map((list) => (view.predicate ? list.filter(view.predicate) : list)));
+    }, [view]) ?? NO_EVENTS;
 
   // ミュート（#465）。表示する一覧だけから除く（過去読みの起点は除く前の最古）
   const matcher = useMuteMatcher();
