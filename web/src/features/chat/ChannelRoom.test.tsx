@@ -519,6 +519,7 @@ describe("デッキのルームカラム", () => {
           eventId: first.id,
           targetKind: 42,
         }),
+        expect.any(Function),
       ),
     );
 
