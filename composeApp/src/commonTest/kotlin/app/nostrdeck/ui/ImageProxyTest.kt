@@ -80,4 +80,22 @@ class ImageProxyTest {
         assertTrue(!ImageProxy.viaProxy(blocked))
         assertTrue(!ImageProxy.viaProxy("https://blocked-by-proxy.example/other.png"))
     }
+
+    /** [#1088] 小さく出す画像（アイコン・絵文字など）は、元のサイズが 1 MB を超えたら直接は取らない。 */
+    @Test
+    fun small_targets_skip_oversized_origins() {
+        // アイコン（40dp ≒ 120px）・絵文字（高さだけ決まる）は小さい。投稿の画像（画面幅）は小さくない。
+        assertTrue(ImageProxy.isSmallTarget(120, 120))
+        assertTrue(ImageProxy.isSmallTarget(null, 96))
+        assertTrue(ImageProxy.isSmallTarget(512, 300))
+        assertTrue(!ImageProxy.isSmallTarget(1080, 600))
+        assertTrue(!ImageProxy.isSmallTarget(300, 900))
+        // 大きさが決まっていない（元の大きさのまま出す）ものは対象外。
+        assertTrue(!ImageProxy.isSmallTarget(null, null))
+
+        assertTrue(ImageProxy.originTooLarge(2_600_000))
+        assertTrue(!ImageProxy.originTooLarge(1_000_000))
+        // サイズが分からなければ今までどおり取る。
+        assertTrue(!ImageProxy.originTooLarge(null))
+    }
 }

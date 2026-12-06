@@ -275,7 +275,15 @@ class MainActivity : ComponentActivity() {
  * （= 一時的な失敗で圧縮を無駄に諦めない）。
  */
 internal object ProxyFallbackInterceptor : Interceptor {
-    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+    override suspend fun intercept(chain: Interceptor.Chain): ImageResult = load(chain)
+
+    private suspend fun load(chain: Interceptor.Chain): ImageResult {
+        val data = chain.request.data
+        // プロキシを通さない URL（拒否されたと学習済みのホスト等）。元のサイズのまま取ることになる。
+        if (data is String && ImageProxy.originOf(data) == null) {
+            oversizedForSmallTarget(chain, data)?.let { return it }
+            return chain.proceed()
+        }
         val result = try {
             chain.proceed()
         } catch (c: CancellationException) {
@@ -292,19 +300,82 @@ internal object ProxyFallbackInterceptor : Interceptor {
         val origin = ImageProxy.originOf(chain.request.data) ?: return null
         // ポリシー拒否(400/403)のホストだけ学習して以後プロキシを回避する。
         if (isPolicyBlock(cause)) ImageProxy.markProxyBlocked(origin)
+        oversizedForSmallTarget(chain, origin)?.let { return it }
         val retry = chain.request.newBuilder().data(origin).build()
         return chain.withRequest(retry).proceed()
     }
 
-    /** 失敗原因が「プロキシによる恒久的な拒否」(HTTP 400/403)かどうか。 */
-    private fun isPolicyBlock(cause: Throwable?): Boolean {
+    /**
+     * [#1088] 小さく出す画像（アイコン・カスタム絵文字など）を元 URL から直接取るとき、元のサイズが上限を超えていたら
+     * 取らずに失敗として返す（表示は既定の絵）。プロキシに拒否されたホストは縮められないので、40dp のアイコンに
+     * 数 MB の原寸を取っていた。大きく出す画像（投稿の画像）と、サイズの分からないものは今までどおり取る。
+     */
+    private suspend fun oversizedForSmallTarget(chain: Interceptor.Chain, url: String): ImageResult? {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        val width = (chain.size.width as? coil3.size.Dimension.Pixels)?.px
+        val height = (chain.size.height as? coil3.size.Dimension.Pixels)?.px
+        if (!ImageProxy.isSmallTarget(width, height)) return null
+        // もう端末にあるものは聞かない（取る量は増えない。表示も待たせない）。
+        if (cachedOnDisk(chain.request.context, url)) return null
+        val length = OriginSize.contentLength(url)
+        if (!ImageProxy.originTooLarge(length)) return null
+        return ErrorResult(null, chain.request, ImageSkipped("origin is $length bytes"))
+    }
+
+    private suspend fun cachedOnDisk(context: android.content.Context, url: String): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            listOfNotNull(
+                SingletonImageLoader.get(context).diskCache,
+                app.nostrdeck.ui.EmojiImageCache.loader(context).diskCache,
+            ).any { cache -> runCatching { cache.openSnapshot(url)?.use { true } ?: false }.getOrDefault(false) }
+        }
+
+    private fun httpStatusOf(cause: Throwable?): Int? {
         var e: Throwable? = cause
         var depth = 0
         while (e != null && depth < 8) {
-            if (e is HttpException) return e.response.code == 400 || e.response.code == 403
+            if (e is HttpException) return e.response.code
             e = e.cause
             depth++
         }
-        return false
+        return null
+    }
+
+    /** 失敗原因が「プロキシによる恒久的な拒否」(HTTP 400/403)かどうか。 */
+    private fun isPolicyBlock(cause: Throwable?): Boolean {
+        val code = httpStatusOf(cause)
+        return code == 400 || code == 403
+    }
+}
+
+/** [#1088] 取りに行かずに失敗として返した（元のサイズが大きすぎる）。 */
+internal class ImageSkipped(message: String) : RuntimeException(message)
+
+/**
+ * [#1088] 元 URL の画像のサイズ（HEAD の Content-Length）。小さく出す画像を直接取る前にだけ聞く。
+ * 結果は URL ごとに覚える（セッション内）。取れなければ null（今までどおり取る）。
+ */
+internal object OriginSize {
+    private const val UNKNOWN = -1L
+    private val client by lazy {
+        okhttp3.OkHttpClient.Builder().callTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
+    private val known = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 500
+    }
+
+    suspend fun contentLength(url: String): Long? {
+        synchronized(known) { known[url] }?.let { return it.takeIf { n -> n != UNKNOWN } }
+        val length = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                // 圧縮を頼まない（Content-Length を元のサイズで受け取る）。
+                val request = okhttp3.Request.Builder().url(url).head().header("Accept-Encoding", "identity").build()
+                client.newCall(request).execute().use { r ->
+                    if (r.isSuccessful) r.header("Content-Length")?.toLongOrNull() else null
+                }
+            }.getOrNull()
+        } ?: UNKNOWN
+        synchronized(known) { known[url] = length }
+        return length.takeIf { it != UNKNOWN }
     }
 }
