@@ -82,6 +82,25 @@ describe("[#1106] 再エンコードできなかった画像（processed が nul
     expect(onReject).toHaveBeenCalledWith(bad);
   });
 
+  it("watchUnprocessable は、作り直す前の結果が遅れて null で届いても知らせない（作り直した版が読めていれば添付は残す）", async () => {
+    const onReject = vi.fn();
+    let failLate: (value: null) => void = () => {};
+    const slow = new Promise<null>((resolve) => {
+      failLate = resolve;
+    });
+    const before = { ...attachment(20), processed: slow } as Attachment;
+    watchUnprocessable([before], onReject);
+    // 解像度を変えて作り直した版（同じ id）。こちらは読めた
+    const after = attachment(20);
+    watchUnprocessable([after], onReject);
+    await after.processed;
+    failLate(null);
+    await slow;
+    await Promise.resolve();
+
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
   it("isEditable は false", async () => {
     expect(await isEditable(unprocessable(20))).toBe(false);
   });

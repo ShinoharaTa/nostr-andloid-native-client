@@ -64,10 +64,14 @@ export function reprocessImages(
 /** [#1106] 「添付できない」と知らせた添付の id（作り直しを重ねても 1 回だけ知らせる） */
 const rejectedIds = new Set<string>();
 
+/** [#1106] 添付の id → いま見ている（いちばん新しい）processed。作り直す前の結果があとから届いても使わない */
+const watchedProcessed = new Map<string, Attachment["processed"]>();
+
 /**
  * [#1106] 再エンコードできなかった画像（processed が null）を呼び出し側へ知らせる。添付を作った・作り直した
  * （createAttachment / reprocessImages / editAttachment）ときに、その添付を渡して呼ぶ。呼び出し側は onReject で
  * 添付を外し、位置情報などを取り除けないので添付できないことを知らせる。同じ添付は 1 回だけ。
+ * 作り直したあと（解像度を変えた・向きを変えた）に、作り直す前の結果が遅れて null で届いても、添付は外さない。
  */
 export function watchUnprocessable(
   list: readonly Attachment[],
@@ -75,7 +79,11 @@ export function watchUnprocessable(
 ): void {
   for (const attachment of list) {
     if (attachment.kind !== "image") continue;
+    watchedProcessed.set(attachment.id, attachment.processed);
     void attachment.processed.then((processed) => {
+      // 作り直す前の結果（あとから別の processed を見始めている）は使わない
+      if (watchedProcessed.get(attachment.id) !== attachment.processed) return;
+      watchedProcessed.delete(attachment.id);
       if (processed !== null || rejectedIds.has(attachment.id)) return;
       rejectedIds.add(attachment.id);
       onReject(attachment);
