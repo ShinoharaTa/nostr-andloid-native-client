@@ -702,6 +702,7 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="zap_comment">Comment (optional)</string>
     <string name="zap_to_fmt">To: %1$s</string>
     <string name="zap_invoice_failed">Couldn’t get an invoice. Check lud16 / relay settings.</string>
+    <string name="zap_invoice_amount_mismatch">The invoice amount differs from the amount you chose, so it was not paid.</string>
     <string name="zap_wallet_failed">Couldn’t open a Lightning wallet.</string>
     <string name="zap_copy_invoice">Copy invoice</string>
     <string name="zap_wallet_open_failed_fmt">Couldn’t open %1$s. Make sure it’s installed, or copy the invoice and paste it into your wallet.</string>
