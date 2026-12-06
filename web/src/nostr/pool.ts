@@ -187,6 +187,36 @@ function writeRelayTable(me: string, rows: readonly RelayRow[]): void {
   }
 }
 
+/** [#1110] リレー表に反映済みの自分の kind:10002 の created_at（アカウントごと）。無ければ 0 */
+const RELAY_LIST_AT_PREFIX = "nostrism.relays.listAt.";
+
+function readRelayListAt(me: string): number {
+  try {
+    const at = Number(localStorage.getItem(`${RELAY_LIST_AT_PREFIX}${me}`));
+    return Number.isSafeInteger(at) && at > 0 ? at : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeRelayListAt(me: string, at: number): void {
+  try {
+    localStorage.setItem(`${RELAY_LIST_AT_PREFIX}${me}`, String(at));
+  } catch {
+    // 容量超過・プライベートモード等はメモリ上の状態だけで続ける
+  }
+}
+
+/** 言語別の既定リレーの行（source: "default"） */
+function defaultRelayRows(): RelayRow[] {
+  return defaultRelays().map((url) => ({
+    url: normalizeURL(url),
+    read: true,
+    write: true,
+    source: "default" as const,
+  }));
+}
+
 /**
  * 初めてこのアカウントのリレー表を作るときの初期値。旧版の全端末共通の保存値（nostrism.relays）があれば
  * アカウントの手動リレーへ 1 度だけ引き継ぎ（#585 挙動1.8。壊さず移行）、無ければ言語別の既定（source: "default"）。
@@ -203,16 +233,12 @@ function seedRelayRows(): RelayRow[] {
       source: "manual" as const,
     }));
   }
-  return defaultRelays().map((url) => ({
-    url: normalizeURL(url),
-    read: true,
-    write: true,
-    source: "default" as const,
-  }));
+  return defaultRelayRows();
 }
 
-type RelayTableState = { me: string | null; rows: RelayRow[] };
-const useRelayTable = create<RelayTableState>()(() => ({ me: null, rows: [] }));
+/** listAt = 反映済みの自分の kind:10002 の created_at（[#1110] これより古い版では表を巻き戻さない） */
+type RelayTableState = { me: string | null; rows: RelayRow[]; listAt: number };
+const useRelayTable = create<RelayTableState>()(() => ({ me: null, rows: [], listAt: 0 }));
 
 function relaySetOfRows(rows: readonly RelayRow[]): RelaySet {
   return {
@@ -237,12 +263,12 @@ export function loadRelayTable(me: string): void {
   const stored = readRelayTable(me);
   const rows = stored ?? seedRelayRows();
   if (stored === null) writeRelayTable(me, rows);
-  useRelayTable.setState({ me, rows });
+  useRelayTable.setState({ me, rows, listAt: readRelayListAt(me) });
 }
 
 /** ログアウト時。保存値は残す（次ログインでまた読み込む）。接続先は起動時の集合へ戻す */
 export function unloadRelayTable(): void {
-  useRelayTable.setState({ me: null, rows: [] });
+  useRelayTable.setState({ me: null, rows: [], listAt: 0 });
   resetRelays();
 }
 
@@ -296,18 +322,30 @@ export function setRelayReadWrite(url: string, read: boolean, write: boolean): v
 /**
  * 自分の kind:10002 を受信・発行したときに反映する（ネイティブ applyRelayList）。同じ url は NIP-65 が勝つ。
  * read できるリレーが 1 つでもあれば、既定(default)のうち今回の一覧に無いものを外す（手動追加は残す。#585）。
+ * [#1110] 前の版にあって今回の一覧に無い NIP-65 の行（source: "nip65"）は外す。残すと、ほかの端末で外した
+ * リレーを読み書きし続け、設定の「保存」（表の全行から kind:10002 を作る）で復活する。手動追加(manual)は残す。
+ * 外した結果、読めるリレーが 1 つも無くなる版（空・write だけの一覧）では、既定を戻す（どこからも読めなくしない）。
+ * createdAt はその kind:10002 の created_at。反映済みの版より古い版（DB から戻した版・遅れているリレーが
+ * 返した版）は無視する（次の起動でも効くよう、反映済みの created_at はアカウントごとに保存する）。
  */
-export function applyOwnRelayList(me: string, prefs: readonly RelayPrefLike[]): void {
+export function applyOwnRelayList(me: string, prefs: readonly RelayPrefLike[], createdAt: number): void {
   ensureRelayTableFor(me);
+  if (createdAt < useRelayTable.getState().listAt) return;
   mutateRelayTable((rows) => {
-    let next = rows;
+    const listed = new Set(prefs.map((p) => p.url));
+    let next = rows.filter((r) => r.source !== "nip65" || listed.has(r.url));
     for (const p of prefs) next = upsertRow(next, { ...p, source: "nip65" });
     if (prefs.some((p) => p.read)) {
-      const keep = new Set(prefs.map((p) => p.url));
-      next = next.filter((r) => r.source !== "default" || keep.has(r.url));
+      next = next.filter((r) => r.source !== "default" || listed.has(r.url));
+    } else if (!next.some((r) => r.read)) {
+      for (const row of defaultRelayRows()) {
+        if (!next.some((r) => r.url === row.url)) next = [...next, row];
+      }
     }
     return next;
   });
+  useRelayTable.setState({ listAt: createdAt });
+  writeRelayListAt(me, createdAt);
 }
 
 /** 購読・取得に使うリレーの変化（購読した時点の値から流す） */
