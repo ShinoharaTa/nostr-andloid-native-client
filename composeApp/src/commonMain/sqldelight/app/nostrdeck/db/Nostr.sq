@@ -562,10 +562,14 @@ WHERE et.tag = 'e' AND e.kind IN (1, 6)
 GROUP BY et.value, e.kind;
 
 -- [M8-counts] 自分がリアクション済みのノート id 集合（♡ のハイライト/トグル用）。
+-- [#1134] リアクションの対象は**最後の e タグ**（NIP-25）。数え方（最後の e）と揃える。「どれかの e」で引くと、
+-- 対象の e タグを写してから対象を足すクライアントで返信に付けたリアクションが、スレッドのルートでも押した状態になり、
+-- そこで取り消すと返信へのリアクションを削除していた。最後の e は、索引に入れた順（rowid）で見る（myReactionsAll と同じ）。
 myReactedNoteIds:
 SELECT et.value FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e';
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e'
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e');
 
 -- [M8-counts] 自分がリポスト済みのノート id 集合。
 -- [#875] kind:16（汎用リポスト。kind:7 やチャットの発言のリポスト）も数える。
@@ -578,13 +582,15 @@ WHERE e.kind IN (6, 16) AND e.pubkey = ? AND et.tag = 'e';
 myReactionIdFor:
 SELECT e.id FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ? LIMIT 1;
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ?
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e') LIMIT 1;
 
 -- [M16] 指定ノートへの、指定 content の自分のリアクション1件（デフォルトリアクションのトグル用）。
 myReactionIdForContent:
 SELECT e.id FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ? AND e.content = ? LIMIT 1;
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ? AND e.content = ?
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e') LIMIT 1;
 
 -- [M16] 自分の全 kind:7（TL に「自分が◯◯にリアクション」を混ぜる用）。新しい順。
 -- スカラサブクエリで target_id を取ると、e タグ未索引の瞬間（insertEvent と indexTags の
@@ -608,7 +614,8 @@ SELECT * FROM event WHERE kind = 7 AND pubkey = ? AND content = ':yo:' ORDER BY 
 myReactionsForNotes:
 SELECT et.value AS note_id, e.content, e.tags_json FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e';
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e'
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e');
 
 -- [M9-thread] スレッド構成イベント: 指定 id 群そのもの + それらを e タグで参照する kind:1。
 -- [#84] 参照側は kind:1 に限定する。絞らないと同じ投稿を e タグ参照する kind:7(リアクション)や
