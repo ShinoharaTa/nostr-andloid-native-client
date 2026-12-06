@@ -826,6 +826,8 @@ class EventRepository(
 
     /** 読み込みリレーが変わったとき（relayDispatcher 上）。外れたリレーでは CLOSE し、加わったリレーへ REQ を送る。 */
     private fun retargetReadSubs(read: Set<String>) {
+        // [#1085] 加わったリレーには差分のフィルタしか届かないので、次は全件を聞き直す
+        if (readSubs.any { subTargets[it].orEmpty() != read }) zapRequests.clear()
         readSubs.forEach { subId ->
             val filters = activeSubs[subId] ?: return@forEach
             val old = subTargets[subId].orEmpty()
@@ -852,6 +854,7 @@ class EventRepository(
             activeSubs.remove(subId)
             subTargets.remove(subId)
             readSubs.remove(subId)
+            zapRequests.remove(subId)   // [#1085] 張り直すときは全件から
             relays.values.forEach { it.unsubscribe(subId) }
             // [#885] この購読が掴んでいた一時接続を放し、用済みの一時接続（インデクサ・ヒント）を閉じる。
             // 以前は REQ だけ閉じて接続を残していたため、起動時に繋いだインデクサ（nos.lol など）が
@@ -947,6 +950,7 @@ class EventRepository(
         identityGeneration++   // 復号中の DM を、消したあとに書かないように（[storeDm] の前で比べる）
         readerInstance?.stop()   // [#948] 消したアカウントのフィードを読み続けない（エンジンも捨てる）
         resetReactionFetches()
+        resetZapRequests()   // [#1085]
         IDENTITY_SUBS.forEach { unsubscribeAll(it) }
         // ブックマーク・固定投稿の中身の購読（id は動的）も閉じる。開けたままだと消したアカウントの投稿を取り直してしまう
         withContext(relayDispatcher) { activeSubs.keys.filter { it == "bookmark_items" || it.startsWith("pins_") || it.startsWith("pinitems_") } }
@@ -1056,6 +1060,7 @@ class EventRepository(
      */
     fun purgeCache() {
         resetReactionFetches()   // [#932]
+        resetZapRequests()   // [#1085]
         restartAllCoverage()   // [#955] 張り直す購読の最初の取得から数え直す
         scope.launch {
             // 解決済みフォロー集合(in-memory)は保持。イベント/プロフィール等のキャッシュのみ全消去。
@@ -6990,7 +6995,23 @@ class EventRepository(
     fun subscribeZaps(subId: String, noteIds: List<String>) {
         if (noteIds.isEmpty()) return
         openColumns.add(subId)
-        subscribeAll(subId, Filter(kinds = listOf(9735), eTags = noteIds.take(300), limit = 500))
+        val now = currentUnixTime()
+        scope.launch(relayDispatcher) {
+            // [#1085] 聞いた id は差分だけ、新しく加わった id だけ全件（[ZapReceiptRequest]）。加わった id が無ければ聞き直さない。
+            val plan = ZapReceiptRequest.plan(zapRequests[subId], noteIds, now) ?: return@launch
+            zapRequests[subId] = plan.state
+            // [#1085] 読み込みリレーだけに張る（カラムのタイムラインと同じ。Web の useZapReceipts と同じ送り先）。
+            // 以前は接続中の全リレー向けで、一時的につないだリレーにも id 300 件のフィルタを送っていた。
+            subscribeRead(subId, *plan.filters.toTypedArray())
+        }
+    }
+
+    /** [#1085] Zap の受け取りの購読ごとに、直前に聞いた内容。relayDispatcher 上でだけ触る。 */
+    private val zapRequests = mutableMapOf<String, ZapReceiptRequest.State>()
+
+    /** [#1085] 次は全件を聞き直す（キャッシュを消した・読み込みリレーが変わった）。 */
+    private fun resetZapRequests() {
+        scope.launch(relayDispatcher) { zapRequests.clear() }
     }
 
     // ---- [#270] 投稿詳細の反応集計（リアクション内訳 / リプライ・リポスト数） ----
