@@ -212,6 +212,11 @@ class EventRepository(
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
      */
     private val indexerRelays: List<String> = INDEXER_RELAYS,
+    /**
+     * [#1084] ヒントのリレーへの取得 REQ を開けておく時間（接続と返事を待つ）。通常は [HINT_FETCH_OPEN_MS]。
+     * テストは短くする（用の済んだ一時接続が閉じるのを待つため）。
+     */
+    private val hintFetchOpenMs: Long = HINT_FETCH_OPEN_MS,
 ) {
     private val q = db.nostrQueries
     private val bootstrapUrls = relayUrls
@@ -4027,7 +4032,7 @@ class EventRepository(
      * [#1084] ヒント付きの取得要求をまとめ、リレーごとに ids の限定 REQ を送る。
      *  - 同じ（リレー, id）は 1 度しか聞かない。聞くものが無いリレーにはつながない（[HintFetchPlanner]）
      *  - 一時接続の数は [HINT_RELAY_CAP] まで（あふれた分は、次に要求されたときに聞く）
-     *  - REQ は [HINT_FETCH_OPEN_MS] で閉じ、用の済んだ一時接続も閉じる（[scheduleTransientCleanup]）
+     *  - REQ は [hintFetchOpenMs] で閉じ、用の済んだ一時接続も閉じる（[scheduleTransientCleanup]）
      * フィードを組み直すたびに同じ要求が来るので、以前はそのたびにつなぎ直していた。
      */
     private suspend fun hintedEventBatchLoop() {
@@ -4052,7 +4057,7 @@ class EventRepository(
                     ids.chunked(HINT_FETCH_CHUNK).forEach { chunk ->
                         val subId = "evhint-${hintReqSeq++}"
                         subscribeTargeted(subId, setOf(url), Filter(ids = chunk, limit = chunk.size))
-                        scheduleTransientCleanup(subId, delayMs = HINT_FETCH_OPEN_MS)
+                        scheduleTransientCleanup(subId, delayMs = hintFetchOpenMs)
                     }
                 }
             }
@@ -7768,7 +7773,7 @@ class EventRepository(
         const val HINT_RELAY_CAP = 16
         /** [#1084] ヒントのリレーへの取得 REQ 1 本あたりの id の数。 */
         const val HINT_FETCH_CHUNK = 100
-        /** [#1084] ヒントのリレーへの取得 REQ を開けておく時間（接続と返事を待つ）。 */
+        /** [#1084] ヒントのリレーへの取得 REQ を開けておく時間の既定（[hintFetchOpenMs]）。 */
         const val HINT_FETCH_OPEN_MS = 10_000L
 
         /** [#1024] Yo の対象（相手の kind:0）を取りに行くとき、相手の書き込みリレーから足す本数の上限。 */

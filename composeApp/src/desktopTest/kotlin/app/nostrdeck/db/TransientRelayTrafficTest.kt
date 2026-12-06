@@ -79,7 +79,11 @@ class TransientRelayTrafficTest {
 
             SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(me.secret) }))
             val dbFile = File.createTempFile("transient", ".db").apply { deleteOnExit() }
-            val repo = EventRepository(createDatabase(DriverFactory(dbFile)), scope, listOf(read.url), indexerRelays = emptyList())
+            // 一時接続を開けておく時間は短くする（既定は 10 秒。閉じるのを待つので、そのままだとテストが長い）。
+            val repo = EventRepository(
+                createDatabase(DriverFactory(dbFile)), scope, listOf(read.url),
+                indexerRelays = emptyList(), hintFetchOpenMs = 1_500,
+            )
             repo.start()
             withTimeout(5_000) { repo.loggedInPubkey().first { it == me.pubkey } }
             withTimeout(10_000) { repo.relayConnFlow().first { conns -> conns.any { it.state == RelayConnState.CONNECTED } } }
@@ -114,7 +118,7 @@ class TransientRelayTrafficTest {
             // フィードを組み直すと、取れなかった id がまた要求される。もう聞いたリレーにはつなぎ直さない。
             repo.ingestLocal(listOf(event(friend, 1, "ふつうの投稿", t + 3)))
             withTimeout(10_000) { feed.first { notes -> notes.any { it.event.content == "ふつうの投稿" } } }
-            delay(2_000)
+            delay(1_000)   // 要求をまとめる窓（400ms）より長く待つ
             assertEquals(1, hint.connectionCount)
             collecting.cancel()
         } finally {
