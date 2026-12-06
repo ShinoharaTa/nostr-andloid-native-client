@@ -454,7 +454,11 @@ class EventRepository(
                 rows.forEach { if (it.read != 0L) ensureRelay(it.url) }
                 // リストが変わったらステータス表示を更新（外れたリレーは一覧から消す）。
                 // カラムの購読（読み込みリレーだけに張る分）も新しい読み込みリレーへ張り替える。
-                withContext(relayDispatcher) { retargetReadSubs(read); refreshRelayConns() }
+                withContext(relayDispatcher) {
+                    // [#1084] 読み込みリレーだと分かる前につないだもの（起動直後・一時接続から昇格したもの）へ、限定しない購読を補う
+                    read.forEach { serveUnlimitedIfNeeded(it) }
+                    retargetReadSubs(read); refreshRelayConns()
+                }
                 reevaluateAuth()   // [#887] 自分のリレーが変わった（AUTH に応答する相手の判定に効く）
             }
         }
@@ -636,10 +640,37 @@ class EventRepository(
                     }
                 }
             }
-            // 限定なし(subTargets 無)のサブ、または新リレーが対象集合に含まれるサブだけ張り直す。
+            // 新リレーが配信先に含まれる限定 REQ を張り直す。配信先を限定しない購読は、読み込みリレーと
+            // カラムが掴んだ接続にだけ張り直す（[#1084] ヒントやインデクサへの一時接続には張らない）。
+            val unlimited = servesUnlimited(key)
+            if (unlimited) unlimitedServed += key
             activeSubs.forEach { (subId, filters) ->
-                if (RelayRouting.sendsTo(key, subTargets[subId])) client.subscribe(subId, *filters.toTypedArray())
+                if (RelayRouting.replaysOnConnect(key, subTargets[subId], unlimited)) client.subscribe(subId, *filters.toTypedArray())
             }
+        }
+    }
+
+    /**
+     * [#1084] 配信先を限定しない購読を張り直してあるリレー（読み込みリレー・カラムが掴んだ接続）。
+     * 一時接続としてつないだあとで読み込みリレーになった・カラムに掴まれたリレーへ、張り直しを 1 度だけ補うために覚える。
+     * relayDispatcher 上でだけ触る。
+     */
+    private val unlimitedServed = mutableSetOf<String>()
+
+    /** [#1084] [RelayRouting.servesUnlimited]（relayDispatcher 上で呼ぶ）。 */
+    private fun servesUnlimited(url: String): Boolean =
+        RelayRouting.servesUnlimited(url, listRelays, transientPins.filterValues { it.isNotEmpty() }.keys)
+
+    /**
+     * [#1084] つないだあとで読み込みリレーになった・カラムに掴まれたリレーへ、配信先を限定しない購読を張る
+     * （つないだ時点では一時接続だったので、まだ張っていない）。relayDispatcher 上で呼ぶ。
+     */
+    private fun serveUnlimitedIfNeeded(url: String) {
+        val client = relays[url] ?: return
+        if (url in unlimitedServed || !servesUnlimited(url)) return
+        unlimitedServed += url
+        activeSubs.forEach { (subId, filters) ->
+            if (subTargets[subId] == null) client.subscribe(subId, *filters.toTypedArray())
         }
     }
 
@@ -751,6 +782,7 @@ class EventRepository(
         closable.forEach { url ->
             relays.remove(url)?.stop()
             hintRelays.remove(url)
+            unlimitedServed.remove(url)
         }
         refreshRelayConns()
     }
@@ -882,7 +914,7 @@ class EventRepository(
         q.deleteRelay(u)
         // 購読接続中なら閉じる（write 専用は元から接続していないので無害）。
         scope.launch(relayDispatcher) {
-            relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+            relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
         }
     }
 
@@ -899,7 +931,7 @@ class EventRepository(
             if (read) {
                 if (!relays.containsKey(u)) ensureRelay(u)
             } else {
-                relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+                relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
             }
         }
     }
@@ -978,7 +1010,7 @@ class EventRepository(
             }
             // 前のアカウントの NIP-65・手動・DM のリレーへの接続を切る（既定のリレーだけ残す）。
             val keep = bootstrapUrls.map { normalizeRelayUrl(it) }.toSet()
-            relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url) }
+            relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url); unlimitedServed.remove(url) }
             refreshRelayConns()
         }
         loadLocalSettings()
@@ -2025,7 +2057,8 @@ class EventRepository(
                 val url = normalizeRelayUrl(raw)
                 if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
                 transientPins.getOrPut(url) { mutableSetOf() }.add(owner)
-                if (relays.containsKey(url)) continue
+                // [#1084] 一時接続としてつないであったリレーを掴んだら、限定しない購読（チャンネルの REQ など）を補う
+                if (relays.containsKey(url)) { serveUnlimitedIfNeeded(url); continue }
                 if (hintRelays.size >= HINT_RELAY_CAP) break
                 if (hintRelays.add(url)) ensureRelay(url)
             }
@@ -5587,7 +5620,7 @@ class EventRepository(
                     val u = normalizeRelayUrl(row.url)
                     q.deleteRelay(row.url)
                     scope.launch(relayDispatcher) {
-                        relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+                        relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
                     }
                 }
         }

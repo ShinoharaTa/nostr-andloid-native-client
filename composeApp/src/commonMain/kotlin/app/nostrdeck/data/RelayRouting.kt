@@ -11,6 +11,22 @@ internal object RelayRouting {
     /** その購読をこのリレーへ送るか。 */
     fun sendsTo(relay: String, targets: Set<String>?): Boolean = targets == null || relay in targets
 
+    /**
+     * [#1084] つながったリレーへ、配信先を限定しない購読も張り直すか。自分の読み込みリレー（[listRelays]）と、
+     * 開いているカラムが掴んだ接続（[pinned]。チャンネルの content.relays）だけ。
+     * ヒントやインデクサへの一時接続には張り直さない: 自分のリスト類（kind:3 は数十 KB）や開いている取得用の REQ を、
+     * つなぐたびに全部送って受け取り直すことになり、通信量が膨らんでいた。
+     */
+    fun servesUnlimited(relay: String, listRelays: Set<String>, pinned: Set<String>): Boolean =
+        relay in listRelays || relay in pinned
+
+    /**
+     * [#1084] つながったリレーへ、すでに張ってある購読を張り直すか。限定した購読は配信先に含むリレーへ。
+     * 限定しない購読（[targets] が null）は [unlimited]（[servesUnlimited]）のリレーへだけ。
+     */
+    fun replaysOnConnect(relay: String, targets: Set<String>?, unlimited: Boolean): Boolean =
+        if (targets == null) unlimited else relay in targets
+
     /** 読み込みリレーが [old] → [new] に変わったとき、CLOSE するリレー（first）と REQ を送るリレー（second）。 */
     fun retarget(old: Set<String>, new: Set<String>): Pair<Set<String>, Set<String>> = (old - new) to (new - old)
 
