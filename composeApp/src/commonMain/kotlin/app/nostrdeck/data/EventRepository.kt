@@ -4442,7 +4442,7 @@ class EventRepository(
             }
             val valid = withContext(Dispatchers.Default) {
                 val valid = batch.filter { EventCrypto.verify(it) }   // 重い署名検証は Default で
-                if (valid.isNotEmpty()) q.transaction { valid.forEach { runCatching { ingest(it) } } }
+                if (valid.isNotEmpty()) ingestInTransaction(valid)
                 valid
             }
             // 署名の通ったものだけ受信元を記録（ヒントに使うのは表示できるイベントだけ）。
@@ -4460,7 +4460,22 @@ class EventRepository(
      */
     internal fun ingestLocal(events: List<NostrEvent>) {
         val valid = events.filter { EventCrypto.verify(it) }
-        q.transaction { valid.forEach { runCatching { ingest(it) } } }
+        ingestInTransaction(valid)
+    }
+
+    /**
+     * 検証済みのイベントを 1 つのトランザクションで取り込む。
+     *
+     * 先頭で書き込みロックを取る（[app.nostrdeck.db.NostrQueries.takeWriteLock]）。取り込みは「読んでから書く」ので、
+     * 読んだあとに別の接続（Desktop はスレッドごとに接続が違う。設定の保存など）が書き込むと、書き込みに移れずに失敗する。
+     * 失敗は下の runCatching が握りつぶすので、そのバッチのイベントが黙って消えていた。先にロックを取っておけば、
+     * ほかの書き込みは終わるまで待つ。
+     */
+    private fun ingestInTransaction(valid: List<NostrEvent>) {
+        q.transaction {
+            runCatching { q.takeWriteLock() }
+            valid.forEach { runCatching { ingest(it) } }
+        }
     }
 
     /** 1イベントの取り込み（署名検証は [ingestLoop] で済ませ、ここは DB 書き込み＋副作用のみ）。 */
