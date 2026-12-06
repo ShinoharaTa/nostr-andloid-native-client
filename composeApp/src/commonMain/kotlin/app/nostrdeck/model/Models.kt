@@ -150,6 +150,12 @@ data class NoteUi(
      * null のときは何も表示しない（「不明」等のプレースホルダは出さない）。
      */
     val clientName: String? = null,
+    /**
+     * [#1129] ミュートの判定に使うタグ。[event] の tags は再コンポーズの最適化のため空で持つ（[#140]）ので、
+     * ハッシュタグのミュート（t）とスレッドのミュート（e）に要る値だけをここに写す。
+     */
+    val hashtags: List<String> = emptyList(),      // t タグ（小文字）
+    val refEventIds: List<String> = emptyList(),   // e タグ（返信先・ルートなど、参照している投稿の id）
     val contentWarning: String? = null, // [#5] NIP-36 content-warning（非nullなら表示前に折りたたむ。""=理由なし）
     /**
      * [#380] kind:1111（NIP-22 コメント）で親を NoteUi に解決できなかったときのルート参照。

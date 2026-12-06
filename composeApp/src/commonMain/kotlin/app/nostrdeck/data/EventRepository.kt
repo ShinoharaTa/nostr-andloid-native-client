@@ -5806,6 +5806,9 @@ class EventRepository(
             // [#140] event.tags は再コンポーズ最適化のため空で持つ（従来仕様）。表示に必要な
             // imeta（dim/blurhash/thumb）だけをここで抽出して NoteUi に載せる。
             imeta = app.nostrdeck.model.imetaInfo(tags),
+            // [#1129] ミュートの判定（ハッシュタグ・スレッド）に要るタグの値だけを写す。
+            hashtags = tags.filter { it.size >= 2 && it[0] == "t" }.map { it[1].lowercase() }.distinct(),
+            refEventIds = tags.filter { it.size >= 2 && it[0] == "e" }.map { it[1] }.distinct(),
         )
     }
 
