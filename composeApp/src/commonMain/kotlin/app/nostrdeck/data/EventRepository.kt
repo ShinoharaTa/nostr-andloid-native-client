@@ -514,8 +514,10 @@ class EventRepository(
             // ログイン後に reloadForNewIdentity() から張り直す（#login: 勝手に鍵を作らない）。
             if (!SignerProvider.hasSession()) return@launch
             val me = SignerProvider.current().publicKeyHex()
+            // [#1102] ログアウトして起動し直したあとも「前のアカウント」が分かるように控える。変わったときだけ、
+            // 公開鍵を知らせる前にその場で書く（あとから別スレッドで書くと、起動直後の取り込みと書き込みが重なる）。
+            if (q.getSetting(LAST_ACCOUNT_KEY).executeAsOneOrNull() != me) q.putSetting(LAST_ACCOUNT_KEY, me)
             myPubkey = me; myPubkeyFlow.value = me
-            putSettingAsync(LAST_ACCOUNT_KEY, me)   // [#1102] ログアウトして起動し直したあとも「前のアカウント」が分かるように
             subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396] 10002 / 10030 / 30015
             // 自分の固定投稿(kind:10001) / ブックマーク(kind:10003)（NIP-51）。
@@ -1075,7 +1077,7 @@ class EventRepository(
             dmRelaysAtByAuthor.clear(); dmRelaysByAuthor.value = emptyMap()
             // [#1102] 別のアカウントに替わったら、端末に残した書きかけ・履歴・会話ごとの既読も捨てる（次の人に見せない）。
             if (previous != null && previous != me) clearAccountLocalState()
-            putSettingAsync(LAST_ACCOUNT_KEY, me)
+            if (previous != me) q.putSetting(LAST_ACCOUNT_KEY, me)
             yoSentAt.value = emptyMap()   // [#1024] 前のアカウントで送った Yo を「返しました」に数えない
             // [#396] 自分のリスト（10002/10030/30015）は State・at・KV ごと空に戻す（旧アカウントの版を見せない）。
             resetOwnLists()
