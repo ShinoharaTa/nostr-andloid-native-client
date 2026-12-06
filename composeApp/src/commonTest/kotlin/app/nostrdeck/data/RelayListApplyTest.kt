@@ -19,4 +19,14 @@ class RelayListApplyTest {
         // 空の版なら NIP-65 の行は全部外れる
         assertEquals(listOf("wss://a.example", "wss://b.example/", "wss://c.example"), RelayListApply.staleNip65Rows(rows, emptySet(), norm))
     }
+
+    @Test
+    fun a_dropped_relay_is_closed_only_when_nothing_else_uses_it() {
+        assertEquals(RelayListApply.Dropped.CLOSE, RelayListApply.onDropped(pinned = false, targeted = false))
+        // リレーを限定した購読（DM リレー・リレー指定のカラム）の送り先: 接続は残し、全リレー向けの購読だけ外す
+        assertEquals(RelayListApply.Dropped.DEMOTE, RelayListApply.onDropped(pinned = false, targeted = true))
+        // 開いているカラムが掴んでいる: そのまま
+        assertEquals(RelayListApply.Dropped.KEEP, RelayListApply.onDropped(pinned = true, targeted = false))
+        assertEquals(RelayListApply.Dropped.KEEP, RelayListApply.onDropped(pinned = true, targeted = true))
+    }
 }

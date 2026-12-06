@@ -9,4 +9,18 @@ object RelayListApply {
      */
     fun staleNip65Rows(rows: List<Pair<String, String>>, listed: Set<String>, normalize: (String) -> String): List<String> =
         rows.filter { (url, source) -> source == "nip65" && normalize(url) !in listed }.map { it.first }
+
+    /** 表から消したリレーの接続をどうするか。 */
+    enum class Dropped { KEEP, DEMOTE, CLOSE }
+
+    /**
+     * 表から消したリレーの接続の扱い。[pinned] = 開いているカラムが掴んでいる、[targeted] = リレーを限定した購読
+     * （DM リレー・リレー指定のカラムなど。読み込みリレー向けの購読は含めない）の送り先になっている。
+     * 使っている接続は閉じない（つなぎ直す経路が無い）。
+     */
+    fun onDropped(pinned: Boolean, targeted: Boolean): Dropped = when {
+        pinned -> Dropped.KEEP
+        targeted -> Dropped.DEMOTE
+        else -> Dropped.CLOSE
+    }
 }

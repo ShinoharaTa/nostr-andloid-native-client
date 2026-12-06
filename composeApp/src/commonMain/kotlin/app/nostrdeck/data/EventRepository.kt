@@ -982,7 +982,13 @@ class EventRepository(
             val signed = publishSigned(UnsignedEvent(kind = 10002, content = "", tags = tags))
             // 自分の最新版として記録し、購読エコーで古い扱いされないようにする。
             relayListRep.commit(tags, signed.createdAt)
-            saveRelayListVersion()   // [#1109]
+            // [#1109] 自分の発行のエコーは反映しない（同じ版）ので、ここで「公開した一覧に載っている行」に揃える。
+            // 手で足した行のままにすると、ほかの端末でそのリレーを外しても消えず、次の公開で復活する。
+            q.transaction {
+                rows.filter { it.read != 0L || it.write != 0L }.forEach { q.upsertRelay(it.url, it.read, it.write, "nip65") }
+                saveRelayListVersion()
+                q.putSetting(RELAY_LIST_PRUNE_KEY, "")
+            }
             true
         }.getOrElse { false }
     }
@@ -1313,6 +1319,7 @@ class EventRepository(
         nicknamesLockedAt = 0L   // [#1040]
         ownLists.forEach { it.reset() }
         putSettingAsync(RELAY_LIST_KEY, "")   // [#1109] リレーリストの版の控えも捨てる（前のアカウントの版と比べない）
+        putSettingAsync(RELAY_LIST_PRUNE_KEY, "")
         // [#1049] 絵文字セットの控えもアカウント別（custom_emoji 表は呼び出し側が消す）。
         emojiSets.value = emptyMap()
         saveEmojiSets()
@@ -4540,8 +4547,13 @@ class EventRepository(
                 // 書き戻し、そのあとの「保存して公開」が変更前の内容を発行していた。
                 val appliedAt = relayListRep.at
                 if (relayListRep.accept(e, myPubkey) && e.createdAt > appliedAt) {
-                    applyRelayList(relayListRep.state.value)
+                    // 反映済みの版の控えがまだ無い（更新後の最初の起動・ログイン直後）ときは、足すだけにする。
+                    // 最初に届くのが最新の版とは限らない。古い版で行を消して接続を閉じると、新しい版を持つリレーを
+                    // 受け取る前に切ってしまい、追いつけなくなる。外れた行は、次の版か次の起動で消す（[pruneRelayListOnStart]）。
+                    val first = appliedAt == 0L
+                    applyRelayList(relayListRep.state.value, prune = !first)
                     saveRelayListVersion()   // 取り込みと同じトランザクションの中で控える
+                    q.putSetting(RELAY_LIST_PRUNE_KEY, if (first) "1" else "")
                 }
             }
             10000 -> updateMuteList(e)    // NIP-51 ミュートリスト
@@ -5670,16 +5682,14 @@ class EventRepository(
      * 受信した自分の kind:10002 を relay 表と接続に反映する（受信ゲートと State は [relayListRep]）。
      * [entries] は受け入れた版の r タグから導出したリレー設定。
      */
-    private fun applyRelayList(entries: List<RelayPref>) {
+    private fun applyRelayList(entries: List<RelayPref>, prune: Boolean = true) {
         entries.forEach {
             q.upsertRelay(it.url, if (it.read) 1 else 0, if (it.write) 1 else 0, "nip65")
             if (it.read) ensureRelay(it.url)
         }
-        // [#1109] この版から外れた NIP-65 の行を消し、接続も閉じる。残すと、ほかの端末で外したリレーを読み書きし続け、
+        // [#1109] この版から外れた NIP-65 の行を消す。残すと、ほかの端末で外したリレーを読み書きし続け、
         // この端末の「保存して公開」（表の全行から作る）で復活する。手で足した行（manual）は残す。
-        val listed = entries.map { normalizeRelayUrl(it.url) }.toSet()
-        RelayListApply.staleNip65Rows(q.allRelays().executeAsList().map { it.url to it.source }, listed) { normalizeRelayUrl(it) }
-            .forEach { url -> dropRelayRow(url) }
+        if (prune) dropStaleNip65Rows(entries)
         // [#default-purge] 自分の NIP-65 が取れたら、ブートストラップ用 default リレーは用済み。
         // 一覧から削除し接続も閉じる（同じ URL が NIP-65 にあれば upsert で nip65 へ昇格済みなので対象外）。
         // read できるリレーが1つも無いリストの場合だけは、接続手段を失わないよう default を残す。
@@ -5708,14 +5718,60 @@ class EventRepository(
         val raw = q.getSetting(RELAY_LIST_KEY).executeAsOneOrNull()?.ifBlank { null } ?: return
         val b = runCatching { json.decodeFromString(OwnListBackup.serializer(), raw) }.getOrNull() ?: return
         relayListRep.commit(b.tags, b.at)
+        pruneRelayListOnStart()
     }
 
-    /** リレー表から 1 行消し、つないであれば閉じる。 */
+    /**
+     * [#1109] 前回、控えが無い状態で足すだけにした版（[RELAY_LIST_PRUNE_KEY]）の後始末。そのセッションの間に届いた
+     * いちばん新しい版が控えに残っているので、起動時にその版から外れた NIP-65 の行を消す。
+     */
+    private fun pruneRelayListOnStart() {
+        if (q.getSetting(RELAY_LIST_PRUNE_KEY).executeAsOneOrNull() != "1") return
+        dropStaleNip65Rows(relayListRep.state.value)
+        if (q.allRelays().executeAsList().none { it.read != 0L }) {
+            bootstrapUrls.forEach { q.insertRelayIfAbsent(normalizeRelayUrl(it), 1, 1, "default") }
+        }
+        q.putSetting(RELAY_LIST_PRUNE_KEY, "")
+    }
+
+    /** [#1109] [entries]（反映する版）に載っていない NIP-65 の行を消す。 */
+    private fun dropStaleNip65Rows(entries: List<RelayPref>) {
+        val listed = entries.map { normalizeRelayUrl(it.url) }.toSet()
+        RelayListApply.staleNip65Rows(q.allRelays().executeAsList().map { it.url to it.source }, listed) { normalizeRelayUrl(it) }
+            .forEach { url -> dropRelayRow(url) }
+    }
+
+    /**
+     * リレー表から 1 行消す。接続は、ほかの用途で使っていなければ閉じる。
+     *
+     * 受け取ったリレーリストから外れたリレーでも、自分の DM リレー・リレーを指定したカラム・チャンネルの接続として
+     * 使っていることがある。無条件に閉じると、つなぎ直す経路が無く、そのセッションの間 DM やカラムが届かなくなる。
+     *  - 開いているカラムが掴んでいる（[transientPins]）: そのまま残す
+     *  - リレーを限定した購読の送り先になっている: 接続は残し、全リレー向けの購読だけ外す（読み込みリレーではなくなった）
+     *  - どちらでもない: 閉じる
+     * 読み込みリレー向けの購読は、リレー表の変化を見て [retargetReadSubs] が外す。
+     */
     private fun dropRelayRow(url: String) {
         val u = normalizeRelayUrl(url)
         q.deleteRelay(url)
         scope.launch(relayDispatcher) {
-            relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
+            val client = relays[u] ?: return@launch
+            val pinned = transientPins[u]?.isNotEmpty() == true
+            val targeted = subTargets.any { (subId, targets) -> subId !in readSubs && u in targets }
+            when (RelayListApply.onDropped(pinned = pinned, targeted = targeted)) {
+                RelayListApply.Dropped.KEEP -> Unit
+                RelayListApply.Dropped.DEMOTE -> {
+                    activeSubs.keys.filter { it !in subTargets }.forEach { client.unsubscribe(it) }
+                    unlimitedServed.remove(u)
+                }
+                RelayListApply.Dropped.CLOSE -> {
+                    relays.remove(u)
+                    client.stop()
+                    hintRelays.remove(u)
+                    unlimitedServed.remove(u)
+                    refreshRelayConns()
+                }
+            }
         }
     }
 
@@ -8017,6 +8073,7 @@ class EventRepository(
 
         const val EMOJI_LIST_TAGS_KEY = "emoji_list_tags"
         const val RELAY_LIST_KEY = "relay_list_tags"   // [#1109] 反映済みの kind:10002 の生タグ + created_at（OwnListBackup）
+        const val RELAY_LIST_PRUNE_KEY = "relay_list_prune_pending"   // [#1109] "1" = 次の起動で、控えた版から外れた行を消す
         const val EMOJI_SETS_KEY = "emoji_sets"   // [#1049] 参照している絵文字セット（kind:30030）の控え
         const val EMOJI_MAKER_LAST = "emoji_maker_last"   // [#834] 絵文字作成フォームの前回の設定（端末ごと・同期しない）
         const val NICKNAMES_KEY = "nicknames_tags"         // [#1040] 復号したニックネームのタグ + created_at（OwnListBackup）

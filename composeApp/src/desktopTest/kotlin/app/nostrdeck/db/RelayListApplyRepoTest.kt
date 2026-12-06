@@ -110,4 +110,91 @@ class RelayListApplyRepoTest {
             scope.cancel()
         }
     }
+
+    private fun signed(kind: Int, at: Long, tags: List<List<String>>): NostrEvent {
+        val id = Nip01.eventId(me, at, kind, tags, "")
+        return NostrEvent(id, me, kind, at, "", tags, Secp256k1.signSchnorr(id.hexToBytes(), meSecret, null).toHex())
+    }
+
+    /** 更新前から使っている端末: NIP-65 の行はあるが、反映済みの版の控えはまだ無い。 */
+    private fun seedRows(dbFile: File, vararg urls: String) {
+        val db = createDatabase(DriverFactory(dbFile))
+        urls.forEach { db.nostrQueries.upsertRelay(it, 1, 1, "nip65") }
+    }
+
+    @Test
+    fun the_first_version_after_an_update_only_adds_and_stale_rows_go_away_on_the_next_start(): Unit = runBlocking {
+        val dbFile = File.createTempFile("relay-list-first", ".db").apply { deleteOnExit() }
+        seedRows(dbFile, a, "wss://old.example")
+        val first = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val repo = open(dbFile, first)
+            // 最初に届いた版が最新とは限らない。控えが無いうちは足すだけ（行を消さない・接続を閉じない）。
+            repo.ingestLocal(listOf(relayList(t + 10, a, b)))
+            repo.rows(setOf(a, b, "wss://old.example"))
+            delay(300)
+        } finally {
+            first.cancel()
+        }
+        // 次の起動で、控えた版（そのセッションで届いたいちばん新しい版）から外れた行を消す。
+        val second = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val repo = open(dbFile, second)
+            repo.rows(setOf(a, b))
+        } finally {
+            second.cancel()
+        }
+    }
+
+    @Test
+    fun a_newer_version_in_the_same_session_removes_what_the_first_one_left(): Unit = runBlocking {
+        val dbFile = File.createTempFile("relay-list-first-newer", ".db").apply { deleteOnExit() }
+        seedRows(dbFile, a, "wss://old.example")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val repo = open(dbFile, scope)
+            repo.ingestLocal(listOf(relayList(t + 10, a)))          // 古い版が先に届く
+            repo.rows(setOf(a, "wss://old.example"))
+            repo.ingestLocal(listOf(relayList(t + 20, b, c)))       // あとから新しい版
+            repo.rows(setOf(b, c))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun a_relay_dropped_from_the_list_stays_connected_while_it_is_still_my_dm_relay(): Unit = runBlocking {
+        val listed = app.nostrdeck.wallet.LocalRelay().apply { start() }
+        val dm = app.nostrdeck.wallet.LocalRelay().apply { start() }
+        val plain = app.nostrdeck.wallet.LocalRelay().apply { start() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(meSecret) }))
+            val dbFile = File.createTempFile("relay-list-dm", ".db").apply { deleteOnExit() }
+            val repo = EventRepository(createDatabase(DriverFactory(dbFile)), scope, listOf(listed.url), indexerRelays = emptyList())
+            repo.start()
+            withTimeout(5_000) { repo.loggedInPubkey().first { it == me } }
+            suspend fun connected(): Set<String> = repo.connMonitorSnapshot().relays
+                .filter { it.state == app.nostrdeck.nostr.RelayConnState.CONNECTED }.map { it.url }.toSet()
+            suspend fun waitConnected(expect: Set<String>) {
+                val ok = kotlinx.coroutines.withTimeoutOrNull(10_000) { while (connected() != expect) delay(50); true }
+                assertEquals(expect, if (ok == true) expect else connected(), "接続が期待の状態にならない")
+            }
+
+            // 自分の DM リレー（kind:10050）は dm。リレーリスト（kind:10002）は listed・dm・plain。
+            repo.ingestLocal(listOf(signed(10050, t + 1, listOf(listOf("relay", dm.url)))))
+            repo.ingestLocal(listOf(relayList(t + 10, listed.url, dm.url, plain.url)))
+            waitConnected(setOf(listed.url, dm.url, plain.url))
+
+            // ほかの端末で dm と plain をリレーリストから外した版が届く。
+            repo.ingestLocal(listOf(relayList(t + 20, listed.url)))
+            repo.rows(setOf(listed.url))
+            // plain は閉じる。dm は DM の購読の送り先なので、つないだままにする（閉じると DM が届かなくなる）。
+            waitConnected(setOf(listed.url, dm.url))
+            delay(500)
+            assertEquals(setOf(listed.url, dm.url), connected())
+        } finally {
+            scope.cancel(); listed.stop(); dm.stop(); plain.stop()
+        }
+    }
 }
