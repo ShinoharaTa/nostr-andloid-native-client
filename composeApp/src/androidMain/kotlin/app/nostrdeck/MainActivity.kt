@@ -299,6 +299,10 @@ internal object ProxyFallbackInterceptor : Interceptor {
         val data = chain.request.data
         // プロキシを通さない URL（拒否されたと学習済みのホスト等）。元のサイズのまま取ることになる。
         if (data is String && ImageProxy.originOf(data) == null) {
+            // 配信元へ直接つなぐ読み込み。公開の https のホストだけ（URL は他人が書いたもの。内部のアドレスへ取りに行かない）。
+            if ((data.startsWith("http://", ignoreCase = true) || data.startsWith("https://", ignoreCase = true)) &&
+                !ImageProxy.directAllowed(data)
+            ) return ErrorResult(null, chain.request, ImageSkipped("not a public https url"))
             oversizedForSmallTarget(chain, data)?.let { return it }
             return chain.proceed()
         }
@@ -316,6 +320,9 @@ internal object ProxyFallbackInterceptor : Interceptor {
     /** リクエストがプロキシ URL なら元 URL で取り直す。プロキシ URL でなければ null。 */
     private suspend fun retryWithOrigin(chain: Interceptor.Chain, cause: Throwable?): ImageResult? {
         val origin = ImageProxy.originOf(chain.request.data) ?: return null
+        // 元 URL で取り直すのは、公開の https のホストだけ。プロキシで取れない URL（内部のアドレスなど）を書くだけで、
+        // 表示した人の端末から直接取りに行かせられないようにする。
+        if (!ImageProxy.directAllowed(origin)) return null
         // ポリシー拒否(400/403)のホストだけ学習して以後プロキシを回避する。
         if (isPolicyBlock(cause)) ImageProxy.markProxyBlocked(origin)
         oversizedForSmallTarget(chain, origin)?.let { return it }

@@ -29,7 +29,16 @@ internal class EmojiFrames(val frames: List<ImageBitmap>, val durationsMs: List<
  * 読み込みの順は ディスク → 圧縮プロキシ（アニメ保持・回線で変えない URL）→ 元 URL。メモリの持ち方は [EmojiLoadCache]。
  */
 internal object EmojiFrameCache {
-    private val client by lazy { HttpClient() }
+    // 取得には時間の上限を付ける（遅い応答で同時 6 本の枠を埋められない）。
+    private val client by lazy {
+        HttpClient {
+            install(io.ktor.client.plugins.HttpTimeout) {
+                requestTimeoutMillis = 20_000; connectTimeoutMillis = 10_000; socketTimeoutMillis = 15_000
+            }
+        }
+    }
+    /** 1 つの絵文字として受け取る大きさの上限。超えたものは使わない（巨大な応答でメモリを使い切らない）。 */
+    private const val MAX_EMOJI_BYTES = 8L * 1024 * 1024
     /** 同時に取りに行く数（ピッカーを開いた直後に、見えている絵文字ぶんが一斉に走る）。 */
     private val gate = Semaphore(6)
     private val cache = EmojiLoadCache<EmojiFrames>(
@@ -57,13 +66,18 @@ internal object EmojiFrameCache {
         return gate.withPermit {
             val origin = url.trim()
             val proxied = emojiProxyUrl(url)
-            download(proxied, name) ?: if (proxied != origin) download(origin, name) else null
+            // 元 URL での取り直しは、公開の https のホストだけ（URL は他人が書いたもの。内部のアドレスへ取りに行かない）。
+            download(proxied, name) ?: if (proxied != origin && ImageProxy.directAllowed(origin)) download(origin, name) else null
         }
     }
 
     /** 取ってきてデコードできたら、その中身をディスクに残す。 */
     private suspend fun download(from: String, name: String): EmojiFrames? = runCatching {
-        val bytes = client.get(from).readRawBytes()
+        val response = client.get(from)
+        val declared = response.headers[io.ktor.http.HttpHeaders.ContentLength]?.toLongOrNull()
+        if (declared != null && declared > MAX_EMOJI_BYTES) return@runCatching null
+        val bytes = response.readRawBytes()
+        if (bytes.size > MAX_EMOJI_BYTES) return@runCatching null
         decode(bytes)?.also { EmojiImageFiles.write(name, bytes) }
     }.getOrNull()
 

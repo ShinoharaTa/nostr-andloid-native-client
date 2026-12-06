@@ -125,7 +125,7 @@ private fun VideoPoster(url: String, posterUrl: String?, blurhash: String?, onPl
         }
         if (posterUrl != null) {
             AsyncImage(
-                model = posterUrl,
+                model = ImageProxy.proxied(posterUrl, width = 720),   // imeta の表紙も、ほかの画像と同じくプロキシを通す
                 contentDescription = "動画",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),

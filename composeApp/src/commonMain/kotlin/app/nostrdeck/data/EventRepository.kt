@@ -2694,9 +2694,11 @@ class EventRepository(
             // 「name@domain」。@ が無い場合はドメインのみとみなし local="_"（ルート識別子）。
             val local = if (at >= 0) id.substring(0, at) else "_"
             val domain = (if (at >= 0) id.substring(at + 1) else id).lowercase()
-            if (domain.isEmpty() || !domain.contains('.')) return@runCatching false
-            val url = "https://$domain/.well-known/nostr.json?name=$local"
-            val body = uploadHttp.get(url).bodyAsText()
+            // nip05 は相手がプロフィールに書いた値。公開のホスト名だけ（ポート・パス・IP アドレスを書かれても取りに行かない）。
+            if (!app.nostrdeck.model.OutboundUrl.isPublicHost(domain)) return@runCatching false
+            val url = "https://$domain/.well-known/nostr.json?name=${local.encodeURLParameter()}"
+            // NIP-05: リダイレクトは追わない。応答は先頭だけ読む。
+            val body = getPublicText(url, cap = NIP05_MAX_BYTES, maxHops = 0) ?: return@runCatching false
             val names = json.parseToJsonElement(body).jsonObject["names"]?.jsonObject ?: return@runCatching false
             val resolved = names[local]?.jsonPrimitive?.contentOrNull ?: return@runCatching false
             resolved.equals(pubkey, ignoreCase = true)
@@ -6075,6 +6077,61 @@ class EventRepository(
         }
     }
 
+    /**
+     * 他人が書いた URL（リンクカード・NIP-05・LNURL）を端末から取りに行くための HttpClient。
+     * リダイレクトを自動で追わない: 行き先を 1 つずつ確かめてから取りに行く（[getPublicText]）。
+     */
+    private val publicHttp = HttpClient {
+        followRedirects = false
+        install(HttpTimeout) {
+            requestTimeoutMillis = 30_000
+            connectTimeoutMillis = 10_000
+            socketTimeoutMillis = 15_000
+        }
+    }
+
+    /**
+     * 他人が書いた URL から、本文の先頭 [cap] バイトを取る。取りに行くのは公開の https のホストだけ
+     * （[app.nostrdeck.model.OutboundUrl.isPublicHttps]）。リダイレクトは [maxHops] 回まで、行き先を毎回確かめてから追う。
+     * 確かめずに取りに行くと、投稿を表示しただけで、利用者の端末から手元のネットワークの機器へリクエストを出させられる。
+     * 行き先が条件に合わない・取れないときは null。
+     */
+    private suspend fun getPublicText(
+        url: String,
+        cap: Int,
+        maxHops: Int = 3,
+        anyPort: Boolean = false,
+        configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
+    ): String? {
+        var target = url
+        repeat(maxHops + 1) {
+            if (!app.nostrdeck.model.OutboundUrl.isPublicHttps(target, anyPort)) return null
+            var next: String? = null
+            val text: String? = publicHttp.prepareGet(target, configure).execute { resp ->
+                val code = resp.status.value
+                if (code in 300..399) {
+                    next = resp.headers[HttpHeaders.Location]?.let { app.nostrdeck.model.OutboundUrl.resolveRedirect(target, it) }
+                    return@execute null
+                }
+                if (code !in 200..299) return@execute null
+                val ch = resp.bodyAsChannel()
+                val buf = ByteArray(cap)
+                var read = 0
+                while (read < cap) {
+                    val n = ch.readAvailable(buf, read, cap - read)
+                    if (n == -1) break
+                    read += n
+                }
+                runCatching { ch.cancel(null) }   // 残りは読まない（execute を抜けると接続ごと破棄される）
+                // 途中で切れた多バイト文字は decodeToString が置換文字にするだけで走査には影響しない。
+                buf.decodeToString(0, read)
+            }
+            if (text != null) return text
+            target = next ?: return null
+        }
+        return null
+    }
+
     /** [#879] 文字から作る絵文字のフォント（作成フォームのプレビューを端末で描く。初回だけ取ってくる）。 */
     val emojiFonts = EmojiFonts(uploadHttp, scope)
 
@@ -6767,22 +6824,11 @@ class EventRepository(
                 // ページ後半に来る構成があるため 512KB まで緩和（それでも無ければ画像なしに劣化）。
                 val cap = if (isAmazonUrl(url)) 512_000 else 200_000
                 // [#137] ブラウザ風 UA を名乗らないと Amazon 等がボット扱いで 404/簡易ページを返す。
-                val html = uploadHttp.prepareGet(url) {
+                // リンクは他人が書いたもの。公開の https のホストだけを、リダイレクト先も確かめながら取りに行く。
+                val html = getPublicText(url, cap) {
                     header(HttpHeaders.UserAgent, OGP_UA)
                     header(HttpHeaders.AcceptLanguage, "ja-JP,ja;q=0.9,en;q=0.5")
-                }.execute { resp ->
-                    val ch = resp.bodyAsChannel()
-                    val buf = ByteArray(cap)
-                    var read = 0
-                    while (read < cap) {
-                        val n = ch.readAvailable(buf, read, cap - read)
-                        if (n == -1) break
-                        read += n
-                    }
-                    runCatching { ch.cancel(null) }   // 残りは読まない（execute を抜けると接続ごと破棄される）
-                    // 途中で切れた多バイト文字は decodeToString が置換文字にするだけで走査には影響しない。
-                    buf.decodeToString(0, read)
-                }
+                } ?: return@withContext null
                 val head = html.take(200_000)  // <head> を含む先頭のみ
                 fun meta(prop: String): String? {
                     // property="og:x" content="..." と content="..." property="og:x" の両順序に対応。
@@ -6843,11 +6889,17 @@ class EventRepository(
     suspend fun fetchLnurlPay(lud16: String): LnurlPay? = runCatching {
         withContext(Dispatchers.Default) {
             val at = lud16.indexOf('@'); if (at <= 0) return@withContext null
-            val url = "https://${lud16.substring(at + 1)}/.well-known/lnurlp/${lud16.substring(0, at)}"
-            val o = json.parseToJsonElement(uploadHttp.get(url).bodyAsText()).jsonObject
+            // lud16 は相手がプロフィールに書いた値。公開のホスト名だけ。
+            val domain = lud16.substring(at + 1).trim().lowercase()
+            if (!app.nostrdeck.model.OutboundUrl.isPublicHost(domain)) return@withContext null
+            val url = "https://$domain/.well-known/lnurlp/${lud16.substring(0, at).trim().encodeURLParameter()}"
+            val body = getPublicText(url, cap = LNURL_MAX_BYTES) ?: return@withContext null
+            val o = json.parseToJsonElement(body).jsonObject
             if (o["tag"]?.jsonPrimitive?.contentOrNull != "payRequest") return@withContext null
             LnurlPay(
-                callback = o["callback"]?.jsonPrimitive?.contentOrNull ?: return@withContext null,
+                // callback はサーバーの応答で決まる（署名済みの Zap リクエストを付けて取りに行く先）。公開の https だけ。
+                callback = o["callback"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { app.nostrdeck.model.OutboundUrl.isPublicHttps(it, anyPort = true) } ?: return@withContext null,
                 minSats = (o["minSendable"]?.jsonPrimitive?.long ?: 1000L) / 1000,
                 maxSats = (o["maxSendable"]?.jsonPrimitive?.long ?: 100_000_000L) / 1000,
                 commentAllowed = o["commentAllowed"]?.jsonPrimitive?.intOrNull ?: 0,
@@ -7973,6 +8025,9 @@ class EventRepository(
 
 
         const val EMOJI_LIST_TAGS_KEY = "emoji_list_tags"
+        /** NIP-05（nostr.json）・LNURL のメタの応答として読む大きさの上限。 */
+        const val NIP05_MAX_BYTES = 512_000
+        const val LNURL_MAX_BYTES = 64_000
         const val EMOJI_SETS_KEY = "emoji_sets"   // [#1049] 参照している絵文字セット（kind:30030）の控え
         const val EMOJI_MAKER_LAST = "emoji_maker_last"   // [#834] 絵文字作成フォームの前回の設定（端末ごと・同期しない）
         const val NICKNAMES_KEY = "nicknames_tags"         // [#1040] 復号したニックネームのタグ + created_at（OwnListBackup）
