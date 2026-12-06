@@ -486,7 +486,9 @@ export function buildColumn(
       );
     }
     case "HASHTAG": {
-      const tag = text.replace(/^#/, "");
+      // [#1119] t タグは小文字で付けるのが慣習。入力のまま保存すると、REQ（#t: ["Nostr"]）と表示（小文字で読む）が
+      // 食い違って何も出ない。本文のタグを押して開く経路（deck の openHashtag）と同じく小文字にする
+      const tag = text.replace(/^#/, "").toLowerCase();
       return feedColumn(id, `#${tag}`, "hashtag", "HASHTAG", { hashtags: [tag] });
     }
     case "FAVS":
