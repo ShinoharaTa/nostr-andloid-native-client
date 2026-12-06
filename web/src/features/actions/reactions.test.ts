@@ -172,6 +172,37 @@ describe("reactWithDefault", () => {
     await reactWithDefault(target);
     expect(drafts()).toMatchObject([{ kind: 7, content: "+" }]);
   });
+
+  it("[#1134] 対象は最後の e タグ。スレッド T の中の返信 R へのリアクション（e = [T, R]）を、T の ♡ で取り消さない", async () => {
+    const thread = note();
+    const reply = note(generateSecretKey(), { tags: [["e", thread.id, "", "root"]] });
+    // 対象の e / p タグを写してから、末尾に対象を足すクライアントのリアクション
+    const toReply = mine(7, "+", [
+      ["e", thread.id, "", "root"],
+      ["p", thread.pubkey],
+      ["e", reply.id],
+      ["p", reply.pubkey],
+    ]);
+
+    // T の ♡: R へのリアクションを消さず、T へのリアクションを送る
+    await reactWithDefault(thread);
+    expect(drafts()).toMatchObject([{ kind: 7, content: "+" }]);
+    expect(drafts()[0].tags[0].slice(0, 2)).toEqual(["e", thread.id]);
+
+    // R の ♡: R へのリアクションを取り消す
+    vi.mocked(publishEvent).mockClear();
+    await reactWithDefault(reply);
+    expect(drafts()).toEqual([
+      {
+        kind: 5,
+        content: "",
+        tags: [
+          ["e", toReply.id],
+          ["k", "7"],
+        ],
+      },
+    ]);
+  });
 });
 
 describe("publishRepost（NIP-18）", () => {
@@ -324,6 +355,24 @@ describe("押下状態", () => {
 
     act(() => setDefaultReaction("⭐", null));
     expect(result.current).toBe(false);
+  });
+
+  it("[#1134] useIsReacted: 対象は最後の e タグ。返信 R へのリアクション（e = [T, R]）で、T は押下状態にならない", () => {
+    const thread = note();
+    const reply = note(generateSecretKey(), { tags: [["e", thread.id, "", "root"]] });
+    const { result: onThread } = renderHook(() => useIsReacted(thread.id));
+    const { result: onReply } = renderHook(() => useIsReacted(reply.id));
+
+    act(() => {
+      mine(7, "+", [
+        ["e", thread.id, "", "root"],
+        ["p", thread.pubkey],
+        ["e", reply.id],
+        ["p", reply.pubkey],
+      ]);
+    });
+    expect(onThread.current).toBe(false);
+    expect(onReply.current).toBe(true);
   });
 
   it("useIsReposted: 自分の kind:6 の e がこの投稿なら true", () => {
