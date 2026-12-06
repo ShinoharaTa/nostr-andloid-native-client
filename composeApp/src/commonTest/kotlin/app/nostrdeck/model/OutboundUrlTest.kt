@@ -74,4 +74,37 @@ class OutboundUrlTest {
         assertFalse(OutboundUrl.isPublicHttps(OutboundUrl.resolveRedirect(base, "http://192.168.1.1/")!!))
         assertFalse(OutboundUrl.isPublicHttps(OutboundUrl.resolveRedirect(base, "//127.0.0.1/")!!))
     }
+
+    @Test
+    fun images_may_also_be_read_over_http_from_public_hosts() {
+        // 画像の直接取得（全画面表示・プロキシを通せないホスト）は http も許す。内部のアドレスはどちらも通さない
+        assertTrue(OutboundUrl.isPublicWeb("http://example.com/a.png"))
+        assertTrue(OutboundUrl.isPublicWeb("https://example.com/a.png"))
+        assertTrue(OutboundUrl.isPublicWeb("http://example.com:8080/a.png", anyPort = true))
+        assertFalse(OutboundUrl.isPublicWeb("http://example.com:8080/a.png"))
+        for (u in listOf(
+            "http://192.168.1.1/a.png", "http://localhost/a.png", "http://nas.local/a.png", "http://user@example.com/a.png",
+            "ftp://example.com/a.png", "file:///etc/hosts", "example.com/a.png",
+        )) assertFalse(OutboundUrl.isPublicWeb(u, anyPort = true), u)
+        // リンクカード・NIP-05・LNURL は https だけ
+        assertFalse(OutboundUrl.isPublicHttps("http://example.com/"))
+    }
+
+    @Test
+    fun a_relative_redirect_may_contain_a_url_in_its_query() {
+        val base = "https://example.com/a/b?x=1"
+        assertEquals("https://example.com/login?to=https://example.com/x", OutboundUrl.resolveRedirect(base, "/login?to=https://example.com/x"))
+        assertEquals("https://example.com/a/next?u=http://other.example/", OutboundUrl.resolveRedirect(base, "next?u=http://other.example/"))
+    }
+
+    @Test
+    fun same_site_means_the_same_host_or_only_www_differs() {
+        assertTrue(OutboundUrl.sameSite("https://example.com/.well-known/nostr.json?name=a", "https://www.example.com/.well-known/nostr.json?name=a"))
+        assertTrue(OutboundUrl.sameSite("https://www.example.com/a", "https://example.com/b"))
+        assertTrue(OutboundUrl.sameSite("https://Example.com/a", "https://example.com:443/b"))
+        assertFalse(OutboundUrl.sameSite("https://example.com/a", "https://other.example/a"))
+        assertFalse(OutboundUrl.sameSite("https://example.com/a", "https://sub.example.com/a"))
+        assertFalse(OutboundUrl.sameSite("https://example.com/a", "https://example.com.evil.example/a"))
+        assertFalse(OutboundUrl.sameSite("", ""))
+    }
 }

@@ -102,8 +102,10 @@ class ImageProxyTest {
         // 他人が書いた URL。プロキシに拒否されたホストとして学習されても、直接は取りに行かない
         assertTrue(ImageProxy.directAllowed("https://cdn.example.com/a.png"))
         assertTrue(ImageProxy.directAllowed("https://cdn.example.com:8443/a.png"))
+        // http でも公開のホストなら直接読める（全画面表示は元の URL をそのまま読む。古いサイトの http の画像）
+        assertTrue(ImageProxy.directAllowed("http://cdn.example.com/a.png"))
         for (u in listOf(
-            "http://cdn.example.com/a.png", "http://192.168.1.1/a.png", "https://192.168.1.1/a.png", "http://localhost:8080/a.png",
+            "ftp://cdn.example.com/a.png", "http://192.168.1.1/a.png", "https://192.168.1.1/a.png", "http://localhost:8080/a.png",
             "https://127.0.0.1/a.png", "https://nas.local/a.png", "https://user@192.168.1.1/a.png",
         )) assertTrue(!ImageProxy.directAllowed(u), u)
 

@@ -34,17 +34,30 @@ object OutboundUrl {
      * 端末から直接取りに行ってよい URL か: `https://` で、公開のホスト名（[isPublicHost]）で、利用者情報（`user@`）が無く、
      * ポートが既定（無指定か 443）のもの。[anyPort] なら任意のポートを許す（公開のホストの別ポートは、内部の機器には届かない）。
      */
-    fun isPublicHttps(url: String, anyPort: Boolean = false): Boolean {
+    fun isPublicHttps(url: String, anyPort: Boolean = false): Boolean =
+        url.trim().startsWith("https://", ignoreCase = true) && isPublicWeb(url, anyPort)
+
+    /**
+     * 画像を端末から直接取りに行ってよい URL か: [isPublicHttps] と同じ条件で、`http://` も許す（[anyPort] なら任意のポート）。
+     * 画像は古いサイトに http のものが残っていて、全画面表示は元の URL をそのまま読む。公開のホストの http は、
+     * 内部の機器には届かない。
+     */
+    fun isPublicWeb(url: String, anyPort: Boolean = false): Boolean {
         val u = url.trim()
-        if (!u.startsWith("https://", ignoreCase = true)) return false
-        val authority = u.substring(8).takeWhile { it != '/' && it != '?' && it != '#' }
+        val schemeLen = when {
+            u.startsWith("https://", ignoreCase = true) -> 8
+            u.startsWith("http://", ignoreCase = true) -> 7
+            else -> return false
+        }
+        val defaultPort = if (schemeLen == 8) 443 else 80
+        val authority = u.substring(schemeLen).takeWhile { it != '/' && it != '?' && it != '#' }
         if (authority.isEmpty() || authority.any { it == '@' || it == '\\' || it.isWhitespace() || it == '[' || it == ']' }) return false
         val host = authority.substringBefore(':')
         val port = authority.substringAfter(':', "")
         if (port.isNotEmpty()) {
             val n = port.toIntOrNull() ?: return false
             if (n !in 1..65535) return false
-            if (!anyPort && n != 443) return false
+            if (!anyPort && n != defaultPort) return false
         }
         return isPublicHost(host)
     }
@@ -56,7 +69,9 @@ object OutboundUrl {
     fun resolveRedirect(base: String, location: String): String? {
         val loc = location.trim()
         if (loc.isEmpty()) return null
-        if (loc.contains("://")) return loc
+        // 絶対 URL（先頭がスキーム）。`/path?to=https://…` のように途中に :// を含む相対パスは、下で組み立てる。
+        val schemeEnd = loc.indexOf("://")
+        if (schemeEnd > 0 && loc.substring(0, schemeEnd).all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }) return loc
         val scheme = base.substringBefore("://", "")
         val rest = base.substringAfter("://", "")
         if (scheme.isEmpty() || rest.isEmpty()) return null
@@ -69,5 +84,16 @@ object OutboundUrl {
                 "$scheme://$authority${path.substringBeforeLast('/', "")}/$loc"
             }
         }
+    }
+
+    /**
+     * 同じサイトの中の転送か: ホストが同じか、先頭の `www.` の有無だけが違う。
+     * NIP-05 の照会で使う（別のホストへの転送は追わない。転送先が名前を保証することになってしまう）。
+     */
+    fun sameSite(a: String, b: String): Boolean {
+        fun host(url: String) = url.substringAfter("://", "").takeWhile { it != '/' && it != '?' && it != '#' }
+            .substringAfterLast('@').substringBefore(':').lowercase().trimEnd('.').removePrefix("www.")
+        val ha = host(a)
+        return ha.isNotEmpty() && ha == host(b)
     }
 }

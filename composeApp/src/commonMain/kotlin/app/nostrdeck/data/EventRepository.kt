@@ -2697,8 +2697,9 @@ class EventRepository(
             // nip05 は相手がプロフィールに書いた値。公開のホスト名だけ（ポート・パス・IP アドレスを書かれても取りに行かない）。
             if (!app.nostrdeck.model.OutboundUrl.isPublicHost(domain)) return@runCatching false
             val url = "https://$domain/.well-known/nostr.json?name=${local.encodeURLParameter()}"
-            // NIP-05: リダイレクトは追わない。応答は先頭だけ読む。
-            val body = getPublicText(url, cap = NIP05_MAX_BYTES, maxHops = 0) ?: return@runCatching false
+            // 転送は、同じサイトの中（www の有無・パスの正規化）だけ追う。別のホストへの転送は追わない（NIP-05:
+            // 転送先が名前を保証することになるため）。応答は上限まで読む。
+            val body = getPublicText(url, cap = NIP05_MAX_BYTES, maxHops = 2, sameSiteOnly = true) ?: return@runCatching false
             val names = json.parseToJsonElement(body).jsonObject["names"]?.jsonObject ?: return@runCatching false
             val resolved = names[local]?.jsonPrimitive?.contentOrNull ?: return@runCatching false
             resolved.equals(pubkey, ignoreCase = true)
@@ -6101,11 +6102,14 @@ class EventRepository(
         cap: Int,
         maxHops: Int = 3,
         anyPort: Boolean = false,
+        sameSiteOnly: Boolean = false,
         configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
     ): String? {
         var target = url
         repeat(maxHops + 1) {
             if (!app.nostrdeck.model.OutboundUrl.isPublicHttps(target, anyPort)) return null
+            // [sameSiteOnly]: 転送は、同じサイトの中（www の有無の違いまで）だけ追う
+            if (sameSiteOnly && !app.nostrdeck.model.OutboundUrl.sameSite(url, target)) return null
             var next: String? = null
             val text: String? = publicHttp.prepareGet(target, configure).execute { resp ->
                 val code = resp.status.value
@@ -7921,8 +7925,8 @@ class EventRepository(
 
         /** [#137] OGP 取得時に名乗るブラウザ風 UA（Amazon 等のボット拒否を避ける）。 */
         /** NIP-05（nostr.json）・LNURL のメタの応答として読む大きさの上限。 */
-        const val NIP05_MAX_BYTES = 512_000
-        const val LNURL_MAX_BYTES = 64_000
+        const val NIP05_MAX_BYTES = 4_000_000   // 全員分を 1 つの nostr.json で返すサイトがある
+        const val LNURL_MAX_BYTES = 512_000     // metadata に画像（base64）を入れるサービスがある
         const val OGP_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
 

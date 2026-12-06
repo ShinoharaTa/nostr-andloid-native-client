@@ -86,7 +86,7 @@ object ImageProxy {
      * （内部のアドレスなど）を書くだけで、表示した人の端末から直接取りに行かせられる。
      */
     fun directAllowed(url: String): Boolean =
-        app.nostrdeck.model.OutboundUrl.isPublicHttps(url, anyPort = true) || (localPassthrough && isLocalHost(hostOf(url.trim())))
+        app.nostrdeck.model.OutboundUrl.isPublicWeb(url, anyPort = true) || (localPassthrough && isLocalHost(hostOf(url.trim())))
 
     /**
      * [proxied] が生成した URL から元画像 URL を復元する（プロキシ URL でなければ null）。
