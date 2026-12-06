@@ -4501,10 +4501,13 @@ class EventRepository(
                 q.insertEvent(e.id, e.pubkey, e.kind.toLong(), e.createdAt, e.content, tagsToJson(e.tags), e.sig)
                 indexTags(e)
                 requestProfile(e.pubkey)
+                // [#1100] 埋め込みはリポストした人が書いた文字列。リレーから届いた投稿と同じ確認（署名・種別・
+                // 削除済みかどうか）を通してから取り込む。確かめずに保存すると、他人名義の投稿や DM に見える行を作れる。
+                // 手元にある元投稿は検証し直さない（同じリポストが複数のリレーから届くたびに署名を確かめない）。
                 parseEmbeddedEvent(e.content)?.let { orig ->
-                    q.insertEvent(orig.id, orig.pubkey, orig.kind.toLong(), orig.createdAt, orig.content, tagsToJson(orig.tags), orig.sig)
-                    indexTags(orig)
-                    requestProfile(orig.pubkey)
+                    if (RepostEmbed.acceptable(e, orig) && q.eventById(orig.id).executeAsOneOrNull() == null &&
+                        EventCrypto.verify(orig)
+                    ) ingest(orig)
                 }
             }
             42 -> {
@@ -5825,8 +5828,9 @@ class EventRepository(
                 // 元ノートも通常表示と同じく引用/返信を解決する（俳句bot 等の nevent 引用が
                 // リポスト経由だと生リンクのまま残っていた）。
                 val origRow = origId?.let { q.eventById(it).executeAsOneOrNull() }
+                // [#1100] 埋め込みを直接は表示しない。確かめて取り込んだもの（[ingest] の 6 / 16）だけが手元にある。
+                // 手元に無ければ、下で元投稿を取りに行く（削除済みの投稿は取り込まれないので、出ないまま）。
                 val original = origRow?.let { withQuoteAndReply(toNoteUi(it, byPubkey[it.pubkey]), it, byPubkey) }
-                    ?: parseEmbeddedEvent(row.content)?.let { noteUiFromEvent(it, byPubkey) }
                 if (original == null) {
                     // 元ノートが未取得ならリポストを捨てず、リレーヒント(e タグ3要素目)付きで取得を促す。
                     // 届き次第フィードが再解決され、フォロー中の人のリポストが表示される。
@@ -5982,20 +5986,6 @@ class EventRepository(
             runCatching { parseTags(row.tags_json).any { it.size >= 2 && it[0] == "d" && it[1] == d } }
                 .getOrDefault(false)
         }?.id
-    }
-
-    /** [M8-repost] NostrEvent + 解決済み profile → NoteUi（content 埋め込みの元ノート用）。 */
-    private fun noteUiFromEvent(ev: NostrEvent, byPubkey: Map<String, app.nostrdeck.db.Profile>): NoteUi {
-        val prof = byPubkey[ev.pubkey]
-        val name = prof?.name?.takeIf { it.isNotBlank() } ?: ev.pubkey.take(10)
-        val (strippedText, images) = extractMedia(ev.content)
-        val text = strippedText ?: ""   // [#326] toNoteUi と同じ理由
-        return NoteUi(
-            event = ev,
-            author = Profile(ev.pubkey, name, prof?.handle ?: "", prof?.picture_url).nick(),
-            text = text, images = images,
-            imeta = app.nostrdeck.model.imetaInfo(ev.tags),   // [#140]
-        )
     }
 
     /** [M8-repost] pubkey → 表示用 Profile（未解決なら短縮 pubkey を名前に）。 */
