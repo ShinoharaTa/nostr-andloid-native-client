@@ -9,6 +9,7 @@ import { eventStore } from "../../nostr/store";
 import { currentSigner, useSession } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
 import { createTestSigner } from "../../test/fakeSigner";
+import { stubImageProcessing } from "../../test/imageProcessing";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { useToast } from "../../ui/toast";
 import { openHashtagManager } from "../hashtags/hashtagManagerStore";
@@ -601,8 +602,11 @@ describe("添付（画像・動画）", () => {
   const originalCreate = URL.createObjectURL;
   const originalRevoke = URL.revokeObjectURL;
   let revoked: string[];
+  let imageProcessing: { restore(): void };
 
   beforeEach(() => {
+    // [#1106] 再エンコードできる環境を装う（jsdom のままだと加工できず、添付が外れる）
+    imageProcessing = stubImageProcessing();
     revoked = [];
     let n = 0;
     // jsdom には blob: URL が無い
@@ -644,6 +648,7 @@ describe("添付（画像・動画）", () => {
     URL.createObjectURL = originalCreate;
     URL.revokeObjectURL = originalRevoke;
     vi.unstubAllGlobals();
+    imageProcessing.restore();
     setMediaServer(null);
   });
 
@@ -672,8 +677,8 @@ describe("添付（画像・動画）", () => {
     expect(within(list).getByLabelText("添付動画")).toHaveAttribute("src", "blob:test/2");
     // 本文が空でも添付があれば送れる
     expect(screen.getByRole("button", { name: "送信" })).toBeEnabled();
-    // 圧縮できない環境（jsdom）では元の容量
-    expect(await within(list).findByText("2KB")).toBeInTheDocument();
+    // 元の容量 → 再エンコード後の容量（stubImageProcessing の "encoded" = 7 バイト）
+    expect(await within(list).findByText("2KB→7B")).toBeInTheDocument();
 
     await user.click(within(list).getAllByRole("button", { name: "削除" })[0]);
     expect(within(list).queryByRole("img", { name: "添付画像" })).toBeNull();
@@ -795,6 +800,37 @@ describe("添付（画像・動画）", () => {
     });
   });
 
+  it("[#1106] 再エンコードできない画像は添付から外し、文言を出す（元のファイルを上げない）", async () => {
+    const user = userEvent.setup();
+    // ブラウザが読めない形式（HEIC）だけ読み込みに失敗する
+    const decode = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = (async (source: ImageBitmapSource) => {
+      if ((source as File).type === "image/heic") throw new DOMException("decode", "InvalidStateError");
+      return decode(source);
+    }) as unknown as typeof createImageBitmap;
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+
+    await user.upload(fileInput(), [new File(["exif"], "photo.heic", { type: "image/heic" }), png()]);
+
+    await waitFor(() =>
+      expect(useToast.getState().queue).toEqual(["この画像は位置情報などを取り除けないため添付できません。"]),
+    );
+    // 読めた画像（2 枚目）だけ残る
+    const list = screen.getByRole("list", { name: "添付" });
+    expect(within(list).getByRole("img", { name: "添付画像" })).toHaveAttribute("src", "blob:test/2");
+    expect(revoked).toEqual(["blob:test/1"]);
+
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(1));
+    // 上げたのは再エンコードした 2 枚目だけ
+    const uploads = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(uploads).toHaveLength(1);
+    const form = uploads[0][1]?.body;
+    expect(form).toBeInstanceOf(FormData);
+    expect(((form as FormData).get("file") as File).name).toBe("a.webp");
+  });
+
   it("送信で NIP-96 へアップロードし、本文の後ろに URL・tags の末尾に imeta を入れて発行する", async () => {
     const user = userEvent.setup();
     renderWithRouter(<Harness />);
@@ -805,11 +841,13 @@ describe("添付（画像・動画）", () => {
 
     await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(1));
     expect(lastDraft().content).toBe(`写真\n${UPLOADED_URL}`);
+    // blurhash は手元で再エンコードしたときの値（サーバーの応答に無いので手元の値）
     expect(lastDraft().tags.at(-1)).toEqual([
       "imeta",
       `url ${UPLOADED_URL}`,
       "m image/webp",
       "dim 800x600",
+      expect.stringMatching(/^blurhash \S+$/),
       "x ab",
     ]);
     // 既定の一覧の先頭（nostr.build）から試す。Authorization は NIP-98
