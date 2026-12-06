@@ -328,6 +328,12 @@ class EventRepository(
             NoteMeta(mr, mp, rx, unsent)
         }
 
+    /**
+     * [#1084] 自分の kind:3 の購読。置換可能イベントなので最新の 1 件で足りる（EOSE のあとの更新は limit に関係なく届く）。
+     * limit が無いと、過去の版を残すリレーが全部返す（フォロー 556 人で 1 件 41 KB、20 件返すリレーがあった）。
+     */
+    private fun ownContactsFilter(me: String) = Filter(kinds = listOf(3), authors = listOf(me), limit = 1)
+
     /** 自分の kind:3 由来のフォロー集合（p タグ）。FOLLOWING カラムの authors。 */
     private val follows = MutableStateFlow<List<String>>(emptyList())
     @kotlin.concurrent.Volatile private var followsAt = 0L
@@ -503,7 +509,7 @@ class EventRepository(
             if (!SignerProvider.hasSession()) return@launch
             val me = SignerProvider.current().publicKeyHex()
             myPubkey = me; myPubkeyFlow.value = me
-            subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+            subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396] 10002 / 10030 / 30015
             // 自分の固定投稿(kind:10001) / ブックマーク(kind:10003)（NIP-51）。
             subscribeAll("pinnedlist", Filter(kinds = listOf(10001), authors = listOf(me), limit = 1))
@@ -1059,7 +1065,7 @@ class EventRepository(
 
             restartAllCoverage()   // [#955]
             // 新しい鍵でフォロー(kind:3)と自分のリスト(10002/10030/30015)を取り直す。
-            subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+            subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396]
             subscribeAll("pinnedlist", Filter(kinds = listOf(10001), authors = listOf(me), limit = 1))
             subscribeAll("bookmarklist", Filter(kinds = listOf(10003), authors = listOf(me), limit = 1))
@@ -1106,7 +1112,7 @@ class EventRepository(
             // [#396] 従来は emojilist だけ張り直していなかった（漏れ）。
             val me = myPubkey
             if (me != null) {
-                subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+                subscribeAll("contacts", ownContactsFilter(me))
                 subscribeOwnLists(me)
             }
             withContext(relayDispatcher) {
