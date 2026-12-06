@@ -212,6 +212,11 @@ class EventRepository(
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
      */
     private val indexerRelays: List<String> = INDEXER_RELAYS,
+    /**
+     * [#1084] ヒントのリレーへの取得 REQ を開けておく時間（接続と返事を待つ）。通常は [HINT_FETCH_OPEN_MS]。
+     * テストは短くする（用の済んだ一時接続が閉じるのを待つため）。
+     */
+    private val hintFetchOpenMs: Long = HINT_FETCH_OPEN_MS,
 ) {
     private val q = db.nostrQueries
     private val bootstrapUrls = relayUrls
@@ -327,6 +332,12 @@ class EventRepository(
         combine(myReactedFlow, myRepostedFlow, myReactionMapFlow, unsentIdsFlow) { mr, mp, rx, unsent ->
             NoteMeta(mr, mp, rx, unsent)
         }
+
+    /**
+     * [#1084] 自分の kind:3 の購読。置換可能イベントなので最新の 1 件で足りる（EOSE のあとの更新は limit に関係なく届く）。
+     * limit が無いと、過去の版を残すリレーが全部返す（フォロー 556 人で 1 件 41 KB、20 件返すリレーがあった）。
+     */
+    private fun ownContactsFilter(me: String) = Filter(kinds = listOf(3), authors = listOf(me), limit = 1)
 
     /** 自分の kind:3 由来のフォロー集合（p タグ）。FOLLOWING カラムの authors。 */
     private val follows = MutableStateFlow<List<String>>(emptyList())
@@ -454,7 +465,11 @@ class EventRepository(
                 rows.forEach { if (it.read != 0L) ensureRelay(it.url) }
                 // リストが変わったらステータス表示を更新（外れたリレーは一覧から消す）。
                 // カラムの購読（読み込みリレーだけに張る分）も新しい読み込みリレーへ張り替える。
-                withContext(relayDispatcher) { retargetReadSubs(read); refreshRelayConns() }
+                withContext(relayDispatcher) {
+                    // [#1084] 読み込みリレーだと分かる前につないだもの（起動直後・一時接続から昇格したもの）へ、限定しない購読を補う
+                    read.forEach { serveUnlimitedIfNeeded(it) }
+                    retargetReadSubs(read); refreshRelayConns()
+                }
                 reevaluateAuth()   // [#887] 自分のリレーが変わった（AUTH に応答する相手の判定に効く）
             }
         }
@@ -488,6 +503,7 @@ class EventRepository(
         // [#9] 通知/DM の最終閲覧時刻を KV から復元。
         loadUnreadSeen()
         scope.launch { eventBatchLoop() }
+        scope.launch { hintedEventBatchLoop() }   // [#1084]
         scope.launch(coverageDispatcher) { runCoverage() }   // [#955]
         // 受信イベントの取り込みループ（バッチ検証＋1トランザクション書き込み）。
         scope.launch { ingestLoop() }
@@ -499,7 +515,7 @@ class EventRepository(
             if (!SignerProvider.hasSession()) return@launch
             val me = SignerProvider.current().publicKeyHex()
             myPubkey = me; myPubkeyFlow.value = me
-            subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+            subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396] 10002 / 10030 / 30015
             // 自分の固定投稿(kind:10001) / ブックマーク(kind:10003)（NIP-51）。
             subscribeAll("pinnedlist", Filter(kinds = listOf(10001), authors = listOf(me), limit = 1))
@@ -636,10 +652,37 @@ class EventRepository(
                     }
                 }
             }
-            // 限定なし(subTargets 無)のサブ、または新リレーが対象集合に含まれるサブだけ張り直す。
+            // 新リレーが配信先に含まれる限定 REQ を張り直す。配信先を限定しない購読は、読み込みリレーと
+            // カラムが掴んだ接続にだけ張り直す（[#1084] ヒントやインデクサへの一時接続には張らない）。
+            val unlimited = servesUnlimited(key)
+            if (unlimited) unlimitedServed += key
             activeSubs.forEach { (subId, filters) ->
-                if (RelayRouting.sendsTo(key, subTargets[subId])) client.subscribe(subId, *filters.toTypedArray())
+                if (RelayRouting.replaysOnConnect(key, subTargets[subId], unlimited)) client.subscribe(subId, *filters.toTypedArray())
             }
+        }
+    }
+
+    /**
+     * [#1084] 配信先を限定しない購読を張り直してあるリレー（読み込みリレー・カラムが掴んだ接続）。
+     * 一時接続としてつないだあとで読み込みリレーになった・カラムに掴まれたリレーへ、張り直しを 1 度だけ補うために覚える。
+     * relayDispatcher 上でだけ触る。
+     */
+    private val unlimitedServed = mutableSetOf<String>()
+
+    /** [#1084] [RelayRouting.servesUnlimited]（relayDispatcher 上で呼ぶ）。 */
+    private fun servesUnlimited(url: String): Boolean =
+        RelayRouting.servesUnlimited(url, listRelays, transientPins.filterValues { it.isNotEmpty() }.keys)
+
+    /**
+     * [#1084] つないだあとで読み込みリレーになった・カラムに掴まれたリレーへ、配信先を限定しない購読を張る
+     * （つないだ時点では一時接続だったので、まだ張っていない）。relayDispatcher 上で呼ぶ。
+     */
+    private fun serveUnlimitedIfNeeded(url: String) {
+        val client = relays[url] ?: return
+        if (url in unlimitedServed || !servesUnlimited(url)) return
+        unlimitedServed += url
+        activeSubs.forEach { (subId, filters) ->
+            if (subTargets[subId] == null) client.subscribe(subId, *filters.toTypedArray())
         }
     }
 
@@ -751,6 +794,7 @@ class EventRepository(
         closable.forEach { url ->
             relays.remove(url)?.stop()
             hintRelays.remove(url)
+            unlimitedServed.remove(url)
         }
         refreshRelayConns()
     }
@@ -764,8 +808,9 @@ class EventRepository(
             delay(delayMs)
             withContext(relayDispatcher) {
                 activeSubs.remove(subId)
-                subTargets.remove(subId)
-                relays.values.forEach { it.unsubscribe(subId) }
+                // [#1084] CLOSE は REQ を送ったリレーにだけ送る（限定 REQ を、送っていない全リレーへ CLOSE していた）
+                val targets = subTargets.remove(subId)
+                relays.filterKeys { RelayRouting.sendsTo(it, targets) }.values.forEach { it.unsubscribe(subId) }
                 closeIdleTransientRelays()
             }
         }
@@ -882,7 +927,7 @@ class EventRepository(
         q.deleteRelay(u)
         // 購読接続中なら閉じる（write 専用は元から接続していないので無害）。
         scope.launch(relayDispatcher) {
-            relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+            relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
         }
     }
 
@@ -899,7 +944,7 @@ class EventRepository(
             if (read) {
                 if (!relays.containsKey(u)) ensureRelay(u)
             } else {
-                relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+                relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
             }
         }
     }
@@ -978,7 +1023,7 @@ class EventRepository(
             }
             // 前のアカウントの NIP-65・手動・DM のリレーへの接続を切る（既定のリレーだけ残す）。
             val keep = bootstrapUrls.map { normalizeRelayUrl(it) }.toSet()
-            relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url) }
+            relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url); unlimitedServed.remove(url) }
             refreshRelayConns()
         }
         loadLocalSettings()
@@ -1027,7 +1072,7 @@ class EventRepository(
 
             restartAllCoverage()   // [#955]
             // 新しい鍵でフォロー(kind:3)と自分のリスト(10002/10030/30015)を取り直す。
-            subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+            subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396]
             subscribeAll("pinnedlist", Filter(kinds = listOf(10001), authors = listOf(me), limit = 1))
             subscribeAll("bookmarklist", Filter(kinds = listOf(10003), authors = listOf(me), limit = 1))
@@ -1074,7 +1119,7 @@ class EventRepository(
             // [#396] 従来は emojilist だけ張り直していなかった（漏れ）。
             val me = myPubkey
             if (me != null) {
-                subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+                subscribeAll("contacts", ownContactsFilter(me))
                 subscribeOwnLists(me)
             }
             withContext(relayDispatcher) {
@@ -2025,7 +2070,8 @@ class EventRepository(
                 val url = normalizeRelayUrl(raw)
                 if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
                 transientPins.getOrPut(url) { mutableSetOf() }.add(owner)
-                if (relays.containsKey(url)) continue
+                // [#1084] 一時接続としてつないであったリレーを掴んだら、限定しない購読（チャンネルの REQ など）を補う
+                if (relays.containsKey(url)) { serveUnlimitedIfNeeded(url); continue }
                 if (hintRelays.size >= HINT_RELAY_CAP) break
                 if (hintRelays.add(url)) ensureRelay(url)
             }
@@ -3972,18 +4018,50 @@ class EventRepository(
      * [#101] nostr:nevent1… ディープリンク（リレーヒント付き）からも呼ぶため公開。
      */
     fun requestEvent(id: String, hints: List<String> = emptyList()) {
-        if (hints.isNotEmpty()) {
-            scope.launch(relayDispatcher) {
-                for (raw in hints) {
-                    val url = normalizeRelayUrl(raw)
-                    if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
-                    if (relays.containsKey(url)) continue                 // 既接続なら不要
-                    if (hintRelays.size >= HINT_RELAY_CAP) break          // 接続数の暴発を防ぐ
-                    if (hintRelays.add(url)) ensureRelay(url)
+        // [#1084] ヒントのリレーには、そのリレーへの限定 REQ で聞く（[hintedEventBatchLoop]）。
+        if (hints.isNotEmpty()) hintedEventRequests.trySend(id to hints)
+        eventRequests.trySend(id)
+    }
+
+    // ---- [#1084] ヒントのリレーへのイベント取得 ----
+    private val hintedEventRequests = Channel<Pair<String, List<String>>>(Channel.UNLIMITED)
+    private val hintFetchPlanner = HintFetchPlanner()
+    private var hintReqSeq = 0
+
+    /**
+     * [#1084] ヒント付きの取得要求をまとめ、リレーごとに ids の限定 REQ を送る。
+     *  - 同じ（リレー, id）は 1 度しか聞かない。聞くものが無いリレーにはつながない（[HintFetchPlanner]）
+     *  - 一時接続の数は [HINT_RELAY_CAP] まで（あふれた分は、次に要求されたときに聞く）
+     *  - REQ は [hintFetchOpenMs] で閉じ、用の済んだ一時接続も閉じる（[scheduleTransientCleanup]）
+     * フィードを組み直すたびに同じ要求が来るので、以前はそのたびにつなぎ直していた。
+     */
+    private suspend fun hintedEventBatchLoop() {
+        val pending = ArrayList<Pair<String, List<String>>>()
+        while (true) {
+            pending.add(hintedEventRequests.receive())
+            withTimeoutOrNull(400) {
+                while (true) pending.add(hintedEventRequests.receive())
+            }
+            val batch = pending.map { (id, hints) ->
+                id to hints.map { normalizeRelayUrl(it) }.filter { it.startsWith("wss://") || it.startsWith("ws://") }
+            }
+            pending.clear()
+            if (offline) continue   // [store]
+            withContext(relayDispatcher) {
+                val plan = hintFetchPlanner.plan(
+                    batch, listRelays = listRelays, connected = relays.keys,
+                    openSlots = HINT_RELAY_CAP - hintRelays.size,
+                )
+                plan.forEach { (url, ids) ->
+                    if (!relays.containsKey(url)) hintRelays.add(url)
+                    ids.chunked(HINT_FETCH_CHUNK).forEach { chunk ->
+                        val subId = "evhint-${hintReqSeq++}"
+                        subscribeTargeted(subId, setOf(url), Filter(ids = chunk, limit = chunk.size))
+                        scheduleTransientCleanup(subId, delayMs = hintFetchOpenMs)
+                    }
                 }
             }
         }
-        eventRequests.trySend(id)
     }
 
     /**
@@ -5587,7 +5665,7 @@ class EventRepository(
                     val u = normalizeRelayUrl(row.url)
                     q.deleteRelay(row.url)
                     scope.launch(relayDispatcher) {
-                        relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+                        relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
                     }
                 }
         }
@@ -7693,6 +7771,10 @@ class EventRepository(
 
         /** 引用/返信ヒント + インデクサで一時接続するリレーの上限（接続数の暴発防止）。 */
         const val HINT_RELAY_CAP = 16
+        /** [#1084] ヒントのリレーへの取得 REQ 1 本あたりの id の数。 */
+        const val HINT_FETCH_CHUNK = 100
+        /** [#1084] ヒントのリレーへの取得 REQ を開けておく時間の既定（[hintFetchOpenMs]）。 */
+        const val HINT_FETCH_OPEN_MS = 10_000L
 
         /** [#1024] Yo の対象（相手の kind:0）を取りに行くとき、相手の書き込みリレーから足す本数の上限。 */
         const val YO_AUTHOR_RELAYS = 3
