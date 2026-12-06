@@ -569,11 +569,14 @@ class RelayClient(
     }
 
     /** [NIP-42] AUTH 成立後などに、現在アクティブな購読(REQ)を張り直して制限イベントを取り直す。 */
-    fun resendSubscriptions() {
+    fun resendSubscriptions(authConfirmed: Boolean = true) {
         // [#365] AUTH 前は制限で古いイベントが届いていない可能性があるため、張り直して取り直す。
         // [#1107] 前の接続も認証済みだった購読は、その接続の終わりまでの分は届いているので、そこからの差分だけを聞く
         // （[AuthedSinceBase]）。認証済みの接続の記録が無い購読は、今までどおり since なしの全量（差分基準もリセット）。
-        val base = authedSince.onAuthed()
+        // [authConfirmed] = リレーが AUTH に OK を返した。OK を確かめていない張り直し（応答が無かった・送った直後）は
+        // 「認証済みの接続」と記録せず、全量で聞く。通っていなかった接続を認証済みと数えると、次の接続で、制限付きの
+        // 古いイベントを差分の外に置いて取り直さなくなる。
+        val base = if (authConfirmed) authedSince.onAuthed() else null
         activeReqs.forEach { (subId, filters) ->
             val last = base?.get(subId)
             if (last == null) lastEventAtBySub.remove(subId)

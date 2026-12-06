@@ -153,7 +153,7 @@ class NwcClient(
     private fun handleAuth(challenge: String) {
         val authEvent = signClientEvent(22242, "", listOf(listOf("relay", conn.relayUrl), listOf("challenge", challenge)))
         relay.publish(RelayProtocol.auth(authEvent))
-        relay.resendSubscriptions()
+        relay.resendSubscriptions(authConfirmed = false)   // AUTH を送った直後（OK は待っていない）
     }
 
     private fun onResponse(e: NostrEvent) {

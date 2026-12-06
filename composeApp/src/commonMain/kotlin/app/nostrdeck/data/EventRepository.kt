@@ -4248,7 +4248,7 @@ class EventRepository(
         }
         when {
             // OK を返さないリレーでも、従来どおり購読は張り直す（制限イベントの取り直し）
-            result == null -> { authTracker.onNoOk(key); if (relays[key] === client) client.resendSubscriptions() }
+            result == null -> { authTracker.onNoOk(key); if (relays[key] === client) client.resendSubscriptions(authConfirmed = false) }
             result.first -> afterAuth(client, key)
             else -> Unit   // 失敗の理由は onOkForAuth が記録済み（接続モニタに出る）
         }
