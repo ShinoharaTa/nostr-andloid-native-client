@@ -3,33 +3,47 @@ import type { NostrEvent } from "nostr-tools/pure";
 import { useMemo } from "react";
 import { discardUnsent } from "../../nostr/publish";
 import { eventStore } from "../../nostr/store";
+import { useSession } from "../../signer/session";
 import { hashtagsIn } from "./tags";
 
 // ---- 下書き（新規投稿の 1 枠。ネイティブ KV の compose_draft） ----
+//
+// [#1138] 下書きはアカウントごとに持つ（キーの末尾に公開鍵）。me = 下書きの持ち主（ログイン中のアカウント）。
+// 以前はキーに公開鍵が無く、別のアカウントで投稿シートを開くと前のアカウントの本文が出ていた。
+// me が null（未ログイン）なら読まない・保存しない。
 
+/** 下書きのキーの頭（公開鍵を入れる前のキーそのものでもある。古いキーの下書きは誰のものか分からないので使わない） */
 export const DRAFT_KEY = "nostrism.compose.draft";
 
-export function loadDraft(): string {
+/** me の下書きのキー */
+export function draftKey(me: string): string {
+  return `${DRAFT_KEY}.${me}`;
+}
+
+export function loadDraft(me: string | null): string {
+  if (me === null) return "";
   try {
-    return localStorage.getItem(DRAFT_KEY) ?? "";
+    return localStorage.getItem(draftKey(me)) ?? "";
   } catch {
     return "";
   }
 }
 
 /** 下書きを保存する。空白だけなら消す */
-export function saveDraft(text: string): void {
+export function saveDraft(me: string | null, text: string): void {
+  if (me === null) return;
   try {
-    if (text.trim() === "") localStorage.removeItem(DRAFT_KEY);
-    else localStorage.setItem(DRAFT_KEY, text);
+    if (text.trim() === "") localStorage.removeItem(draftKey(me));
+    else localStorage.setItem(draftKey(me), text);
   } catch {
     // 保存できなくても入力は続けられる
   }
 }
 
-export function clearDraft(): void {
+export function clearDraft(me: string | null): void {
+  if (me === null) return;
   try {
-    localStorage.removeItem(DRAFT_KEY);
+    localStorage.removeItem(draftKey(me));
   } catch {
     // 同上
   }
@@ -37,28 +51,38 @@ export function clearDraft(): void {
 
 // ---- 連投の下書き（本文の下書きとは別枠。ネイティブ saveThreadDraft / loadThreadDraft） ----
 
-/** 値は { "edit": <本文がスレッドの何番目か>, "segs": [...] }。本文 1 枠の下書きとは別キー */
+/**
+ * 連投の下書きのキーの頭（本文 1 枠の下書きとは別キー。こちらもアカウントごと #1138）。
+ * 値は { "edit": <本文がスレッドの何番目か>, "segs": [...] }
+ */
 export const THREAD_DRAFT_KEY = "nostrism.compose.threadDraft";
+
+/** me の連投の下書きのキー */
+export function threadDraftKey(me: string): string {
+  return `${THREAD_DRAFT_KEY}.${me}`;
+}
 
 export type ThreadDraft = { segs: string[]; edit: number };
 
 /** 積んだ段落と本文の位置を保存する。段落が無ければキーごと消す */
-export function saveThreadDraft(segs: readonly string[], edit: number): void {
+export function saveThreadDraft(me: string | null, segs: readonly string[], edit: number): void {
+  if (me === null) return;
   try {
     if (segs.length === 0) {
-      localStorage.removeItem(THREAD_DRAFT_KEY);
+      localStorage.removeItem(threadDraftKey(me));
       return;
     }
-    localStorage.setItem(THREAD_DRAFT_KEY, JSON.stringify({ edit, segs }));
+    localStorage.setItem(threadDraftKey(me), JSON.stringify({ edit, segs }));
   } catch {
     // 保存できなくても入力は続けられる
   }
 }
 
 /** 保存済みの連投下書き。無い・壊れていれば null（ネイティブ loadThreadDraft と同じく edit は 0〜segs.length に丸める） */
-export function loadThreadDraft(): ThreadDraft | null {
+export function loadThreadDraft(me: string | null): ThreadDraft | null {
+  if (me === null) return null;
   try {
-    const raw = localStorage.getItem(THREAD_DRAFT_KEY);
+    const raw = localStorage.getItem(threadDraftKey(me));
     if (raw === null) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null) return null;
@@ -75,12 +99,61 @@ export function loadThreadDraft(): ThreadDraft | null {
   }
 }
 
-export function clearThreadDraft(): void {
+export function clearThreadDraft(me: string | null): void {
+  if (me === null) return;
   try {
-    localStorage.removeItem(THREAD_DRAFT_KEY);
+    localStorage.removeItem(threadDraftKey(me));
   } catch {
     // 同上
   }
+}
+
+/** 下書き・連投の下書きのキーか（公開鍵を入れる前の古いキーも含む） */
+function isDraftKey(key: string): boolean {
+  return (
+    key === DRAFT_KEY ||
+    key === THREAD_DRAFT_KEY ||
+    key.startsWith(`${DRAFT_KEY}.`) ||
+    key.startsWith(`${THREAD_DRAFT_KEY}.`)
+  );
+}
+
+/**
+ * [#1138] me 以外の下書き・連投の下書きを消す（me が null なら全部）。公開鍵を入れる前の古いキーの下書きも消す
+ * （誰が書いたものか確かめられないので、引き継がない = 別のアカウントの文を出さない）
+ */
+export function dropOtherDrafts(me: string | null): void {
+  try {
+    const keep = me === null ? [] : [draftKey(me), threadDraftKey(me)];
+    const drop: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key !== null && isDraftKey(key) && !keep.includes(key)) drop.push(key);
+    }
+    for (const key of drop) localStorage.removeItem(key);
+  } catch {
+    // 消せない環境は何もしない（下書きはアカウントごとのキーなので、別のアカウントには出ない）
+  }
+}
+
+/**
+ * [#1138] 下書きをログイン中のアカウントの分だけにする。ログアウト・アカウントの切り替えで、前のアカウントの下書きを消す
+ * （Web は共用 PC のブラウザを想定する。DM・ウォレット接続 #537 と同じ扱い）。ログインしたとき（起動時の復元も）には、
+ * ほかのアカウントの消し残しと古いキーの下書きを消す。起動時の復元に失敗して未ログインになったときは消さない
+ * （拡張機能がまだ読めなかっただけ、ということがある。同じアカウントでログインし直せば残っている）。
+ * 戻り値は止める関数
+ */
+export function startComposeDrafts(): () => void {
+  const signedIn = (s: { status: string; pubkey: string | null }) => (s.status === "in" ? s.pubkey : null);
+  const now = signedIn(useSession.getState());
+  if (now !== null) dropOtherDrafts(now);
+  return useSession.subscribe((state, prev) => {
+    const me = signedIn(state);
+    const before = signedIn(prev);
+    if (me === before) return;
+    // ログイン・切り替え → 自分の分だけ残す。ログアウト → 全部消す
+    dropOtherDrafts(me);
+  });
 }
 
 // ---- ハッシュタグの使用履歴（ネイティブの used_hashtag） ----
@@ -190,12 +263,14 @@ export function usePinnedHashtags(me: string | null): string[] {
 
 /**
  * 「下書きに戻す」（ネイティブ unsentToDraft）: 未送信の本文を下書きへ移し、手元の投稿と未送信を消す。
- * 既に下書きがあれば後ろに足す。無ければ false。
+ * 既に下書きがあれば後ろに足す。無ければ false。下書きはログイン中のアカウントのもの（#1138。未送信の行は
+ * ログイン中のアカウントの分だけを持っている）
  */
 export function unsentToDraft(localId: string): boolean {
   const event = discardUnsent(localId);
   if (!event) return false;
-  const existing = loadDraft();
-  saveDraft(existing.trim() === "" ? event.content : `${existing}\n\n${event.content}`);
+  const me = useSession.getState().pubkey;
+  const existing = loadDraft(me);
+  saveDraft(me, existing.trim() === "" ? event.content : `${existing}\n\n${event.content}`);
   return true;
 }
