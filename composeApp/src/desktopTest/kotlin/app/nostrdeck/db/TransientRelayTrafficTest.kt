@@ -83,6 +83,7 @@ class TransientRelayTrafficTest {
             val repo = EventRepository(
                 createDatabase(DriverFactory(dbFile)), scope, listOf(read.url),
                 indexerRelays = emptyList(), hintFetchOpenMs = 1_500,
+                allowLocalRelayHints = true,   // [#1101] テスト内のリレーは ws://127.0.0.1
             )
             repo.start()
             withTimeout(5_000) { repo.loggedInPubkey().first { it == me.pubkey } }
