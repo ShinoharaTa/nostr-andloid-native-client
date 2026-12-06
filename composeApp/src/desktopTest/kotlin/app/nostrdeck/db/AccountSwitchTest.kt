@@ -118,6 +118,44 @@ class AccountSwitchTest {
         assertTrue(repo.searchHistoryFlow().value.isEmpty())
     }
 
+    /** ログアウト → アプリを終了して起動し直す → [next] でログイン。返り値は入り直したあとの下書き。 */
+    private fun draftAfterLogoutRestartAndLogin(next: ByteArray): String = runBlocking {
+        val dbFile = File.createTempFile("account-relogin", ".db").apply { deleteOnExit() }
+        val first = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            SignerProvider.use(signerOf(aSecret))
+            val repo = EventRepository(createDatabase(DriverFactory(dbFile)), first, emptyList(), offline = true)
+            repo.start()
+            withTimeout(5_000) { repo.loggedInPubkey().first { it == a } }
+            repo.saveDraft("A の書きかけ")
+            delay(300)
+        } finally {
+            first.cancel()
+        }
+        SignerProvider.logout()   // ふつうのログアウトは repository に触らない
+        val second = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val repo = EventRepository(createDatabase(DriverFactory(dbFile)), second, emptyList(), offline = true)
+            repo.start()   // 未ログインで起動（手元の「今のアカウント」は空）
+            delay(300)
+            switchTo(repo, next)
+            delay(300)
+            repo.loadDraft()
+        } finally {
+            second.cancel()
+        }
+    }
+
+    @Test
+    fun logging_in_as_someone_else_after_a_logout_and_restart_does_not_show_the_previous_draft() {
+        assertEquals("", draftAfterLogoutRestartAndLogin(bSecret))
+    }
+
+    @Test
+    fun logging_in_again_as_the_same_account_after_a_logout_and_restart_keeps_the_draft() {
+        assertEquals("A の書きかけ", draftAfterLogoutRestartAndLogin(aSecret))
+    }
+
     @Test
     fun switching_to_the_same_account_keeps_its_draft() = withRepo(emptyList()) { repo ->
         // 署名方法の切り替えなど、同じ公開鍵のまま入り直したときは、書きかけを消さない。

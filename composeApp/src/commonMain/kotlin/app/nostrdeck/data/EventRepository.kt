@@ -515,6 +515,7 @@ class EventRepository(
             if (!SignerProvider.hasSession()) return@launch
             val me = SignerProvider.current().publicKeyHex()
             myPubkey = me; myPubkeyFlow.value = me
+            putSettingAsync(LAST_ACCOUNT_KEY, me)   // [#1102] ログアウトして起動し直したあとも「前のアカウント」が分かるように
             subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396] 10002 / 10030 / 30015
             // 自分の固定投稿(kind:10001) / ブックマーク(kind:10003)（NIP-51）。
@@ -996,7 +997,6 @@ class EventRepository(
         readerInstance?.stop()   // [#948] 消したアカウントのフィードを読み続けない（エンジンも捨てる）
         resetReactionFetches()
         resetZapRequests()   // [#1085]
-        resetFetchMemos()    // [#1102]
         IDENTITY_SUBS.forEach { unsubscribeAll(it) }
         // ブックマーク・固定投稿の中身の購読（id は動的）も閉じる。開けたままだと消したアカウントの投稿を取り直してしまう
         withContext(relayDispatcher) { activeSubs.keys.filter { it == "bookmark_items" || it.startsWith("pins_") || it.startsWith("pinitems_") } }
@@ -1031,6 +1031,7 @@ class EventRepository(
             relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url); unlimitedServed.remove(url) }
             refreshRelayConns()
         }
+        resetFetchMemos()    // [#1102] 消した**あと**で捨てる
         loadLocalSettings()
         loadAuthPolicy()
         loadUnreadSeen()
@@ -1048,9 +1049,10 @@ class EventRepository(
         identityGeneration++     // [#1102] 前の鍵で復号中の DM を、切り替えたあとに書かない（[storeDm] の前で比べる）
         resetReactionFetches()
         resetZapRequests()
-        resetFetchMemos()        // [#1102] 下で profile / event を消す。消したものを取り直せるように
         scope.launch {
-            val previous = myPubkey
+            // [#1102] 前のアカウント。ログアウトしてアプリを起動し直してから別のアカウントで入ると、手元の myPubkey は
+            // 空なので、最後にログインしていた公開鍵の控え（KV）と比べる。
+            val previous = myPubkey ?: q.getSetting(LAST_ACCOUNT_KEY).executeAsOneOrNull()?.ifBlank { null }
             val me = SignerProvider.current().publicKeyHex()
             myPubkey = me; myPubkeyFlow.value = me
 
@@ -1073,6 +1075,7 @@ class EventRepository(
             dmRelaysAtByAuthor.clear(); dmRelaysByAuthor.value = emptyMap()
             // [#1102] 別のアカウントに替わったら、端末に残した書きかけ・履歴・会話ごとの既読も捨てる（次の人に見せない）。
             if (previous != null && previous != me) clearAccountLocalState()
+            putSettingAsync(LAST_ACCOUNT_KEY, me)
             yoSentAt.value = emptyMap()   // [#1024] 前のアカウントで送った Yo を「返しました」に数えない
             // [#396] 自分のリスト（10002/10030/30015）は State・at・KV ごと空に戻す（旧アカウントの版を見せない）。
             resetOwnLists()
@@ -1102,6 +1105,9 @@ class EventRepository(
                     bootstrapUrls.forEach { q.insertRelayIfAbsent(normalizeRelayUrl(it), 1, 1, "default") }
                 }
             }
+            // [#1102] profile / event を消した**あと**で、取得済みの記録を捨てる（消したものを取り直せるように）。
+            // 消す前に捨てると、その間に聞いて届いた分が直後の消去で消え、新しい記録には「聞いた」と残って取り直されない。
+            resetFetchMemos()
 
             restartAllCoverage()   // [#955]
             // 新しい鍵でフォロー(kind:3)と自分のリスト(10002/10030/30015)を取り直す。
@@ -1135,7 +1141,6 @@ class EventRepository(
     fun purgeCache() {
         resetReactionFetches()   // [#932]
         resetZapRequests()   // [#1085]
-        resetFetchMemos()    // [#1102] 消したプロフィール・引用元を取り直せるように
         restartAllCoverage()   // [#955] 張り直す購読の最初の取得から数え直す
         scope.launch {
             // 解決済みフォロー集合(in-memory)は保持。イベント/プロフィール等のキャッシュのみ全消去。
@@ -1147,6 +1152,7 @@ class EventRepository(
                 q.clearPublishQueue()
                 q.clearDmSources()   // [#969]
             }
+            resetFetchMemos()    // [#1102] 消した**あと**で捨てる（消したプロフィール・引用元を取り直せるように）
             // [#969] DM は張り直した購読で届く gift wrap / kind:4 を復号し直して保存し直す。処理済みの印を残すと
             // 同じ起動のあいだは復号されず、消した DM が開き直すまで戻らなかった。
             processedWraps.clear(); processedLegacyDm.clear()
@@ -8070,5 +8076,6 @@ class EventRepository(
 
         /** [#416] 会話ごとの既読基準時刻（`dm_seen:<pubkey>` = unix 秒）。 */
         const val DM_SEEN_PREFIX = "dm_seen:"
+        const val LAST_ACCOUNT_KEY = "last_account_pubkey"   // [#1102] 最後にログインしていた公開鍵（端末内の状態の持ち主）
     }
 }
