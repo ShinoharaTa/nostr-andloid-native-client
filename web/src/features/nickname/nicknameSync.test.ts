@@ -11,6 +11,7 @@ import type { Signer } from "../../nostr/signer";
 import { addVerified } from "../../nostr/store";
 import { currentSigner, useSession } from "../../signer/session";
 import { createCipherSigner } from "../../test/cipherSigner";
+import { allAnswered } from "../../test/requestOnce";
 import {
   NicknameError,
   nicknamesCacheKey,
@@ -51,7 +52,7 @@ let stop: (() => void) | null = null;
 beforeEach(() => {
   ({ signer, pubkey: me, secretKey: key } = createCipherSigner());
   vi.mocked(currentSigner).mockReturnValue(signer);
-  vi.mocked(requestOnce).mockReset().mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockReset().mockImplementation(allAnswered);
   vi.mocked(subscribe).mockReset().mockReturnValue(EMPTY);
   vi.mocked(publishEvent).mockClear();
   useSession.setState({ status: "in", method: "local", pubkey: me });
@@ -92,6 +93,7 @@ it("付けると、直前に取り直してから、自分宛てに暗号化し�
     ["wss://relay.example", ...INDEXER_RELAYS],
     [{ kinds: [30078], authors: [me], "#d": ["app.nostrdeck:nicknames"], limit: 1 }],
     OWN_NICKNAMES_REFETCH_MS,
+    expect.any(Function),
   );
   const draft = published();
   expect(draft.kind).toBe(30078);

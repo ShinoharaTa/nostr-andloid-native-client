@@ -1,11 +1,12 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, Subject, throwError } from "rxjs";
+import { Observable, Subject, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OWN_REPLACEABLE_REFETCH_MS } from "../../nostr/ownReplaceable";
 import { requestOnce, subscribe } from "../../nostr/pool";
 import { type EventDraft, PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
 import { useSession } from "../../signer/session";
+import { allAnswered } from "../../test/requestOnce";
 import { OwnListError } from "../lists/ownLists";
 import { join, leave, parseJoined, startJoinedRooms, useJoinedRooms } from "./joinedRooms";
 
@@ -49,14 +50,14 @@ function publicChats(tags: string[][], createdAt: number, content = ""): NostrEv
 
 /** 取り直しで latest が届く（リレーは応答する） */
 function refetchReturns(latest: NostrEvent | null) {
-  vi.mocked(requestOnce).mockImplementation(() =>
+  vi.mocked(requestOnce).mockImplementation((...args) =>
     latest
       ? new Observable<NostrEvent>((subscriber) => {
           addVerified(latest, "wss://relay.example");
           subscriber.next(latest);
           subscriber.complete();
         })
-      : EMPTY,
+      : allAnswered(...args),
   );
 }
 
@@ -174,6 +175,7 @@ describe("参加・退出（#478 の規則）", () => {
       expect.any(Array),
       [{ kinds: [10005], authors: [me], limit: 1 }],
       OWN_REPLACEABLE_REFETCH_MS,
+      expect.any(Function),
     );
 
     await expect(leave(me, A)).rejects.toMatchObject({ name: "OwnListError", reason: "unreachable" });
@@ -192,7 +194,7 @@ describe("startJoinedRooms（読む）", () => {
     useSession.setState({ status: "in", method: "local", pubkey: me });
     const eose = new Subject<"EOSE">();
     vi.mocked(subscribe).mockReturnValue(eose);
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
 
     const stop = startJoinedRooms();
     expect(vi.mocked(subscribe)).toHaveBeenCalledWith({ kinds: [10005], authors: [me], limit: 1 });
