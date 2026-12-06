@@ -1656,7 +1656,14 @@ class EventRepository(
     private val outboxJobs = mutableMapOf<String, Job>()
 
     /** カラム除去/オフスクリーン時に CLOSE。 */
-    fun unsubscribeColumn(columnId: String) {
+    fun unsubscribeColumn(columnId: String) = closeColumn(columnId, zaps = true)
+
+    /**
+     * カラムの購読を閉じる。[zaps] = 表示中の投稿の Zap の受領の購読も閉じるか。
+     * プルリフレッシュ（閉じてすぐ張り直す）では閉じない: Zap の購読を張り直すのは画面側で、表示中の先頭の投稿と件数が
+     * 変わったときだけなので、ここで閉じると、新しい投稿が来ないカラムでは Zap の受領が届かなくなる。
+     */
+    private fun closeColumn(columnId: String, zaps: Boolean) {
         followingJobs.remove(columnId)?.cancel()
         notifJobs.remove(columnId)?.cancel()
         outboxJobs.remove(columnId)?.cancel()
@@ -1671,7 +1678,7 @@ class EventRepository(
         unsubscribeAll("$columnId~follows")   // [#1036]
         // [#1111] 表示中の投稿の Zap の受領の購読（[subscribeZaps] が `<columnId>_zaps` で張る）も閉じる。閉じる箇所が
         // 無く、カラムごと・開いたスレッドごとに 1 本ずつ残って、再接続のたびに張り直されていた。
-        unsubscribeAll("${columnId}_zaps")
+        if (zaps) unsubscribeAll("${columnId}_zaps")
     }
 
     // ---- FOLLOWING（フォロー中）: 自分の kind:3 を authors にした購読/読み出し ----
@@ -1740,7 +1747,7 @@ class EventRepository(
 
     /** [#772] ステータスカラムのプルリフレッシュ（REQ を張り直す）。 */
     fun refreshStatuses(columnId: String) {
-        unsubscribeColumn(columnId)
+        closeColumn(columnId, zaps = false)
         subscribeStatuses(columnId)
     }
 
@@ -1792,14 +1799,14 @@ class EventRepository(
      * 再購読で columnLoadedState もロード中に戻り、DB Flow 経由でタイムラインが再構成される。
      */
     fun refreshColumn(columnId: String, filter: ReqFilter) {
-        unsubscribeColumn(columnId)
+        closeColumn(columnId, zaps = false)
         subscribeColumn(columnId, filter)
     }
 
     /** [#53] フォロー中カラムのプルリフレッシュ。本体＋混ぜ込む自分宛通知の REQ を張り直す。 */
     fun refreshFollowing(columnId: String) {
-        unsubscribeColumn(columnId)
-        unsubscribeColumn("home_notif")
+        closeColumn(columnId, zaps = false)
+        closeColumn("home_notif", zaps = false)
         subscribeFollowing(columnId)
         subscribeNotifications("home_notif")
     }
@@ -2767,7 +2774,7 @@ class EventRepository(
     fun subscribeProfileSearch(subId: String, query: String) {
         val q0 = query.trim()
         if (q0.isEmpty()) return
-        unsubscribeColumn(subId)
+        closeColumn(subId, zaps = false)
         openColumns.add(subId)
         subscribeTargeted(
             subId, SEARCH_RELAYS.toSet(),

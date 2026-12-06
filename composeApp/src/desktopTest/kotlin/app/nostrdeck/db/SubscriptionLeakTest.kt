@@ -105,4 +105,36 @@ class SubscriptionLeakTest {
             relay.stop()
         }
     }
+
+    @Test
+    fun pull_to_refresh_keeps_the_zap_subscription_of_the_column() = runBlocking {
+        val relay = LocalRelay().apply { start() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(me.secret) }))
+            val db = createDatabase(DriverFactory(File.createTempFile("sub-leak-refresh", ".db").apply { deleteOnExit() }))
+            val repo = EventRepository(db, scope, listOf(relay.url), indexerRelays = emptyList())
+            repo.start()
+            withTimeout(5_000) { repo.loggedInPubkey().first { it == me.pubkey } }
+            withTimeout(10_000) { repo.relayConnFlow().first { conns -> conns.any { it.state == RelayConnState.CONNECTED } } }
+
+            repo.subscribeColumn("col_a", ReqFilter())
+            repo.subscribeZaps("col_a_zaps", listOf("1".repeat(64)))
+            withTimeout(5_000) { while ("col_a_zaps" !in repo.subIds()) delay(50) }
+
+            // 引っ張って更新: カラムの REQ は張り直すが、Zap の受領の購読は閉じない。画面側が張り直すのは表示中の
+            // 先頭の投稿と件数が変わったときだけなので、ここで閉じると新しい投稿が来ないカラムでは届かなくなる。
+            repo.refreshColumn("col_a", ReqFilter())
+            delay(800)
+            assertTrue("col_a_zaps" in repo.subIds(), "プルリフレッシュで Zap の受領の購読が閉じた")
+            assertTrue("col_a" in repo.subIds())
+
+            // カラムを閉じるときは、今までどおり閉じる。
+            repo.unsubscribeColumn("col_a")
+            withTimeout(5_000) { while (repo.subIds().any { it.endsWith("_zaps") }) delay(50) }
+        } finally {
+            scope.cancel()
+            relay.stop()
+        }
+    }
 }
