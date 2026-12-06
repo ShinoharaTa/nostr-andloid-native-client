@@ -31,7 +31,7 @@ function socketOf(url: string): ScriptedWebSocket {
   return socket;
 }
 
-it("subscribeProgress: 受信と EOSE を、どのリレーからかと一緒に流し、イベントは EventStore へ入れる", () => {
+it("subscribeProgress: REQ の送信・受信・EOSE を、どのリレーからかと一緒に流し、イベントは EventStore へ入れる", () => {
   const a = "wss://progress-a.example/";
   const b = "wss://progress-b.example/";
   const seen: RelayProgress[] = [];
@@ -46,11 +46,32 @@ it("subscribeProgress: 受信と EOSE を、どのリレーからかと一緒に
   socketOf(b).push(["EOSE", reqB.id]);
 
   expect(seen).toEqual([
+    // [#1115] REQ を送った（張り直すたびにも流れる）
+    { type: "OPEN", from: a },
+    { type: "OPEN", from: b },
     { type: "EVENT", from: a, createdAt: 1_000 },
     { type: "EOSE", from: a },
     { type: "EOSE", from: b },
   ]);
   expect(eventStore.getEvent(fromA.id)).toBeDefined();
+});
+
+it("[#1115] subscribeProgress: 再接続で張り直したら、もう一度 OPEN を流す", async () => {
+  const url = "wss://progress-reopen.example/";
+  const seen: RelayProgress[] = [];
+  subscription = subscribeProgress([url], [{ kinds: [1], limit: 100 }]).subscribe((p) => seen.push(p));
+  socketOf(url).accept();
+  const first = socketOf(url);
+  first.push(["EOSE", first.reqs()[0].id]);
+
+  first.drop();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(socketOf(url)).not.toBe(first);
+  expect(seen).toEqual([
+    { type: "OPEN", from: url },
+    { type: "EOSE", from: url },
+    { type: "OPEN", from: url },
+  ]);
 });
 
 it("requestFrom: そのリレーにだけ REQ を送り、created_at を流して EOSE で終わる（CLOSE を送る）", () => {
