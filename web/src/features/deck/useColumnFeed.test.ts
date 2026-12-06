@@ -422,13 +422,18 @@ it("ミュート: 対象を除き（自分の投稿は除かない）、カラ�
   expect(result.current.events).toEqual([shown, mine]);
 });
 
-it("ミュート: 通知は相手で判定する（本文のワードでは隠さない）", () => {
+it("ミュート: 通知は相手で判定し、返信・メンションは本文のワードでも隠す。リアクションは相手だけ（#1130）", () => {
   const mutedKey = generateSecretKey();
   const fromMuted = signed(1, mutedKey, [["p", me]], "hello", 2_000);
   const withWord = signed(1, generateSecretKey(), [["p", me]], "spam reply", 1_000);
+  const clean = signed(1, generateSecretKey(), [["p", me]], "ふつうの返信", 900);
+  // リアクションは本体が投稿ではないので、絵文字コードがワードに当たっても相手だけで判定する
+  const reaction = signed(7, generateSecretKey(), [["p", me]], ":spam:", 800);
   act(() => {
     eventStore.add(fromMuted);
     eventStore.add(withWord);
+    eventStore.add(clean);
+    eventStore.add(reaction);
     setMuteList({
       ...EMPTY_MUTE_LIST,
       entries: [
@@ -439,7 +444,7 @@ it("ミュート: 通知は相手で判定する（本文のワードでは隠�
   });
 
   const { result } = renderHook(() => useColumnFeed(NOTIFICATIONS));
-  expect(result.current.events).toEqual([withWord]);
+  expect(result.current.events).toEqual([clean, reaction]);
 });
 
 /** 行の中身（投稿・通知は通知の種別と相手・自分のリアクションは id） */
@@ -535,6 +540,49 @@ it("フォロー中: 自分への反応・自分のリアクション・未読 D
       useDmSeen.setState({ me: null, first: 0, peers: {} });
     });
   }
+});
+
+it("フォロー中に混ぜる通知: ミュートした語句を含む返信・ミュートしたスレッドへの返信は混ぜない。「ミュートを表示」中は出す（#1130）", () => {
+  const myPost = signed(1, meKey, [], "自分の投稿", 1_000);
+  const mutedThread = signed(1, meKey, [], "ミュートしたスレッド", 900);
+  const toMe = [
+    ["e", myPost.id],
+    ["p", me],
+  ];
+  const withWord = signed(1, generateSecretKey(), toMe, "これは SPAM です", 1_400);
+  const toThread = signed(
+    1,
+    generateSecretKey(),
+    [
+      ["e", mutedThread.id, "", "root"],
+      ["p", me],
+    ],
+    "スレッドへの返信",
+    1_300,
+  );
+  const clean = signed(1, generateSecretKey(), toMe, "ふつうの返信", 1_200);
+  act(() => {
+    for (const e of [signed(3, meKey, []), myPost, mutedThread, withWord, toThread, clean]) eventStore.add(e);
+    setMuteList({
+      ...EMPTY_MUTE_LIST,
+      entries: [
+        { category: "word", value: "spam", isPublic: false, isPrivate: true },
+        { category: "e", value: mutedThread.id, isPublic: false, isPrivate: true },
+      ],
+    });
+  });
+
+  const { result } = renderHook(() => useColumnFeed(FOLLOWING));
+  const notices = () => describeRows(result.current.rows)?.filter((row) => row.startsWith("reply:"));
+  expect(notices()).toEqual([`reply:${clean.pubkey}`]);
+
+  act(() => useDeck.getState().setRevealMuted(FOLLOWING.id, true));
+  expect(notices()).toEqual([
+    `reply:${withWord.pubkey}`,
+    `reply:${toThread.pubkey}`,
+    `reply:${clean.pubkey}`,
+  ]);
+  act(() => useDeck.getState().setRevealMuted(FOLLOWING.id, false));
 });
 
 it("フォロー中の loadOlder: 投稿はリレーの境界から、通知・自分のリアクションは下限を until にして取る（#522 #955）", () => {

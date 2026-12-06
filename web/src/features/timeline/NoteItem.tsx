@@ -153,7 +153,9 @@ function RepostItem({ repost, openable }: { repost: NostrEvent; openable: boolea
   }, [waiting, repost.id]);
   const noteAccent = useThemePrefs((s) => s.noteAccent);
   // 取れないまま待ち時間が過ぎたら隠す（仮想リストは高さ 0 の行を扱えないので 1px の空行）。後から届けば出す
-  if (!original && gaveUp) return <div className={styles.hiddenRow} aria-hidden="true" />;
+  // [#1130] 元の著者が消した投稿（original === null）は、待たずに隠す
+  if (original === null || (!original && gaveUp))
+    return <div className={styles.hiddenRow} aria-hidden="true" />;
   const accentClass = accentClassOf("repost", noteAccent);
   const className = [styles.note, href ? styles.openable : null, accentClass].filter(Boolean).join(" ");
   return (

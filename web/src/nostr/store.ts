@@ -65,17 +65,53 @@ function isDeletedLocally(event: NostrEvent): boolean {
 function markEventDeletedLocally(id: string, deletedAt: number): void {
   deletedEventIds.add(id);
   deletionRecordedSubject.next({ type: "event", id, deletedAt });
+  deletionSeenSubject.next();
 }
 
 function markAddrDeletedLocally(kind: number, pubkey: string, d: string, deletedAt: number): void {
   const coord = addrCoord(kind, pubkey, d);
   deletedAddrAt.set(coord, deletedAt);
   deletionRecordedSubject.next({ type: "addr", coord, deletedAt });
+  deletionSeenSubject.next();
+}
+
+/**
+ * [#1130] 対象が手元に無くて著者を確かめられなかった kind:5 の e タグ（kind:5 の著者 → 対象の id）。
+ * 対象を見たときに、その著者が kind:5 の著者と同じなら削除済みとする（他人の kind:5 では消さない）。
+ * このセッションの間だけ持つ（著者を確かめていないので DB には書かない）。リポストに埋め込まれた元投稿は
+ * ストアに入らないので、著者の削除が届いたときに対象が手元に無いことが多い。
+ */
+const unconfirmedDeletes = new Map<string, Set<string>>();
+const deletionSeenSubject = new Subject<void>();
+/** [#1130] 削除を記録した・著者未確認の削除を覚えた（isDeletedByAuthor の答えが変わりうる）ときに流れる */
+export const deletionSeen$ = deletionSeenSubject.asObservable();
+
+/**
+ * [#1130] 著者が消したイベントか。ストアを通らずに使うイベント（リポストに埋め込まれた元投稿。loaders.ts）を、
+ * 使う前にこれで確かめる。削除の記憶（isDeletedLocally）に加えて、このセッションで届いた「対象が手元に無かった
+ * kind:5」も、その著者がこのイベントの著者と同じなら当たりとする。
+ */
+export function isDeletedByAuthor(event: NostrEvent): boolean {
+  if (isDeletedLocally(event)) return true;
+  return event.kind !== 5 && (unconfirmedDeletes.get(event.pubkey)?.has(event.id) ?? false);
+}
+
+/** [#1130] 対象が手元に無い e タグを、kind:5 の著者と組にして覚える（unconfirmedDeletes） */
+function noteUnconfirmedDeletion(author: string, id: string): void {
+  let ids = unconfirmedDeletes.get(author);
+  if (!ids) {
+    ids = new Set();
+    unconfirmedDeletes.set(author, ids);
+  }
+  if (ids.has(id)) return;
+  ids.add(id);
+  deletionSeenSubject.next();
 }
 
 /**
  * kind:5 の e / a タグのうち、著者が対象と一致するものだけ記録する（他人の kind:5 で消さない）。
- * e タグは対象が store に無いと著者を確かめられないので記録しない。a タグは座標に著者（pubkey）が
+ * e タグは対象が store に無いと著者を確かめられないので記録しない（[#1130] kind:5 の著者と組にして、この
+ * セッションの間だけ覚える。unconfirmedDeletes）。a タグは座標に著者（pubkey）が
  * 入っているので、それが kind:5 の著者と同じときだけ記録する。store.add の前に呼ぶこと
  * （applesauce の DeleteManager が add の中で対象を消してしまうと、e タグの著者を確認できなくなる）。
  */
@@ -85,6 +121,7 @@ function recordDeletion(store: EventStore, deletion: NostrEvent): void {
     if (tag[0] === "e") {
       const target = store.getEvent(tag[1]);
       if (target && target.pubkey === deletion.pubkey) markEventDeletedLocally(tag[1], deletion.created_at);
+      else if (!target) noteUnconfirmedDeletion(deletion.pubkey, tag[1]);
     } else if (tag[0] === "a") {
       const parts = tag[1].split(":");
       if (parts.length < 3) continue;
@@ -99,6 +136,7 @@ function recordDeletion(store: EventStore, deletion: NostrEvent): void {
 export function resetDeletionMemoryForTest(): void {
   deletedEventIds.clear();
   deletedAddrAt.clear();
+  unconfirmedDeletes.clear();
 }
 
 /**
