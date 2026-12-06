@@ -23,14 +23,27 @@ object RelayHints {
      */
     fun isPublic(url: String): Boolean {
         if (!url.startsWith("wss://")) return false
-        val hostPort = url.removePrefix("wss://").substringBefore('/')
-        val host = hostPort.removePrefix("[").substringBefore(']').substringBefore(':').lowercase()
+        val hostPort = url.removePrefix("wss://").substringBefore('/').substringBefore('?').substringBefore('#')
+        if ('@' in hostPort) return false
+        // IPv6 のアドレスそのもの（`[…]`）。ループバック・リンクローカル（fe80::/10）・ユニークローカル（fc00::/7）・
+        // IPv4 を埋め込んだ表記は弾く。fc / fd で始まるかは、アドレスのときだけ見る（ホスト名にも当てると、
+        // `fd….example` のような公開リレーを弾いてしまう）。
+        if (hostPort.startsWith("[")) {
+            val v6 = hostPort.removePrefix("[").substringBefore(']').substringBefore('%').lowercase()
+            if (v6.isEmpty() || v6 == "::" || v6 == "::1" || '.' in v6) return false
+            if (v6.startsWith("fc") || v6.startsWith("fd")) return false
+            if (v6.length >= 3 && v6.startsWith("fe") && v6[2] in "89ab") return false
+            return true
+        }
+        val host = hostPort.substringBefore(':').lowercase().trimEnd('.')
         if (host.isEmpty()) return false
         if (host == "localhost" || host.endsWith(".local") || host.endsWith(".localhost")) return false
-        if (host == "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return false
-        val oct = host.split('.')
-        if (oct.size == 4 && oct.all { it.toIntOrNull() in 0..255 }) {
-            val a = oct[0].toInt(); val b = oct[1].toInt()
+        val labels = host.split('.')
+        // 数だけの表記（IPv4）。4 つ組の 10 進以外（`127.1`・`2130706433`・`0x7f.0.0.1`・`0177.0.0.1`）は弾く。
+        if (labels.all { l -> l.isNotEmpty() && (l.all { it.isDigit() } || l.startsWith("0x")) }) {
+            if (labels.size != 4) return false
+            if (labels.any { l -> !l.all { it.isDigit() } || (l.length > 1 && l[0] == '0') || l.toIntOrNull() !in 0..255 }) return false
+            val a = labels[0].toInt(); val b = labels[1].toInt()
             if (a == 127 || a == 10 || a == 0) return false
             if (a == 192 && b == 168) return false
             if (a == 172 && b in 16..31) return false
