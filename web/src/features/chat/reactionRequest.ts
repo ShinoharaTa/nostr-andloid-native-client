@@ -9,7 +9,7 @@ import { REACTION_LIMIT, REACTION_TARGET_MAX } from "./chatMessage";
  * （発言が 1 件届くたびに、全部の id のリアクションを取り直す。ルームを開いた直後は、最初の 200 件が 1 件ずつ届くあいだ、
  * その回数だけ張り直す）。
  * - 張り直しは REACTION_RESUBSCRIBE_DELAY_MS ごとに 1 回へまとめる
- * - すでに聞いた id には since を付けて差分だけを取り、新しく加わった id だけ全件を取る
+ * - 聞いてから REACTION_SETTLE_SEC 過ぎた id には since を付けて差分だけを取り、新しく加わった id（と聞いたばかりの id）は全件を取る
  *   （ネイティブ ZapReceiptRequest.kt と同じ考え方。あちらは Zap の受け取り）
  */
 
@@ -22,8 +22,15 @@ export const REACTION_RESUBSCRIBE_DELAY_MS = 1_500;
  */
 export const REACTION_SINCE_MARGIN_SEC = 600;
 
-/** 直前に聞いた内容: 聞いた id と、聞いた時刻（秒） */
-export type ReactionAsked = { asked: ReadonlySet<string>; at: number };
+/**
+ * 全件で聞いてから、差分（since 付き）に切り替えるまでの時間（秒）。聞いた直後は、まだ応答していないリレー
+ * （あとからつないだチャンネルのリレーなど）がある。そこで since を付けて張り直すと、そのリレーにある古いリアクションを
+ * 取れなくなる。この時間が過ぎるまでは、張り直しても全件のまま聞く
+ */
+export const REACTION_SETTLE_SEC = 10;
+
+/** 直前に聞いた内容: 聞いた id → 最初に全件で聞いた時刻（秒）と、直前に聞いた時刻（秒） */
+export type ReactionAsked = { asked: ReadonlyMap<string, number>; at: number };
 
 /** 聞くフィルタと、覚えておく内容 */
 export type ReactionPlan = { filters: Filter[]; state: ReactionAsked };
@@ -40,20 +47,27 @@ export function planReactionRequest(
 ): ReactionPlan | null {
   const ids = [...new Set(targetIds.slice(0, REACTION_TARGET_MAX))];
   if (ids.length === 0) return null;
-  const state: ReactionAsked = { asked: new Set(ids), at: now };
   if (prev === null) {
-    return { filters: [{ kinds: [7], "#e": ids, limit: REACTION_LIMIT }], state };
+    return {
+      filters: [{ kinds: [7], "#e": ids, limit: REACTION_LIMIT }],
+      state: { asked: new Map(ids.map((id) => [id, now])), at: now },
+    };
   }
-  const fresh = ids.filter((id) => !prev.asked.has(id));
-  if (fresh.length === 0) return null;
-  const known = ids.filter((id) => prev.asked.has(id));
+  if (!ids.some((id) => !prev.asked.has(id))) return null;
+  // 前に聞いて、応答を待つ時間も過ぎた id: 前に聞いたあとの分だけ（それより前は前回までに受け取っている）
+  const settled = (id: string) => {
+    const first = prev.asked.get(id);
+    return first !== undefined && now - first >= REACTION_SETTLE_SEC;
+  };
+  const known = ids.filter(settled);
+  // 新しく加わった id と、聞いたばかりの id: 全件
+  const full = ids.filter((id) => !settled(id));
   const filters: Filter[] = [];
-  // 前に聞いた id: 前に聞いたあとの分だけ（それより前は前回までに受け取っている）
   if (known.length > 0) {
     filters.push({ kinds: [7], "#e": known, since: Math.max(0, prev.at - REACTION_SINCE_MARGIN_SEC) });
   }
-  // 新しく加わった id: 全件
-  filters.push({ kinds: [7], "#e": fresh, limit: REACTION_LIMIT });
+  filters.push({ kinds: [7], "#e": full, limit: REACTION_LIMIT });
+  const state: ReactionAsked = { asked: new Map(ids.map((id) => [id, prev.asked.get(id) ?? now])), at: now };
   return { filters, state };
 }
 

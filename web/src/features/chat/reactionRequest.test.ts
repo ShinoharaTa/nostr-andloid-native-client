@@ -4,6 +4,7 @@ import {
   createReactionSubscriber,
   planReactionRequest,
   REACTION_RESUBSCRIBE_DELAY_MS,
+  REACTION_SETTLE_SEC,
   REACTION_SINCE_MARGIN_SEC,
 } from "./reactionRequest";
 
@@ -13,7 +14,13 @@ describe("planReactionRequest", () => {
   it("初めては、全部の id を全件（limit 500）で聞く", () => {
     const plan = planReactionRequest(null, [id(1), id(2)], 1_000);
     expect(plan?.filters).toEqual([{ kinds: [7], "#e": [id(1), id(2)], limit: 500 }]);
-    expect(plan?.state).toEqual({ asked: new Set([id(1), id(2)]), at: 1_000 });
+    expect(plan?.state).toEqual({
+      asked: new Map([
+        [id(1), 1_000],
+        [id(2), 1_000],
+      ]),
+      at: 1_000,
+    });
   });
 
   it("id が無ければ聞かない。先頭から 300 件まで・重複は除く", () => {
@@ -30,17 +37,50 @@ describe("planReactionRequest", () => {
       { kinds: [7], "#e": [id(1), id(2)], since: 10_000 - REACTION_SINCE_MARGIN_SEC },
       { kinds: [7], "#e": [id(3)], limit: 500 },
     ]);
-    expect(plan?.state).toEqual({ asked: new Set([id(3), id(1), id(2)]), at: 10_050 });
+    // 最初に聞いた時刻は id ごとに持ち続ける
+    expect(plan?.state).toEqual({
+      asked: new Map([
+        [id(3), 10_050],
+        [id(1), 10_000],
+        [id(2), 10_000],
+      ]),
+      at: 10_050,
+    });
+  });
+
+  it("聞いたばかりの id（応答を待つ時間が過ぎていない）は、張り直しても全件のまま聞く", () => {
+    // 聞いた直後は、まだ応答していないリレーがある。since を付けると、そのリレーの古いリアクションを取れなくなる
+    const first = planReactionRequest(null, [id(1), id(2)], 10_000);
+    const soon = planReactionRequest(
+      first?.state ?? null,
+      [id(3), id(1), id(2)],
+      10_000 + REACTION_SETTLE_SEC - 1,
+    );
+    expect(soon?.filters).toEqual([{ kinds: [7], "#e": [id(3), id(1), id(2)], limit: 500 }]);
+    // 時間が過ぎた id から差分になる（id(3) はまだ）
+    const later = planReactionRequest(
+      soon?.state ?? null,
+      [id(4), id(3), id(1), id(2)],
+      10_000 + REACTION_SETTLE_SEC,
+    );
+    expect(later?.filters).toEqual([
+      {
+        kinds: [7],
+        "#e": [id(1), id(2)],
+        since: 10_000 + REACTION_SETTLE_SEC - 1 - REACTION_SINCE_MARGIN_SEC,
+      },
+      { kinds: [7], "#e": [id(4), id(3)], limit: 500 },
+    ]);
   });
 
   it("増えた id が無ければ聞き直さない（並べ替え・減っただけ）", () => {
-    const state = { asked: new Set([id(1), id(2), id(3)]), at: 10_000 };
+    const state = { asked: new Map([id(1), id(2), id(3)].map((x) => [x, 10_000])), at: 10_000 };
     expect(planReactionRequest(state, [id(3), id(1), id(2)], 10_050)).toBeNull();
     expect(planReactionRequest(state, [id(1)], 10_050)).toBeNull();
   });
 
   it("聞いた id が 1 つも残っていなければ、新しい id の全件だけ。since は 0 より前にしない", () => {
-    const state = { asked: new Set([id(1)]), at: 100 };
+    const state = { asked: new Map([[id(1), 100]]), at: 100 };
     expect(planReactionRequest(state, [id(2)], 200)?.filters).toEqual([
       { kinds: [7], "#e": [id(2)], limit: 500 },
     ]);
@@ -87,13 +127,21 @@ describe("createReactionSubscriber", () => {
     now = 10_002;
     vi.advanceTimersByTime(REACTION_RESUBSCRIBE_DELAY_MS);
     expect(opened).toHaveLength(2);
-    // 新しい id だけが since なし（全件）。聞いた id は since つき
-    expect(opened[1][0]).toEqual({ kinds: [7], "#e": [id(1)], since: 10_000 - REACTION_SINCE_MARGIN_SEC });
-    expect(opened[1][1].since).toBeUndefined();
-    expect(opened[1][1]["#e"]).toHaveLength(49);
-    expect(opened[1][1]["#e"]).not.toContain(id(1));
+    // 開いた直後（応答を待つ時間のうち）は、聞いたばかりの id も含めて全件のまま
+    expect(opened[1]).toHaveLength(1);
+    expect(opened[1][0].since).toBeUndefined();
+    expect(opened[1][0]["#e"]).toHaveLength(50);
     // 新しい REQ を張ってから、前の REQ を閉じる
     expect(closed).toEqual([opened[0]]);
+
+    // しばらくして 1 件届く: 新しい id だけが全件。聞いた id は since つき
+    now = 10_030;
+    subscriber.update(Array.from({ length: 51 }, (_, i) => id(51 - i)));
+    vi.advanceTimersByTime(REACTION_RESUBSCRIBE_DELAY_MS);
+    expect(opened).toHaveLength(3);
+    expect(opened[2][0].since).toBe(10_002 - REACTION_SINCE_MARGIN_SEC);
+    expect(opened[2][0]["#e"]).toHaveLength(50);
+    expect(opened[2][1]).toEqual({ kinds: [7], "#e": [id(51)], limit: 500 });
   });
 
   it("待ち時間は最初の変化から数える（発言が続いても、張り直しを先送りし続けない）", () => {
@@ -109,7 +157,7 @@ describe("createReactionSubscriber", () => {
     // 最後の変化の分は、次の待ち時間のあとに聞く
     vi.advanceTimersByTime(REACTION_RESUBSCRIBE_DELAY_MS);
     expect(opened).toHaveLength(4);
-    expect(opened[3][1]["#e"]).toEqual([id(6)]);
+    expect(opened[3][0]["#e"]).toContain(id(6));
   });
 
   it("増えた id が無い変化（並べ替え・減っただけ）では張り直さない", () => {

@@ -63,7 +63,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("[#1113] 発言が続けて届いても、リアクションの購読を 1 件ごとに張り直さない（まとめて 1 回。増えた id だけ全件、聞いた id は since つき）", () => {
+it("[#1113] 発言が続けて届いても、リアクションの購読を 1 件ごとに張り直さない（まとめて 1 回。しばらくしてから増えた id だけ全件、聞いた id は since つき）", () => {
   const first = message(1);
   addVerified(first);
   const { unmount } = renderHook(() => useChannelRoom(CH));
@@ -84,13 +84,11 @@ it("[#1113] 発言が続けて届いても、リアクションの購読を 1 �
   });
   const requests = reactionRequests();
   expect(requests).toHaveLength(2);
-  const [known, fresh] = requests[1];
-  // 既に聞いた id は、前に聞いた時刻（から余裕を引いた時刻）以降だけ
-  expect(known).toEqual({ kinds: [7], "#e": [first.id], since: NOW - 600 });
-  // 新しく増えた id だけ、since なし（全件）
-  expect(fresh.since).toBeUndefined();
-  expect(fresh.limit).toBe(500);
-  expect([...(fresh["#e"] ?? [])].sort()).toEqual(more.map((e) => e.id).sort());
+  // 開いた直後（応答を待つ時間のうち）は、聞いたばかりの id も含めて全件のまま聞く
+  expect(requests[1]).toHaveLength(1);
+  expect(requests[1][0].since).toBeUndefined();
+  expect(requests[1][0].limit).toBe(500);
+  expect([...(requests[1][0]["#e"] ?? [])].sort()).toEqual([first, ...more].map((e) => e.id).sort());
   // 前の購読は、新しい購読を張った後に閉じる
   expect(closed.filter((filters) => filters[0].kinds?.includes(7))).toEqual([requests[0]]);
 
@@ -100,6 +98,21 @@ it("[#1113] 発言が続けて届いても、リアクションの購読を 1 �
   });
   expect(reactionRequests()).toHaveLength(2);
 
+  // しばらくしてから 1 件届く: 新しい id だけ全件。聞いた id は、前に聞いた時刻（から余裕を引いた時刻）以降だけ
+  const late = message(30);
+  act(() => {
+    addVerified(late);
+  });
+  act(() => {
+    vi.advanceTimersByTime(1_500);
+  });
+  const after = reactionRequests();
+  expect(after).toHaveLength(3);
+  const [known, fresh] = after[2];
+  expect(known.since).toBe(NOW + 1 - 600);
+  expect([...(known["#e"] ?? [])].sort()).toEqual([first, ...more].map((e) => e.id).sort());
+  expect(fresh).toEqual({ kinds: [7], "#e": [late.id], limit: 500 });
+
   unmount();
-  expect(closed.filter((filters) => filters[0].kinds?.includes(7))).toEqual([requests[0], requests[1]]);
+  expect(closed.filter((filters) => filters[0].kinds?.includes(7))).toEqual([after[0], after[1], after[2]]);
 });
