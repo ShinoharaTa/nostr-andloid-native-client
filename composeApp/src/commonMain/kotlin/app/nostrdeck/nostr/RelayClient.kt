@@ -54,6 +54,12 @@ internal fun applySinceForResend(
     marginSec: Long = SINCE_MARGIN_SEC,
 ): List<Filter> {
     if (lastEventAt == null) return filters
+    // [#1107] 「ある 1 人の、置き換え可能な 1 種類の最新版」だけを聞く購読（自分の kind:3 など）は、受け取った版より
+    // 新しいものだけを聞く。マージンを引くと、受け取り済みの最新版そのものが毎回条件に合い、再接続のたびに丸ごと
+    // 返ってくる（フォローリストは数十 KB）。置き換え可能イベントは created_at の新しい版だけが意味を持つので、
+    // 遅れて届く古い版を拾うためのマージンは要らない。購読が 1 フィルタのときだけ（受信記録は購読単位なので、
+    // 複数のフィルタ・種類が混ざると、片方の時刻でもう片方の新しい版を取りこぼす）。
+    if (filters.size == 1 && filters[0].asksLatestReplaceableOfOne()) return listOf(filters[0].copy(since = lastEventAt + 1))
     val since = (lastEventAt - marginSec).coerceAtLeast(0)
     val wrapSince = (since - GIFT_WRAP_SINCE_SLACK_SEC).coerceAtLeast(0)
     return filters.map {
@@ -64,6 +70,15 @@ internal fun applySinceForResend(
         }
     }
 }
+
+/** [#1107] 置き換え可能イベント（NIP-01: kind 0・3・10000〜19999）。同じ作者・同じ kind では最新の 1 件だけが有効。 */
+internal fun isReplaceableKind(kind: Int): Boolean = kind == 0 || kind == 3 || kind in 10_000..19_999
+
+/** [#1107] 1 人の作者の、置き換え可能な 1 種類だけを、ほかの条件なしで聞くフィルタか（[applySinceForResend]）。 */
+private fun Filter.asksLatestReplaceableOfOne(): Boolean =
+    kinds?.size == 1 && isReplaceableKind(kinds!![0]) && authors?.size == 1 &&
+        ids == null && hashtags == null && eTags == null && pTags == null && dTags == null &&
+        rootETags == null && rootATags == null && search == null && since == null && until == null
 
 // [#849] 再接続の後退。失敗のたびに倍にして上限は 30 秒。復帰(wake)で初期値へ戻す。
 internal const val RECONNECT_BACKOFF_INITIAL_MS = 1_000L
@@ -90,6 +105,47 @@ private const val CLOSE_REASON_WAIT_MS = 1_000L
 internal fun nextReconnectBackoffMs(currentMs: Long, woken: Boolean): Long =
     if (woken) RECONNECT_BACKOFF_INITIAL_MS
     else (currentMs * 2).coerceIn(RECONNECT_BACKOFF_INITIAL_MS, RECONNECT_BACKOFF_MAX_MS)
+
+// [#1107] 繋がったあと、これだけ続いた接続を「安定した」とみなして後退を初期値へ戻す。
+internal const val RECONNECT_STABLE_SESSION_MS = 30_000L
+
+/**
+ * [#1107] 繋がっていた接続が切れたあとの後退（純ロジック・テスト可能）。
+ * ハンドシェイクが通っただけで後退を戻すと、つないだ直後に切るリレー（未許可・レート制限・REQ が大きすぎる）へ
+ * 約 1 秒おきにつなぎ直し、そのたびに全購読を張り直し続ける。しばらく続いた接続のあとだけ初期値へ戻す。
+ */
+internal fun backoffAfterSessionMs(currentMs: Long, sessionMs: Long): Long =
+    if (sessionMs >= RECONNECT_STABLE_SESSION_MS) RECONNECT_BACKOFF_INITIAL_MS else currentMs
+
+/**
+ * [#1107] AUTH（NIP-42）が通ったあとの張り直しで、差分（since）の基準にする受信記録（純ロジック・テスト可能）。
+ *
+ * AUTH の前は、制限付きのイベントが届いていないかもしれない。なので AUTH が通ったら購読を張り直すが、毎回 since なしで
+ * 張り直すと、接続のたびに AUTH を求めるリレーでは、再接続のたびに全購読が limit ぶんを最初から受け取り直す。
+ * **前の接続も認証済みだった**なら、その接続の終わりまでに受けた分は制限付きのものも含めて届いているので、
+ * そこからの差分だけを聞けばよい。認証できなかった接続の受信記録は基準にしない（公開のイベントだけで時刻が進んでいる）。
+ */
+internal class AuthedSinceBase {
+    private var base: Map<String, Long>? = null
+    private var authedThisSession = false
+
+    /** 新しい接続が始まった。[lastEventAt] は、ここまでの購読ごとの最終受信 created_at。 */
+    fun onSessionStart(lastEventAt: Map<String, Long>) {
+        if (authedThisSession) base = lastEventAt.toMap()
+        authedThisSession = false
+    }
+
+    /** この接続で AUTH が通った。張り直しの基準（購読 → 最終受信）を返す。認証済みの接続の記録が無ければ null（全量）。 */
+    fun onAuthed(): Map<String, Long>? {
+        authedThisSession = true
+        return base
+    }
+
+    /** 購読を張り替えた・閉じた（条件が変わったので、前の条件での受信記録を使わない）。 */
+    fun forget(subId: String) {
+        base = base?.minus(subId)
+    }
+}
 
 /** [#849] 切断の種類（開発者モードの接続モニタ表示用）。 */
 enum class RelayDisconnectKind {
@@ -203,9 +259,16 @@ class RelayClient(
     private val _messages = MutableSharedFlow<RelayMessage>(extraBufferCapacity = 512)
     val messages = _messages.asSharedFlow()
 
-    private val outgoing = Channel<String>(Channel.BUFFERED)
+    // [#1107] 送信待ち。REQ / CLOSE は繋がっている間だけ積む（[subscribe] / [unsubscribe]）ので、切断中に溜まるのは
+    // 発行（EVENT）だけ。容量つきだと、起動直後など購読をまとめて張るときにあふれた REQ が黙って捨てられるので、上限は置かない。
+    private val outgoing = Channel<String>(Channel.UNLIMITED)
     // [#365] REQ は json でなくフィルタで保持する（再接続時に since を差し込んで組み立て直すため）。
-    private val activeReqs = mutableMapOf<String, List<Filter>>()  // subId → filters
+    // [#1107] 購読の正はこの表だけ。書くのは購読する側、読むのは接続のループなので、差し替え（copy-on-write）で持つ。
+    @Volatile private var activeReqs: Map<String, List<Filter>> = emptyMap()  // subId → filters
+    // [#1107] セッションが開いていて、張り直し（[runSession] の最初）を始めたあとか。true の間だけ REQ / CLOSE を直接送る。
+    @Volatile private var sessionOpen = false
+    // [#1107] AUTH 後の張り直しの差分の基準（[resendSubscriptions]）。
+    private val authedSince = AuthedSinceBase()
     // [#365] subId ごとの受信イベント最大 created_at。再接続時の差分取得(since)の基準。
     private val lastEventAtBySub = mutableMapOf<String, Long>()
     private var job: Job? = null
@@ -294,7 +357,8 @@ class RelayClient(
                     ),
                 )
                 if (r.opened) {
-                    backoff = RECONNECT_BACKOFF_INITIAL_MS
+                    // [#1107] ハンドシェイクが通っただけでは後退を戻さない（つないだ直後に切るリレーへ 1 秒おきにつなぎ直さない）
+                    backoff = backoffAfterSessionMs(backoff, r.sessionMs)
                     reconnectFrom = TimeSource.Monotonic.markNow()
                 }
                 // [#849] 復帰(wake)でぶら下がった試行を打ち切ったなら、待たずにすぐやり直す（後退も初期値へ）。
@@ -321,6 +385,8 @@ class RelayClient(
     /** [#849] 1 回分の接続試行の結果。 */
     private class AttemptResult(
         val opened: Boolean,
+        /** [#1107] 繋がっていた時間（繋がらなかったら 0）。 */
+        val sessionMs: Long,
         val closedLocally: Boolean,
         val abortedByWakeAfterMs: Long?,
         val error: Throwable?,
@@ -335,17 +401,22 @@ class RelayClient(
      */
     private suspend fun connectOnce(): AttemptResult = coroutineScope {
         var opened = false
+        var openedAt: TimeMark? = null
+        var sessionMs = 0L
         var error: Throwable? = null
         var closeReason: CloseReason? = null
         val attempt = launch(start = CoroutineStart.LAZY) {
             try {
                 client.webSocket(urlString = url) {
                     opened = true
+                    openedAt = TimeSource.Monotonic.markNow()
                     pendingAttempt = null
                     closeReason = runSession(this)
                 }
             } catch (t: Throwable) {
                 error = t   // 接続失敗・受信エラー・wake による打ち切り（CancellationException）
+            } finally {
+                openedAt?.let { sessionMs = it.elapsedNow().inWholeMilliseconds }
             }
         }
         val started = TimeSource.Monotonic.markNow()
@@ -360,6 +431,7 @@ class RelayClient(
         closingLocally = false
         AttemptResult(
             opened = opened,
+            sessionMs = sessionMs,
             closedLocally = closedLocally,
             // 子 Job を外から止めるのは wake だけ（ループごと止まったときは上の join が投げる）。
             abortedByWakeAfterMs = if (attempt.isCancelled && !opened) started.elapsedNow().inWholeMilliseconds else null,
@@ -376,8 +448,17 @@ class RelayClient(
         // [#849] 切断（または再開・復帰）から繋がるまでの時間を記録する。
         reconnectFrom?.let { lastReconnectMs = it.elapsedNow().inWholeMilliseconds }
         reconnectFrom = null
+        // [#1107] 前の接続で送れずに残った REQ / CLOSE / AUTH を捨てる（購読は下で表から張り直す。古い AUTH は無効）。
+        // 切断中に頼まれた発行（EVENT）は残して先に送る。
+        discardStaleOutgoing()
+        runCatching { authedSince.onSessionStart(lastEventAtBySub.toMap()) }
+        // [#1107] ここから先の subscribe / unsubscribe は自分で送る。**張り直しより先に**立てる: 立てる前に登録された
+        // 購読は必ず下の張り直しに入り、立てたあとの購読は自分で送るので、どちらにも入らない購読ができない
+        // （境目に重なった購読は 2 回送られることがあるが、リレーは同じ id の REQ を置き換えるだけ）。
+        sessionOpen = true
         // (再)接続時に購読中の REQ を張り直す。[#365] 受信済みのある購読は since 付きで差分だけ取る
         // （切断のたびに limit 分を丸ごと再取得しない。バックグラウンド5分切断(#358)の相殺を防ぐ）。
+        // [#1107] 繋がる前に張った購読は、ここで初めて送る（[subscribe] は未接続のあいだ送信待ちに積まない）。
         activeReqs.forEach { (subId, filters) -> outgoing.trySend(reqWithSince(subId, filters)) }
         val sender = scope.launch {
             try {
@@ -416,6 +497,7 @@ class RelayClient(
                 }
             }
         } finally {
+            sessionOpen = false
             sender.cancel()
             currentSession = null
             connectedAtSec = 0L
@@ -433,17 +515,32 @@ class RelayClient(
 
     /** 購読開始（同じ subId は上書き）。 */
     fun subscribe(subId: String, vararg filters: Filter) {
-        activeReqs[subId] = filters.toList()
+        activeReqs = activeReqs + (subId to filters.toList())
         // [#365] フィルタが変わったら差分の基準もリセット（別条件の購読に古い since を持ち越さない）。
         lastEventAtBySub.remove(subId)
-        outgoing.trySend(RelayProtocol.req(subId, *filters))
+        authedSince.forget(subId)
+        // [#1107] 繋がっていないあいだは送信待ちに積まない。積むと、接続時の張り直し（[runSession]）と合わせて
+        // 同じ REQ が 2 本続けて出る（起動時の全カラム・一時接続のたびに、最初の取得が最大 2 倍になっていた）。
+        if (sessionOpen) outgoing.trySend(RelayProtocol.req(subId, *filters))
     }
 
     /** 購読停止（CLOSE 送信）。 */
     fun unsubscribe(subId: String) {
-        activeReqs.remove(subId)
+        activeReqs = activeReqs - subId
         lastEventAtBySub.remove(subId)
-        outgoing.trySend(RelayProtocol.close(subId))
+        authedSince.forget(subId)
+        // [#1107] 繋がっていなければ送らない（リレーは切断で購読を忘れる。次の接続では表に無い購読は張らない）。
+        if (sessionOpen) outgoing.trySend(RelayProtocol.close(subId))
+    }
+
+    /** [#1107] 送信待ちに残った、前の接続向けの REQ / CLOSE / AUTH を捨てる。発行（EVENT）は残す。 */
+    private fun discardStaleOutgoing() {
+        val keep = ArrayList<String>()
+        while (true) {
+            val text = outgoing.tryReceive().getOrNull() ?: break
+            if (text.startsWith("[\"EVENT\"")) keep.add(text)
+        }
+        keep.forEach { outgoing.trySend(it) }
     }
 
     /**
@@ -473,11 +570,14 @@ class RelayClient(
 
     /** [NIP-42] AUTH 成立後などに、現在アクティブな購読(REQ)を張り直して制限イベントを取り直す。 */
     fun resendSubscriptions() {
-        // [#365] AUTH 前は制限で古いイベントが届いていない可能性があるため、
-        // ここは since を付けず全量を取り直す（差分基準もリセット）。
+        // [#365] AUTH 前は制限で古いイベントが届いていない可能性があるため、張り直して取り直す。
+        // [#1107] 前の接続も認証済みだった購読は、その接続の終わりまでの分は届いているので、そこからの差分だけを聞く
+        // （[AuthedSinceBase]）。認証済みの接続の記録が無い購読は、今までどおり since なしの全量（差分基準もリセット）。
+        val base = authedSince.onAuthed()
         activeReqs.forEach { (subId, filters) ->
-            lastEventAtBySub.remove(subId)
-            outgoing.trySend(RelayProtocol.req(subId, *filters.toTypedArray()))
+            val last = base?.get(subId)
+            if (last == null) lastEventAtBySub.remove(subId)
+            outgoing.trySend(RelayProtocol.req(subId, *applySinceForResend(filters, last).toTypedArray()))
         }
     }
 
