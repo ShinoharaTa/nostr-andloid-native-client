@@ -8,7 +8,7 @@ import { zapAmountSats, zapSenderOf } from "../../lib/nip57";
 import { unixNow } from "../../lib/time";
 import { plainTextOf } from "../actions/noteLinks";
 import type { DmConversation } from "../dm/dmStore";
-import { normalizeReaction } from "../thread/engagement";
+import { isReactionTo, normalizeReaction } from "../thread/engagement";
 import { myLatestYoTo, reactsToProfile, YO_LABEL, yoImageUrlOf, yoRecipientOf } from "../yo/yoModel";
 
 /**
@@ -130,20 +130,36 @@ export function toNotification(
   }
 }
 
+/** 手元のイベントを id で引く（無ければ undefined） */
+export type EventLookup = (id: string) => NostrEvent | undefined;
+
+/**
+ * [#1135] 「p に me がいる」イベントが、me への通知か。通知は #p = 自分 で拾うが、kind:7 は対象の投稿の p タグを写して
+ * 付けるクライアントがあり、自分あての返信に他人が付けたリアクションにも自分の p が付く（Bob が私に返信 → Alice がその
+ * 返信にリアクション → 私の通知に「Alice がリアクション」）。kind:7 は自分の投稿へのものだけにする（isReactionTo:
+ * 最後の p が自分。targetOf を渡すと、対象が手元にあればその作者も見る）。ほかの kind はそのまま。
+ * ネイティブ（notificationsFor / toNotification）は p に自分がいれば全部出す（この判定は Web だけ）
+ */
+export function isNotificationFor(event: NostrEvent, me: string, targetOf?: EventLookup): boolean {
+  return event.kind !== 7 || isReactionTo(event, me, targetOf);
+}
+
 /**
  * 自分以外の通知を新しい順（同時刻は入力順）に先頭 NOTIFICATIONS_MAX 件。未ログインなら空。
  * [#1025] 同じ人からの Yo は 1 行にまとめる（collapseYos）。myReactions = 自分の kind:7（送った Yo から「返しました」を決める）
+ * [#1135] 自分の投稿でないものへのリアクションは出さない（isNotificationFor。targetOf = 手元の対象を引く）
  */
 export function notificationsFrom(
   events: readonly NostrEvent[],
   me: string | null,
-  opts: { myReactions?: readonly NostrEvent[]; now?: number } = {},
+  opts: { myReactions?: readonly NostrEvent[]; now?: number; targetOf?: EventLookup } = {},
 ): NotificationItem[] {
   if (me === null) return [];
   const now = opts.now ?? unixNow();
   const items: NotificationItem[] = [];
   for (const event of events) {
     if (event.pubkey === me) continue;
+    if (!isNotificationFor(event, me, opts.targetOf)) continue;
     const item = toNotification(event, me, now);
     if (item) items.push(item);
   }

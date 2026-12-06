@@ -353,6 +353,8 @@ function useFollowingRows(
         const pointer = reactionTargetOf(reaction);
         return pointer !== null && resolved.has(pointer.id);
       },
+      // [#1135] 自分宛てのリアクションの対象が手元にあれば、その作者が自分かを確かめる（通知カラムと同じ）
+      targetOf: resolveEvent,
     });
   }, [
     views,

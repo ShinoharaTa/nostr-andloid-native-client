@@ -14,6 +14,34 @@ export function lastETagValue(event: NostrEvent): string | null {
   return null;
 }
 
+/** 最後の p タグ（小文字のみ）の値。無ければ null */
+export function lastPTagValue(event: Pick<NostrEvent, "tags">): string | null {
+  for (let i = event.tags.length - 1; i >= 0; i--) {
+    const tag = event.tags[i];
+    if (tag[0] === "p") return tag[1] ?? null;
+  }
+  return null;
+}
+
+/**
+ * [#1135] リアクション（kind:7）が author の投稿へのものか。
+ * NIP-25 は対象の作者の p を最後に置く。対象の投稿の p タグを写して付けるクライアントがあるので、「p に author がいる」
+ * だけでは、author あての返信など author の投稿でないものへのリアクションも当てはまってしまう。
+ * 最後の p が author のときだけ true。targetOf を渡すと、対象（最後の e）が手元にあるときは、その作者が author かでも
+ * 確かめる（作者の p を最後に置かないクライアントの分を落とす。手元に無ければ最後の p だけで決める）
+ */
+export function isReactionTo(
+  reaction: NostrEvent,
+  author: string,
+  targetOf?: (id: string) => Pick<NostrEvent, "pubkey"> | undefined,
+): boolean {
+  if (lastPTagValue(reaction) !== author) return false;
+  if (!targetOf) return true;
+  const targetId = lastETagValue(reaction);
+  const target = targetId === null ? undefined : targetOf(targetId);
+  return target === undefined || target.pubkey === author;
+}
+
 /** id で重複を除き、最後の e タグが noteId のものだけ */
 function targeting(events: readonly NostrEvent[], noteId: string, kinds: readonly number[]): NostrEvent[] {
   const seen = new Set<string>();
