@@ -47,6 +47,16 @@ class LocalRelay {
     /** [#1084] 発行を通さずにイベントを置く（このリレーにだけあるイベントを作る）。 */
     fun seed(e: JsonObject) { synchronized(lock) { events += e } }
 
+    /** [#1093] イベントを置き、合う購読へ流す（張ったままの購読に、このリレーから新しく届く形を作る）。 */
+    suspend fun broadcast(e: JsonObject) {
+        val targets: List<Sub>
+        synchronized(lock) {
+            events += e
+            targets = subs.filter { sub -> sub.filters.any { matches(it, e) } }
+        }
+        targets.forEach { sub -> sub.session.send(Frame.Text(eventMessage(sub.id, e))) }
+    }
+
     /** `ws://127.0.0.1:<port>`。[start] 後に決まる。 */
     var url: String = ""
         private set
