@@ -34,6 +34,19 @@ class LocalRelay {
     /** 受け取って保持しているイベント（受け取った順）。発行された中身をテストから確かめる。 */
     fun stored(): List<JsonObject> = synchronized(lock) { events.toList() }
 
+    /** [#1084] 受け取った REQ（subId とフィルタ。受け取った順）。どの購読が送られてきたかをテストから確かめる。 */
+    fun requests(): List<Pair<String, List<JsonObject>>> = synchronized(lock) { reqLog.toList() }
+    private val reqLog = ArrayList<Pair<String, List<JsonObject>>>()
+
+    /** [#1084] これまでに受けた接続の数と、いま開いている接続の数。 */
+    val connectionCount: Int get() = synchronized(lock) { accepted }
+    val openConnections: Int get() = synchronized(lock) { open }
+    private var accepted = 0
+    private var open = 0
+
+    /** [#1084] 発行を通さずにイベントを置く（このリレーにだけあるイベントを作る）。 */
+    fun seed(e: JsonObject) { synchronized(lock) { events += e } }
+
     /** `ws://127.0.0.1:<port>`。[start] 後に決まる。 */
     var url: String = ""
         private set
@@ -55,6 +68,7 @@ class LocalRelay {
     }
 
     private suspend fun serve(session: DefaultWebSocketServerSession) {
+        synchronized(lock) { accepted++; open++ }
         try {
             for (frame in session.incoming) {
                 if (frame !is Frame.Text) continue
@@ -76,6 +90,7 @@ class LocalRelay {
                         val filters = arr.drop(2).map { it.jsonObject }
                         val stored: List<JsonObject>
                         synchronized(lock) {
+                            reqLog += subId to filters
                             subs.removeAll { it.session === session && it.id == subId }
                             subs += Sub(session, subId, filters)
                             stored = events.filter { e -> filters.any { matches(it, e) } }
@@ -90,7 +105,7 @@ class LocalRelay {
                 }
             }
         } finally {
-            synchronized(lock) { subs.removeAll { it.session === session } }
+            synchronized(lock) { open--; subs.removeAll { it.session === session } }
         }
     }
 

@@ -498,6 +498,7 @@ class EventRepository(
         // [#9] 通知/DM の最終閲覧時刻を KV から復元。
         loadUnreadSeen()
         scope.launch { eventBatchLoop() }
+        scope.launch { hintedEventBatchLoop() }   // [#1084]
         scope.launch(coverageDispatcher) { runCoverage() }   // [#955]
         // 受信イベントの取り込みループ（バッチ検証＋1トランザクション書き込み）。
         scope.launch { ingestLoop() }
@@ -802,8 +803,9 @@ class EventRepository(
             delay(delayMs)
             withContext(relayDispatcher) {
                 activeSubs.remove(subId)
-                subTargets.remove(subId)
-                relays.values.forEach { it.unsubscribe(subId) }
+                // [#1084] CLOSE は REQ を送ったリレーにだけ送る（限定 REQ を、送っていない全リレーへ CLOSE していた）
+                val targets = subTargets.remove(subId)
+                relays.filterKeys { RelayRouting.sendsTo(it, targets) }.values.forEach { it.unsubscribe(subId) }
                 closeIdleTransientRelays()
             }
         }
@@ -4011,18 +4013,50 @@ class EventRepository(
      * [#101] nostr:nevent1… ディープリンク（リレーヒント付き）からも呼ぶため公開。
      */
     fun requestEvent(id: String, hints: List<String> = emptyList()) {
-        if (hints.isNotEmpty()) {
-            scope.launch(relayDispatcher) {
-                for (raw in hints) {
-                    val url = normalizeRelayUrl(raw)
-                    if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
-                    if (relays.containsKey(url)) continue                 // 既接続なら不要
-                    if (hintRelays.size >= HINT_RELAY_CAP) break          // 接続数の暴発を防ぐ
-                    if (hintRelays.add(url)) ensureRelay(url)
+        // [#1084] ヒントのリレーには、そのリレーへの限定 REQ で聞く（[hintedEventBatchLoop]）。
+        if (hints.isNotEmpty()) hintedEventRequests.trySend(id to hints)
+        eventRequests.trySend(id)
+    }
+
+    // ---- [#1084] ヒントのリレーへのイベント取得 ----
+    private val hintedEventRequests = Channel<Pair<String, List<String>>>(Channel.UNLIMITED)
+    private val hintFetchPlanner = HintFetchPlanner()
+    private var hintReqSeq = 0
+
+    /**
+     * [#1084] ヒント付きの取得要求をまとめ、リレーごとに ids の限定 REQ を送る。
+     *  - 同じ（リレー, id）は 1 度しか聞かない。聞くものが無いリレーにはつながない（[HintFetchPlanner]）
+     *  - 一時接続の数は [HINT_RELAY_CAP] まで（あふれた分は、次に要求されたときに聞く）
+     *  - REQ は [HINT_FETCH_OPEN_MS] で閉じ、用の済んだ一時接続も閉じる（[scheduleTransientCleanup]）
+     * フィードを組み直すたびに同じ要求が来るので、以前はそのたびにつなぎ直していた。
+     */
+    private suspend fun hintedEventBatchLoop() {
+        val pending = ArrayList<Pair<String, List<String>>>()
+        while (true) {
+            pending.add(hintedEventRequests.receive())
+            withTimeoutOrNull(400) {
+                while (true) pending.add(hintedEventRequests.receive())
+            }
+            val batch = pending.map { (id, hints) ->
+                id to hints.map { normalizeRelayUrl(it) }.filter { it.startsWith("wss://") || it.startsWith("ws://") }
+            }
+            pending.clear()
+            if (offline) continue   // [store]
+            withContext(relayDispatcher) {
+                val plan = hintFetchPlanner.plan(
+                    batch, listRelays = listRelays, connected = relays.keys,
+                    openSlots = HINT_RELAY_CAP - hintRelays.size,
+                )
+                plan.forEach { (url, ids) ->
+                    if (!relays.containsKey(url)) hintRelays.add(url)
+                    ids.chunked(HINT_FETCH_CHUNK).forEach { chunk ->
+                        val subId = "evhint-${hintReqSeq++}"
+                        subscribeTargeted(subId, setOf(url), Filter(ids = chunk, limit = chunk.size))
+                        scheduleTransientCleanup(subId, delayMs = HINT_FETCH_OPEN_MS)
+                    }
                 }
             }
         }
-        eventRequests.trySend(id)
     }
 
     /**
@@ -7732,6 +7766,10 @@ class EventRepository(
 
         /** 引用/返信ヒント + インデクサで一時接続するリレーの上限（接続数の暴発防止）。 */
         const val HINT_RELAY_CAP = 16
+        /** [#1084] ヒントのリレーへの取得 REQ 1 本あたりの id の数。 */
+        const val HINT_FETCH_CHUNK = 100
+        /** [#1084] ヒントのリレーへの取得 REQ を開けておく時間（接続と返事を待つ）。 */
+        const val HINT_FETCH_OPEN_MS = 10_000L
 
         /** [#1024] Yo の対象（相手の kind:0）を取りに行くとき、相手の書き込みリレーから足す本数の上限。 */
         const val YO_AUTHOR_RELAYS = 3
