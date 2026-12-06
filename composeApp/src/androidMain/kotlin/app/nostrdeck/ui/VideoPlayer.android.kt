@@ -156,7 +156,6 @@ private fun VideoPoster(url: String, posterUrl: String?, blurhash: String?, onPl
 @Composable
 private fun ActiveVideoPlayer(url: String, modifier: Modifier) {
     val context = LocalContext.current
-    var muted by remember(url) { mutableStateOf(true) }
     var fullscreen by remember(url) { mutableStateOf(false) }
     // [#141] プールから取得（あれば位置ごと再利用、無ければ新規）。
     val player = remember(url) {
@@ -175,6 +174,9 @@ private fun ActiveVideoPlayer(url: String, modifier: Modifier) {
             }
         }
     }
+    // [#1140] ミュートの表示は、プレイヤーの実際の状態から始める。プールから戻ったプレイヤーは前に選んだ音の状態の
+    // ままなので、常に「ミュート」から始めると、音が出ているのにミュートの表示になる（音声フォーカスの扱いともずれる）。
+    var muted by remember(url) { mutableStateOf(ExoPlayerPool.isMuted(player)) }
     DisposableEffect(url) {
         onDispose {
             // [#141] 解放せずプールへ返す（一時停止のみ。位置は保持）。
@@ -185,7 +187,8 @@ private fun ActiveVideoPlayer(url: String, modifier: Modifier) {
 
     val toggleMute = {
         muted = !muted
-        player.volume = if (muted) 0f else 1f
+        // [#1140] 音を出すときだけ音声フォーカスを扱う（ミュートの間は、ほかのアプリの音を止めない）。
+        ExoPlayerPool.setMuted(player, muted)
     }
 
     Box(modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(DeckRadius.Md))) {
