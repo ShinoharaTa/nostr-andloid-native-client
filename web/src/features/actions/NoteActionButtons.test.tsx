@@ -11,6 +11,7 @@ import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
 import { renderWithRouter } from "../../test/renderWithRouter";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import { useToast } from "../../ui/toast";
 import { useCompose } from "../compose/composeStore";
 import { appendToEmojiList, EmojiListError } from "../compose/customEmojis";
@@ -462,23 +463,17 @@ describe("⚡ Zap", () => {
     });
   }
 
-  /** target への Zap 受領（金額は bolt11） */
+  /** target への Zap 受領（署名の通った Zap リクエストつき。金額は bolt11） */
   function addZap(target: NostrEvent, bolt11: string) {
     act(() => {
       eventStore.add(
-        finalizeEvent(
-          {
-            kind: 9735,
-            created_at: unixNow(),
-            tags: [
-              ["e", target.id],
-              ["p", target.pubkey],
-              ["bolt11", bolt11],
-            ],
-            content: "",
-          },
-          generateSecretKey(),
-        ),
+        signedZapReceipt({
+          recipient: target.pubkey,
+          noteId: target.id,
+          amountMsat: false,
+          bolt11,
+          createdAt: unixNow(),
+        }),
       );
     });
   }

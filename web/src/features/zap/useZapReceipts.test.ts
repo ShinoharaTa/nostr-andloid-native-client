@@ -4,6 +4,7 @@ import type { Subject } from "rxjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { subscribeTo } from "../../nostr/pool";
 import { eventStore } from "../../nostr/store";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import {
   useInvoicePaid,
   useNoteZaps,
@@ -94,15 +95,12 @@ describe("useNoteZaps / useZapSats", () => {
     expect(zaps.current.zaps).toEqual([]);
 
     act(() => {
+      eventStore.add(signedZapReceipt({ recipient: note.pubkey, noteId: note.id, sats: 1_234 }));
+      eventStore.add(signedZapReceipt({ recipient: note.pubkey, noteId: signed(1).id, sats: 1_000 }));
+      // [#1128] 確かめられない受領（Zap リクエストなし）は数えない
       eventStore.add(
         signed(9735, [
           ["e", note.id],
-          ["bolt11", "lnbc12340n1pxxxxxx"],
-        ]),
-      );
-      eventStore.add(
-        signed(9735, [
-          ["e", signed(1).id],
           ["bolt11", "lnbc10u1pxxxxxx"],
         ]),
       );

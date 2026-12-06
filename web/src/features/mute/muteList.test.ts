@@ -3,6 +3,7 @@ import * as nip44 from "nostr-tools/nip44";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createCipherSigner } from "../../test/cipherSigner";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import {
   buildMuteListTemplate,
   clearMuteDecryptCacheForTest,
@@ -164,7 +165,13 @@ describe("判定（MuteMatcher）", () => {
     const m = matcherOf(entry("p", alice), entry("word", "spam"));
     expect(isNotificationMuted(m, note({ key: aliceKey, kind: 7, content: "+" }))).toBe(true);
     expect(isNotificationMuted(m, note({ kind: 1, content: "spam" }))).toBe(false);
-    expect(isNotificationMuted(m, note({ kind: 9735, tags: [["P", alice]] }))).toBe(true);
+    // Zap は、署名の通った Zap リクエストの送り主（受領の発行者ではない）
+    const zap = (senderKey: Uint8Array) =>
+      signedZapReceipt({ senderKey, recipient: BOB, noteId: "e".repeat(64) });
+    expect(isNotificationMuted(m, zap(aliceKey))).toBe(true);
+    expect(isNotificationMuted(m, zap(generateSecretKey()))).toBe(false);
+    // [#1128] P タグに書いただけの公開鍵は送り主として扱わない（確かめられない受領は通知にも出ない）
+    expect(isNotificationMuted(m, note({ kind: 9735, tags: [["P", alice]] }))).toBe(false);
   });
 
   it("ふぁぼ欄は対象の投稿で判定し、ストアに無い間は p / e タグで判定する", () => {

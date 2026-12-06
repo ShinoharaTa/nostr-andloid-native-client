@@ -1,6 +1,7 @@
 import { decode } from "nostr-tools/nip19";
-import type { NostrEvent } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
 import { describe, expect, it } from "vitest";
+import { bolt11Of, signedZapReceipt } from "../../test/zapReceipt";
 import type { DmConversation } from "../dm/dmStore";
 import { YO_IMAGE_URL, yoDraft } from "../yo/yoModel";
 import {
@@ -97,29 +98,54 @@ describe("toNotification", () => {
     expect(cat?.reaction).toEqual({ display: ":cat:", imageUrl: "https://e/cat.png" });
   });
 
-  it("kind:9735 は Zap。相手は P タグ、金額は description の amount", () => {
-    const desc = JSON.stringify({ kind: 9734, pubkey: OTHER, tags: [["amount", "21000"]] });
+  it("kind:9735 は Zap。相手は署名の通った Zap リクエストの pubkey、金額は bolt11", () => {
+    const zapperKey = generateSecretKey();
     const item = toNotification(
-      ev({
-        kind: 9735,
-        tags: [
-          ["p", ME],
-          ["P", Z],
-          ["e", A],
-          ["description", desc],
-        ],
-      }),
+      signedZapReceipt({ senderKey: zapperKey, recipient: ME, noteId: A, sats: 21 }),
     );
     expect(item?.kind).toBe("zap");
-    expect(item?.actor).toBe(Z);
+    expect(item?.actor).toBe(getPublicKey(zapperKey));
     expect(item?.zapSats).toBe(21);
     expect(item?.target).toEqual({ id: A });
   });
 
-  it("P も description も無い 9735 の相手はイベントの pubkey", () => {
-    const item = toNotification(ev({ kind: 9735, tags: [["p", ME]] }));
-    expect(item?.actor).toBe(OTHER);
-    expect(item?.zapSats).toBe(0);
+  it("[#1128] 確かめられない 9735（署名の無い description・P を他人にしたもの・description なし）は通知にしない", () => {
+    // 署名の無い Zap リクエスト（他人の公開鍵と好きな額を書いただけ）
+    const desc = JSON.stringify({
+      kind: 9734,
+      pubkey: Z,
+      content: "",
+      tags: [
+        ["p", ME],
+        ["e", A],
+        ["amount", "1000000000"],
+      ],
+    });
+    const forged = ev({
+      kind: 9735,
+      tags: [
+        ["p", ME],
+        ["P", Z],
+        ["e", A],
+        ["bolt11", bolt11Of(1_000_000)],
+        ["description", desc],
+      ],
+    });
+    expect(toNotification(forged)).toBeNull();
+    expect(toNotification(signedZapReceipt({ recipient: ME, noteId: A, taggedSender: Z }))).toBeNull();
+    expect(toNotification(ev({ kind: 9735, tags: [["p", ME]] }))).toBeNull();
+    expect(notificationsFrom([forged], ME)).toEqual([]);
+  });
+
+  it("[#1128] 同じ Zap リクエストを写した受領は 1 行（いちばん古い受領）", () => {
+    const original = signedZapReceipt({ recipient: ME, noteId: A, sats: 21, createdAt: 1_000 });
+    const replay = (createdAt: number) =>
+      finalizeEvent(
+        { kind: 9735, created_at: createdAt, tags: original.tags, content: "" },
+        generateSecretKey(),
+      );
+    const items = notificationsFrom([replay(3_000), original, replay(2_000)], ME);
+    expect(items.map((i) => i.id)).toEqual([original.id]);
   });
 
   it("通知にならない kind は null", () => {

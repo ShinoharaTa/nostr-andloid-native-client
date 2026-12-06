@@ -24,6 +24,7 @@ import {
 } from "../../store/deck";
 import { OTHER_PUBKEY, PUBKEY } from "../../test/fakeNostr";
 import { renderWithRouter } from "../../test/renderWithRouter";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import { startDecrypting } from "../dm/dmService";
 import { useDm } from "../dm/dmStore";
 import { dmNotices, toNotification } from "../notifications/notificationModel";
@@ -404,15 +405,7 @@ it("通知カラムは種別（filter.kinds）に関わらずリアクション�
     { kind: 7, created_at: unixNow() - 100, tags, content: "+" },
     generateSecretKey(),
   );
-  const zap = finalizeEvent(
-    {
-      kind: 9735,
-      created_at: unixNow() - 200,
-      tags: [...tags, ["description", JSON.stringify({ kind: 9734, tags: [["amount", "21000"]] })]],
-      content: "",
-    },
-    generateSecretKey(),
-  );
+  const zap = signedZapReceipt({ recipient: me, noteId: target.id, sats: 21, createdAt: unixNow() - 200 });
   const repost = finalizeEvent(
     { kind: 6, created_at: unixNow() - 300, tags, content: "" },
     generateSecretKey(),

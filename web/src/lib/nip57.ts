@@ -1,6 +1,10 @@
+import { type NostrEvent, verifyEvent } from "nostr-tools/pure";
+
 /**
- * NIP-57 Zap 受領（kind:9735）の解析（ネイティブの nostr-core Nip57.kt と EventRepository.kt zapSenderFrom の写し）。
- * 純関数。description タグ = Zap リクエスト（kind:9734）の JSON。
+ * NIP-57 Zap 受領（kind:9735）の解析（ネイティブの nostr-core Nip57.kt と EventRepository.kt zapSenderFrom が元）。
+ * description タグ = Zap リクエスト（kind:9734）の JSON。
+ * [#1128] 受領は誰でも発行できるので、送り主・コメントは「署名の通った Zap リクエスト」からだけ読む（verifiedZapOf）。
+ * 署名の通らない受領は、合計・通知・スレッドのどれにも使わない。
  */
 
 const BOLT11_AMOUNT = /^ln(?:bc|tb|bcrt)(\d+)([munp]?)/i;
@@ -40,29 +44,114 @@ export function zapRequestOf(tags: string[][]): Record<string, unknown> | null {
   }
 }
 
-/** Zap の金額（sats）。Zap リクエストの amount（msat）を優先し、無ければ bolt11 から。どちらも無ければ 0 */
-export function zapAmountSats(tags: string[][]): number {
-  const requestTags = zapRequestOf(tags)?.tags;
-  if (Array.isArray(requestTags)) {
-    const amount = requestTags.find((t): t is unknown[] => Array.isArray(t) && t[0] === "amount")?.[1];
-    const msat = typeof amount === "string" && /^\d+$/.test(amount) ? Number(amount) : 0;
-    if (msat > 0) return Math.floor(msat / 1000);
+/** [#1128] 1 件の Zap として数える額の上限（sats。21 億 = 21 BTC）。超える受領は数えない */
+export const MAX_ZAP_SATS = 2_100_000_000;
+
+/** [#1128] 確かめた Zap 1 件 */
+export type VerifiedZap = {
+  /** Zap リクエスト（kind:9734）の id。同じリクエストを写した受領（使い回し）を 1 件にまとめる鍵 */
+  requestId: string;
+  /** Zap した人 = 署名の通った Zap リクエストの pubkey（小文字の 64 桁 hex） */
+  sender: string;
+  /** 額（sats）= bolt11 の額。1 以上 MAX_ZAP_SATS 以下 */
+  sats: number;
+  /** Zap に添えたコメント（Zap リクエストの content）。無ければ "" */
+  comment: string;
+};
+
+/**
+ * [#1128] description（zapRequestOf）を Zap リクエスト（kind:9734）のイベントとして読み、署名が通ったものだけ返す。
+ * zapRequestOf の戻り値は誰でも書ける JSON なので、署名を確かめる前の値を送り主・額・コメントに使わない
+ */
+function signedZapRequestOf(tags: string[][]): NostrEvent | null {
+  const value = zapRequestOf(tags);
+  if (value === null) return null;
+  const { id, pubkey, sig, kind, created_at, content, tags: requestTags } = value;
+  if (kind !== 9734) return null;
+  if (typeof id !== "string" || typeof pubkey !== "string" || typeof sig !== "string") return null;
+  if (typeof content !== "string" || typeof created_at !== "number") return null;
+  if (!HEX64.test(pubkey)) return null;
+  if (!Array.isArray(requestTags)) return null;
+  const cleanTags: string[][] = [];
+  for (const tag of requestTags) {
+    if (!Array.isArray(tag) || !tag.every((v) => typeof v === "string")) return null;
+    cleanTags.push(tag as string[]);
   }
-  const bolt11 = tags.find((t) => t[0] === "bolt11")?.[1];
-  return bolt11 === undefined ? 0 : bolt11Sats(bolt11);
+  // 必要な項目だけで組み直す（余計なプロパティを検証に持ち込まない）
+  const request = { id, pubkey, sig, kind, created_at, content, tags: cleanTags };
+  return verifyEvent(request) ? request : null;
 }
 
-/** Zap した人（receipt の発行者 = LNURL サーバではない）。P タグ → Zap リクエストの pubkey。64 桁 hex のみ */
-export function zapSenderOf(tags: string[][]): string | null {
-  const tagged = tags.find((t) => t[0] === "P")?.[1];
-  if (tagged !== undefined && HEX64.test(tagged)) return tagged.toLowerCase();
-  const pubkey = zapRequestOf(tags)?.pubkey;
-  if (typeof pubkey === "string" && HEX64.test(pubkey)) return pubkey.toLowerCase();
-  return null;
+function firstTag(tags: string[][], name: string): string | undefined {
+  return tags.find((t) => t[0] === name)?.[1];
 }
 
-/** Zap に添えたコメント（Zap リクエストの content）。無ければ "" */
-export function zapCommentOf(tags: string[][]): string {
-  const content = zapRequestOf(tags)?.content;
-  return typeof content === "string" ? content : "";
+/**
+ * [#1128] 受領（kind:9735）を確かめる（NIP-57 Appendix F のうち、取得を増やさずにできる分）。次を全部満たさなければ null。
+ * - description が kind:9734 のイベントで、署名が通る（送り主・コメントはここからだけ読む）
+ * - 受領の P タグがあるなら、Zap リクエストの pubkey と同じ（他人の名前を P に書いた受領は使わない）
+ * - 受領の p（受け取る人）が Zap リクエストの p と同じ、受領の e（対象）が Zap リクエストの e にある
+ *   （他人が別の投稿にした Zap のリクエストを、自分の投稿への受領に写して使い回せない）
+ * - 額は bolt11 から読む（1 以上 MAX_ZAP_SATS 以下）。Zap リクエストに amount（msat）があれば、bolt11 と同じ sats
+ *   （署名つきの amount と食い違う bolt11 = 本人の Zap を、額だけ書き換えて使い回した受領）
+ * 受け取る人の LNURL の nostrPubkey と受領の発行者の照合はしていない（取得が増える）。だから、適当な鍵で署名した
+ * Zap リクエストと好きな額の bolt11 で「知らない誰かからの Zap」を作ることは、ここでは防げない。
+ */
+function verifyZapReceipt(receipt: NostrEvent): VerifiedZap | null {
+  if (receipt.kind !== 9735) return null;
+  const request = signedZapRequestOf(receipt.tags);
+  if (!request) return null;
+  const sender = request.pubkey.toLowerCase();
+
+  const tagged = firstTag(receipt.tags, "P");
+  if (tagged !== undefined && tagged.toLowerCase() !== sender) return null;
+
+  const recipient = firstTag(receipt.tags, "p");
+  const requested = firstTag(request.tags, "p");
+  if (recipient === undefined || requested === undefined) return null;
+  if (recipient.toLowerCase() !== requested.toLowerCase()) return null;
+
+  const requestTargets = new Set<string>();
+  for (const t of request.tags)
+    if (t[0] === "e" && typeof t[1] === "string") requestTargets.add(t[1].toLowerCase());
+  for (const t of receipt.tags) {
+    if (t[0] === "e" && (typeof t[1] !== "string" || !requestTargets.has(t[1].toLowerCase()))) return null;
+  }
+
+  const bolt11 = firstTag(receipt.tags, "bolt11");
+  const sats = bolt11 === undefined ? 0 : bolt11Sats(bolt11);
+  if (!Number.isSafeInteger(sats) || sats <= 0 || sats > MAX_ZAP_SATS) return null;
+  const amount = firstTag(request.tags, "amount");
+  if (amount !== undefined) {
+    // 何百桁もの数字は Number にすると Infinity になるので、桁数で先に落とす（21 億 sats = 2.1e12 msat は 13 桁）
+    if (!/^\d{1,15}$/.test(amount) || Math.floor(Number(amount) / 1000) !== sats) return null;
+  }
+
+  return { requestId: request.id, sender, sats, comment: request.content };
+}
+
+/** 覚えておく検証結果の数（古いものから捨てる。捨てた分は、次に見たときに検証し直す） */
+const VERIFIED_CACHE_MAX = 5_000;
+const verifiedCache = new Map<string, VerifiedZap | null>();
+
+/**
+ * [#1128] 確かめた Zap（verifyZapReceipt）。確かめられない受領は null。
+ * 署名の検証は重いので、受領の id ごとに結果を覚える（一覧の組み直しのたびに同じ受領を検証しない）。
+ * 渡すのは EventStore が署名を確かめたイベント（id は中身のハッシュなので、同じ id なら結果も同じ）。
+ */
+export function verifiedZapOf(receipt: NostrEvent): VerifiedZap | null {
+  const cached = verifiedCache.get(receipt.id);
+  if (cached !== undefined) return cached;
+  const zap = verifyZapReceipt(receipt);
+  if (verifiedCache.size >= VERIFIED_CACHE_MAX) {
+    const oldest = verifiedCache.keys().next().value;
+    if (oldest !== undefined) verifiedCache.delete(oldest);
+  }
+  verifiedCache.set(receipt.id, zap);
+  return zap;
+}
+
+/** テスト用: 覚えた検証結果を捨てる */
+export function resetVerifiedZapsForTest(): void {
+  verifiedCache.clear();
 }
