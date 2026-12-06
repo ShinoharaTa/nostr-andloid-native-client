@@ -54,10 +54,18 @@ class BlockUserTest {
         dbFile: File,
         scope: CoroutineScope,
         db: NostrDb = createDatabase(DriverFactory(dbFile)),
+        refetchTimeoutMs: Long = REFETCH_TIMEOUT_MS,
+        retryFirstMs: Long = EventRepository.MODERATION_RETRY_FIRST_MS,
     ): EventRepository {
         SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(me) }))
         // リレーにつながない（offline）ので、ミュートリストの取り直しは届かず、保存できない。
-        val repo = EventRepository(db, scope, emptyList(), offline = true)
+        // [#1090] 取り直しも、開発者の DM リレーを引くのも、誰も返事をしないまま上限まで待つ。
+        // 本番の 5 秒・2.5 秒を待たないよう短くする。
+        val repo = EventRepository(
+            db, scope, emptyList(), offline = true,
+            ownRefetchTimeoutMs = refetchTimeoutMs, dmRelaysFetchWaitMs = DM_RELAYS_WAIT_MS,
+            moderationRetryFirstMs = retryFirstMs,
+        )
         repo.start()
         withTimeout(5_000) { repo.loggedInPubkey().first { it != null } }
         return repo
@@ -76,7 +84,9 @@ class BlockUserTest {
         val dbFile = File.createTempFile("block-user", ".db").apply { deleteOnExit() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val repo = openRepo(dbFile, scope)
+            // [#1090] 「保存する前から隠れている」を見るので、取り直しの打ち切りは下の隠れるまでの待ち（1 秒）より長くしておく
+            // （保存の試みが終わってから隠すようになったら、1 秒では隠れず落ちる）。
+            val repo = openRepo(dbFile, scope, refetchTimeoutMs = 1_500)
             val result = async(start = CoroutineStart.UNDISPATCHED) { repo.blockResultFlow().first() }
             repo.blockUser(target)
             // 保存する前（取り直しを待っている間）からもう隠れている
@@ -118,7 +128,8 @@ class BlockUserTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val db = createDatabase(DriverFactory(dbFile))
-            val repo = openRepo(dbFile, scope, db)
+            // [#1090] 保存待ちのやり直しを、本番の 15 秒を待たずに走らせる
+            val repo = openRepo(dbFile, scope, db, retryFirstMs = RETRY_FIRST_MS)
             val myPubkey = repo.loggedInPubkey().first { it != null }!!
             withTimeout(1_000) { repo.muteFilterFlow().first { it.hides(target) } }
             assertTrue(repo.mutedUsersFlow().first().contains(target))
@@ -128,8 +139,9 @@ class BlockUserTest {
             assertEquals(target, setting(dbFile, EventRepository.MUTE_PENDING_LEGACY_KEY))
             assertEquals("", setting(dbFile, EventRepository.BLOCK_PENDING_KEY), "公開で保存する方には残さない")
 
-            // やり直し（ログインから MODERATION_RETRY_FIRST_MS 後）。リレーに届かないので保存できず残るが、通報は出さない
-            delay(EventRepository.MODERATION_RETRY_FIRST_MS + 7_000)
+            // やり直し（ログインから RETRY_FIRST_MS 後。本番は MODERATION_RETRY_FIRST_MS）。リレーに届かないので保存できず残るが、通報は出さない。
+            // やり直しは取り直しの打ち切りまで続くので、その分と余裕 1 秒を足して待つ
+            delay(RETRY_FIRST_MS + REFETCH_TIMEOUT_MS + 1_000)
             // 自分が発行したイベントは送る前に手元の DB に入る（publishSigned）。通報（kind:1984）は出ていない
             assertTrue(db.nostrQueries.eventsByKindAuthor(1984L, myPubkey).executeAsList().isEmpty())
             assertTrue(repo.muteFilterFlow().value.hides(target))
@@ -242,7 +254,7 @@ class BlockUserTest {
         try {
             val repo = openRepo(dbFile, scope, db)
             repo.blockUser(target)
-            // 開発者の DM リレーを引く間（オフラインなので最大 2.5 秒）待ってから積まれる
+            // 開発者の DM リレーを引く間（オフラインなので上限まで。本番は 2.5 秒、ここでは DM_RELAYS_WAIT_MS）待ってから積まれる
             val afterBlock = withTimeout(10_000) { while (developerWraps(db).isEmpty()) delay(100); developerWraps(db) }
             assertEquals(1, afterBlock.size)
             assertTrue(DeveloperNotice.FALLBACK_RELAY in afterBlock.single().second)
@@ -268,12 +280,15 @@ class BlockUserTest {
             SignerProvider.use(object : Signer by local {
                 override val capabilities: Set<SignerCap> = setOf(SignerCap.SIGN)
             })
-            val repo = EventRepository(db, scope, emptyList(), offline = true)
+            val repo = EventRepository(
+                db, scope, emptyList(), offline = true,
+                ownRefetchTimeoutMs = REFETCH_TIMEOUT_MS, dmRelaysFetchWaitMs = DM_RELAYS_WAIT_MS,
+            )
             repo.start()
             withTimeout(5_000) { repo.loggedInPubkey().first { it != null } }
             repo.blockUser(target)
             withTimeout(5_000) { repo.mutedUsersFlow().first { target in it } }   // ブロック自体はする
-            delay(3_500)   // 知らせを作るなら積まれている時間（DM リレーを引く 2.5 秒 ＋ 余裕）
+            delay(DM_RELAYS_WAIT_MS + 1_000)   // 知らせを作るなら積まれている時間（DM リレーを引く待ち ＋ 余裕 1 秒）
             assertTrue(developerWraps(db).isEmpty())
         } finally {
             scope.cancel()
@@ -281,6 +296,18 @@ class BlockUserTest {
     }
 
     private companion object {
+        /** [#1090] テストでの取り直しの打ち切り（本番は [app.nostrdeck.data.OwnRefetch.TIMEOUT_MS] = 5 秒）。 */
+        const val REFETCH_TIMEOUT_MS = 200L
+
+        /**
+         * [#1090] テストでのログインから保存待ちのやり直しまで（本番は [EventRepository.MODERATION_RETRY_FIRST_MS] = 15 秒）。
+         * やり直しを見るテストだけが指定する（ほかのテストは既定のままで、途中にやり直しが割り込まない）。
+         */
+        const val RETRY_FIRST_MS = 500L
+
+        /** [#1090] テストでの DM リレーを引く待ち（本番は [EventRepository.DM_RELAYS_FETCH_WAIT_MS] = 2.5 秒）。 */
+        const val DM_RELAYS_WAIT_MS = 300L
+
         /** rc3 が書いた規約の版（[EventRepository.TERMS_VERSION] を #963 で上げる前）。 */
         const val RC3_TERMS_VERSION = "2026-10-30"
     }

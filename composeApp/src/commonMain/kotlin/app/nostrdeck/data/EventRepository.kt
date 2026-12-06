@@ -207,6 +207,21 @@ class EventRepository(
      */
     private val offline: Boolean = false,
     /**
+     * [#1090] 自分の置換可能イベントの取り直し（[refetchOwnReplaceable]）を打ち切るまでの時間。通常は [OwnRefetch.TIMEOUT_MS]。
+     * テストは短くする: リレーにつながないテストでは誰も EOSE を返さず、取り直しのたびに上限まで待つ。
+     */
+    private val ownRefetchTimeoutMs: Long = OwnRefetch.TIMEOUT_MS,
+    /**
+     * [#1090] 相手の DM リレー（kind:10050）を引くときに返事を待つ時間（[fetchDmRelaysFor]）。通常は [DM_RELAYS_FETCH_WAIT_MS]。
+     * テストは短くする: リレーにつながないテストでは返事が来ず、引くたびに上限まで待つ。
+     */
+    private val dmRelaysFetchWaitMs: Long = DM_RELAYS_FETCH_WAIT_MS,
+    /**
+     * [#1090] ログインしてから、保存できていないブロックを最初にやり直すまでの時間。通常は [MODERATION_RETRY_FIRST_MS]。
+     * テストは短くする（「やり直しが走っても通報は出ない」を、本番の 15 秒を待たずに見るため）。
+     */
+    private val moderationRetryFirstMs: Long = MODERATION_RETRY_FIRST_MS,
+    /**
      * [#1040] 自分のリストの取り直し・プロフィールの解決で聞きに行くインデクサ。通常は [INDEXER_RELAYS]。
      * テストは空にする: 取り直しのあいだインデクサに一時接続が残り、そこへも発行が届く（発行先 = write ∪ 接続中）ので、
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
@@ -478,7 +493,7 @@ class EventRepository(
         // （リレーにつながらなかった分が、つながったあとに届くように）。
         scope.launch {
             myPubkeyFlow.filterNotNull().collectLatest {
-                delay(MODERATION_RETRY_FIRST_MS)
+                delay(moderationRetryFirstMs)
                 while (true) {
                     retryPendingBlocks()
                     delay(MODERATION_RETRY_INTERVAL_MS)
@@ -4286,7 +4301,7 @@ class EventRepository(
 
     /**
      * [#475][#478] 自分の置換可能イベントを read ∪ write ∪ インデクサから取り直す（規則は [OwnRefetch]）。
-     * 全リレーの EOSE が揃うか [OwnRefetch.TIMEOUT_MS] で打ち切る。届いた版は通常の取り込み経路にも流れる。
+     * 全リレーの EOSE が揃うか [ownRefetchTimeoutMs]（通常は [OwnRefetch.TIMEOUT_MS]）で打ち切る。届いた版は通常の取り込み経路にも流れる。
      */
     private suspend fun refetchOwnReplaceable(kind: Int, dTag: String? = null): OwnRefetch.Result {
         val me = myPubkey ?: return OwnRefetch.Result.Unreachable
@@ -4300,7 +4315,7 @@ class EventRepository(
                 subId, targets,
                 Filter(kinds = listOf(kind), authors = listOf(me), dTags = dTag?.let { listOf(it) }, limit = 1),
             )
-            withTimeoutOrNull(OwnRefetch.TIMEOUT_MS) { collector.eose.first { it.size >= targets.size } }
+            withTimeoutOrNull(ownRefetchTimeoutMs) { collector.eose.first { it.size >= targets.size } }
         } finally {
             ownRefetches.update { it - subId }
             scheduleTransientCleanup(subId, delayMs = 3_000L)   // REQ と、インデクサへの一時接続を閉じる
@@ -7332,7 +7347,7 @@ class EventRepository(
         subscribeTargeted(idxSub, indexerRelays.toSet(),
             Filter(kinds = listOf(10050), authors = listOf(pubkey), limit = 1))
         subscribeAll(broadSub, Filter(kinds = listOf(10050), authors = listOf(pubkey), limit = 1))
-        withTimeoutOrNull(2500) {
+        withTimeoutOrNull(dmRelaysFetchWaitMs) {
             while (dmRelaysByAuthor.value[pubkey].isNullOrEmpty()) delay(150)
         }
         // [#50] DMリレー問い合わせ用の一時 REQ／接続を後始末（リストに無いインデクサを常駐させない）。
@@ -7817,6 +7832,8 @@ class EventRepository(
 
         /** [#965] rc3 までの版が残した保存待ちのブロック（非公開で保存する。pubkey の改行区切り）の KV キー。 */
         const val MUTE_PENDING_LEGACY_KEY = "mute_pending_legacy"
+        /** 相手の DM リレー（kind:10050）を引くときに返事を待つ時間の既定（[dmRelaysFetchWaitMs]）。 */
+        const val DM_RELAYS_FETCH_WAIT_MS = 2_500L
         const val MODERATION_RETRY_FIRST_MS = 15_000L
         const val MODERATION_RETRY_INTERVAL_MS = 60_000L
         /** [#951] 開発者のリレーに届いていない通報（"id\t送る JSON" の改行区切り）の KV キー。[#961] もう使わず、起動時に消す。 */
