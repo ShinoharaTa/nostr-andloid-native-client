@@ -2411,6 +2411,7 @@ class EventRepository(
         // [#1024] 対象が自分のプロフィール（kind:0）のリアクションは、対象を出さない。自分の kind:0 は発行のとき event テーブルに
         // 入るので、そのままだと引用カードにプロフィールの JSON が出てしまう。
         val found = target?.let { q.eventById(it).executeAsOneOrNull() }
+            ?.takeUnless { PrivateKinds.isPrivate(it.kind.toInt()) }   // [#1133] DM の行は通知の対象カードに出さない
         val targetIsProfile = row.kind.toInt() == 7 && (found?.kind?.toInt() == 0 || (found == null && Yo.reactsToProfile(tags)))
         val rawTarget = found?.takeUnless { targetIsProfile }
         val targetReaction = rawTarget?.takeIf { it.kind.toInt() == 7 }?.let { normalizeReaction(it.content, parseTags(it.tags_json)) }
@@ -5825,6 +5826,7 @@ class EventRepository(
                 // 元ノートも通常表示と同じく引用/返信を解決する（俳句bot 等の nevent 引用が
                 // リポスト経由だと生リンクのまま残っていた）。
                 val origRow = origId?.let { q.eventById(it).executeAsOneOrNull() }
+                    ?.takeUnless { PrivateKinds.isPrivate(it.kind.toInt()) }   // [#1133] DM の id を指すリポストで本文を出さない
                 val original = origRow?.let { withQuoteAndReply(toNoteUi(it, byPubkey[it.pubkey]), it, byPubkey) }
                     ?: parseEmbeddedEvent(row.content)?.let { noteUiFromEvent(it, byPubkey) }
                 if (original == null) {
@@ -5933,6 +5935,8 @@ class EventRepository(
     /** [M8-repost] イベント id を DB から解決して表示用 NoteUi に（無ければ null）。 */
     private fun resolveNoteUi(eventId: String, byPubkey: Map<String, app.nostrdeck.db.Profile>): NoteUi? {
         val row = q.eventById(eventId).executeAsOneOrNull() ?: return null
+        // [#1133] 復号済みの DM の行（kind:14。kind:4 の id は公開）は、引用カード・返信元に出さない（スレッドは #419）。
+        if (PrivateKinds.isPrivate(row.kind.toInt())) return null
         return toNoteUi(row, byPubkey[row.pubkey])
     }
 

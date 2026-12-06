@@ -3,6 +3,7 @@ package app.nostrdeck.ui
 import androidx.compose.foundation.background
 import app.nostrdeck.i18n.stringResource
 import nostr_deck_client.composeapp.generated.resources.chat_room_unnamed
+import nostr_deck_client.composeapp.generated.resources.cw_sensitive
 import nostr_deck_client.composeapp.generated.resources.media_video_badge
 import nostr_deck_client.composeapp.generated.resources.Res
 import androidx.compose.material3.Icon
@@ -89,6 +90,17 @@ fun QuotedNoteCard(
             )
         }
         Spacer(Modifier.size(DeckSpace.Xs))
+        // [#1133] 注意書き（NIP-36）つきの引用元は、本文もメディアも出さず「センシティブな内容」の 1 行だけ
+        // （Web の QuoteCard と同じ）。投稿そのものは畳んで出すのに、引用カードには本文と画像がそのまま出ていた。
+        // タップで引用元を開けば、そこで（畳まれた状態から）読める。
+        if (note.contentWarning != null) {
+            Text(
+                stringResource(Res.string.cw_sensitive),
+                color = DeckColors.Text3, fontSize = DeckType.Caption,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            return@Column
+        }
         // 本文と同様に nostr:nevent/npub・#タグを短縮装飾する。
         // [#254] さらにカード内では:
         //  - 動画URL（mp4等）はテキストから除去してカルーセルに出す

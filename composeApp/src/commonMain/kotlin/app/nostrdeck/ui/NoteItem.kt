@@ -219,8 +219,8 @@ fun NoteItem(
         val nav = LocalNoteNav.current
         ReplyContextLine(
             name = parent.author.name,
-            // [#326] メディアのみの親は text="" になる。1行プレビューは空より生URLのほうが情報になる。
-            content = parent.text?.takeIf { it.isNotBlank() } ?: parent.event.content,
+            // [#1133] 注意書き（NIP-36）つきの返信元は、本文を出さず「センシティブな内容」だけ。
+            content = replyPreviewContent(parent, stringResource(Res.string.cw_sensitive)),
             avatarSeed = parent.event.pubkey,
             avatarUrl = parent.author.pictureUrl,
             onClick = nav?.let { { it.onEvent(parent.event.id) } },
