@@ -7920,6 +7920,9 @@ class EventRepository(
         const val CLIENT_NAME = "Nostrism"
 
         /** [#137] OGP 取得時に名乗るブラウザ風 UA（Amazon 等のボット拒否を避ける）。 */
+        /** NIP-05（nostr.json）・LNURL のメタの応答として読む大きさの上限。 */
+        const val NIP05_MAX_BYTES = 512_000
+        const val LNURL_MAX_BYTES = 64_000
         const val OGP_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
 
@@ -8025,9 +8028,6 @@ class EventRepository(
 
 
         const val EMOJI_LIST_TAGS_KEY = "emoji_list_tags"
-        /** NIP-05（nostr.json）・LNURL のメタの応答として読む大きさの上限。 */
-        const val NIP05_MAX_BYTES = 512_000
-        const val LNURL_MAX_BYTES = 64_000
         const val EMOJI_SETS_KEY = "emoji_sets"   // [#1049] 参照している絵文字セット（kind:30030）の控え
         const val EMOJI_MAKER_LAST = "emoji_maker_last"   // [#834] 絵文字作成フォームの前回の設定（端末ごと・同期しない）
         const val NICKNAMES_KEY = "nicknames_tags"         // [#1040] 復号したニックネームのタグ + created_at（OwnListBackup）
