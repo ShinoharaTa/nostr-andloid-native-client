@@ -19,7 +19,12 @@
     </queries>
 
     <!-- [#822] ws://（平文の WebSocket）のリレーへ繋ぐため、network security config で平文を許可する。 -->
+    <!-- アプリのデータはバックアップ・端末間の移行に含めない（allowBackup は Android 11 以下、
+         dataExtractionRules は Android 12 以上が見る）。 -->
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
