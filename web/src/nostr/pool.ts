@@ -13,6 +13,7 @@ import {
   distinctUntilChanged,
   EMPTY,
   filter,
+  finalize,
   type MonoTypeOperatorFunction,
   map,
   merge,
@@ -138,9 +139,31 @@ export function useReadRelays(): readonly string[] {
   return useRelays((s) => s.read);
 }
 
+/** 中身（並びも）が同じか */
+function sameUrls(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((url, i) => url === b[i]);
+}
+
+/**
+ * [#1114] 接続先（useRelays）を入れ替える。read / write の中身が今と同じなら、今の配列をそのまま使う。
+ * 配列を作り直すと、中身が同じでも（Write だけ切り替えた・同じ内容の kind:10002 が届いた）useReadRelays() を
+ * 依存に持つ購読（カラム・スレッド・プロフィールなど）がすべて CLOSE → REQ になり、カラムは取得範囲も数え直す
+ */
+function setRelays(next: RelaySet): void {
+  const prev = useRelays.getState();
+  useRelays.setState(
+    {
+      read: sameUrls(prev.read, next.read) ? prev.read : next.read,
+      write: sameUrls(prev.write, next.write) ? prev.write : next.write,
+      source: next.source,
+    },
+    true,
+  );
+}
+
 /** 起動時の集合（nostrism.relays か既定）へ戻す（ログアウト・アカウントの切り替え） */
 export function resetRelays(): void {
-  useRelays.setState(initialRelaySet(readSavedRelays(), browserLanguage()), true);
+  setRelays(initialRelaySet(readSavedRelays(), browserLanguage()));
 }
 
 // ---- 自分のリレー表（NIP-65 / 手動 / 既定）: Settings から編集する明示的な置き場（#585） ----
@@ -236,7 +259,7 @@ function relaySetOfRows(rows: readonly RelayRow[]): RelaySet {
 // リレー表が変わるたびに接続先（useRelays）へ反映する。ログアウト（me: null）は unloadRelayTable が
 // resetRelays で直接戻すので、ここでは触らない
 useRelayTable.subscribe((state) => {
-  if (state.me !== null) useRelays.setState(relaySetOfRows(state.rows), true);
+  if (state.me !== null) setRelays(relaySetOfRows(state.rows));
 });
 
 /** ログインしたアカウントのリレー表を読み込む（保存値が無ければ移行 or 既定で作る）。#585 */
@@ -564,10 +587,19 @@ function liveGroup(relays: PoolRelayInput): LiveGroup {
  * 張ったままの REQ（subscribe / subscribeTo / subscribeUnstored の共通）。再接続・再開では since 差分で張り直す
  * （AUTH の成立後は resendFilters）。リレーが黙って終えた購読も張り直す。一時停止中は閉じる。
  * 受信記録は購読ごと・リレーごと
+ *
+ * [#1114] carried = 呼び出し側が持ち越す受信記録（リレーごとの最終受信）。同じ REQ を張り直すときに渡すと、
+ * 前の購読で EOSE まで受けたリレーには since 差分で送る（止めていたカラムを動かし直すとき）。
+ * EOSE まで受けていないリレーの記録は、購読をやめるときに捨てる（最初の取得の途中から差分にすると、残りを取りこぼす）
  */
-function liveReq(relays: PoolRelayInput, filters: Filter[]): Observable<GroupReqMessage> {
+function liveReq(
+  relays: PoolRelayInput,
+  filters: Filter[],
+  carried?: Map<string, number>,
+): Observable<GroupReqMessage> {
   return defer(() => {
-    const received: Received = { lastAt: new Map(), settled: new Set() };
+    // 持ち越した記録のあるリレーは、前の購読で EOSE まで受けている
+    const received: Received = { lastAt: carried ?? new Map(), settled: new Set(carried?.keys()) };
     return paused$.pipe(
       distinctUntilChanged(),
       switchMap((paused) =>
@@ -582,6 +614,10 @@ function liveReq(relays: PoolRelayInput, filters: Filter[]): Observable<GroupReq
       tap((message) => {
         if (message.type === "EVENT") recordReceived(received.lastAt, message.from, message.event.created_at);
         else if (message.type === "EOSE") received.settled.add(message.from);
+      }),
+      finalize(() => {
+        if (carried === undefined) return;
+        for (const url of [...carried.keys()]) if (!received.settled.has(url)) carried.delete(url);
       }),
     );
   });
@@ -604,10 +640,14 @@ export function subscribe(filters: Filter | Filter[]): Observable<"EOSE"> {
 
 /**
  * 指定リレーへ REQ を張ったままにする（カラムごとの購読）。受けたイベントは EventStore へ入れる。
- * 戻り値はリレーごとの EOSE を流す（購読をやめると CLOSE を送る）。
+ * 戻り値はリレーごとの EOSE を流す（購読をやめると CLOSE を送る）。received は subscribeProgress と同じ（#1114）
  */
-export function subscribeTo(relays: readonly string[], filters: Filter[]): Observable<"EOSE"> {
-  return subscribeProgress(relays, filters).pipe(
+export function subscribeTo(
+  relays: readonly string[],
+  filters: Filter[],
+  received?: Map<string, number>,
+): Observable<"EOSE"> {
+  return subscribeProgress(relays, filters, received).pipe(
     filter((progress) => progress.type === "EOSE"),
     map(() => "EOSE" as const),
   );
@@ -623,9 +663,16 @@ export type RelayProgress =
   | { type: "EVENT"; from: string; createdAt: number }
   | { type: "EOSE"; from: string };
 
-/** subscribeTo と同じ購読で、REQ の送信・受信・EOSE をどのリレーからかと一緒に流す（#955） */
-export function subscribeProgress(relays: readonly string[], filters: Filter[]): Observable<RelayProgress> {
-  return liveReq([...relays], filters).pipe(
+/**
+ * subscribeTo と同じ購読で、REQ の送信・受信・EOSE をどのリレーからかと一緒に流す（#955）。
+ * [#1114] received を渡すと、そこへリレーごとの最終受信を書き、次に同じ REQ を張るときの since 差分に使う（liveReq）
+ */
+export function subscribeProgress(
+  relays: readonly string[],
+  filters: Filter[],
+  received?: Map<string, number>,
+): Observable<RelayProgress> {
+  return liveReq([...relays], filters, received).pipe(
     tap((message) => {
       if (message.type === "EVENT") addVerified(message.event, message.from);
     }),

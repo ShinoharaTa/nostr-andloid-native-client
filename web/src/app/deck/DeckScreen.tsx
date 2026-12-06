@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { ColumnLive } from "../../features/deck/columnLive";
 import { ColumnMenu, DeckColumn } from "../../features/deck/DeckColumn";
 import { KbColumn } from "../../features/keyboard/KbList";
 import { useT } from "../../i18n";
@@ -20,6 +21,8 @@ const FLIP_DURATION_MS = 280;
  * Compact/Rail = タブ列 + 1 カラムずつ止まる横ページャ（カラムヘッダ無し）、
  * Expanded = カラムを横に並べて末尾にカラム追加（[#661] 3 カラム入る幅からだけ）。
  * 3 モードとも同じ strip 要素にカラムを並べるので、モードを切り替えてもカラム（購読・仮想リスト）を作り直さない。
+ * [#1114] 1 カラムずつ見せるモード（Compact/Rail）では、表示中のカラムとその両隣だけ購読を動かす（ColumnLive）。
+ * 離れたカラムは描画を残したまま購読を止め、近づいたら張り直す。Expanded は今までどおり全カラムを動かす。
  */
 export function DeckScreen() {
   const t = useT();
@@ -36,6 +39,8 @@ export function DeckScreen() {
   const programmaticTarget = useRef<number | null>(null);
   const programmaticTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const frame = useRef<number | null>(null);
+  /** [#1114] マウント時の寄せ（下の #938 のホーム・jump）が済んだ。済むまでの visibleColumnId は前に見ていたカラムのまま */
+  const placed = useRef(false);
   /** [#336][#540] 並べ替え FLIP。前回コミット時点の並び・左端位置（次の並べ替えの「旧」として使う） */
   const flipOrder = useRef<string[] | null>(null);
   const flipLefts = useRef(new Map<string, number>());
@@ -98,6 +103,7 @@ export function DeckScreen() {
   // マウント時だけ（カラムの増減・モード切替では動かさない）。下のモード切替より先に visibleColumnId を決める
   // biome-ignore lint/correctness/useExhaustiveDependencies: マウント時の 1 回だけが目的
   useLayoutEffect(() => {
+    placed.current = true;
     const strip = stripRef.current;
     const s = useDeck.getState();
     if (mode === "expanded" || s.jumpTarget !== null || !strip || s.columns.length === 0) return;
@@ -192,6 +198,15 @@ export function DeckScreen() {
 
   const activeId = visibleColumnId ?? columns[0]?.id ?? null;
   const active = columns.find((c) => c.id === activeId);
+  // [#1114] 購読を動かすカラム: 1 カラム表示では表示中のカラムとその両隣だけ。
+  // マウント直後の描画は、これから寄せる先（jump 要求があればそのカラム、無ければホーム。#938）で決める
+  // （前に見ていたカラムの近くを張って、すぐ閉じることになるため）。表示中のカラムが分からないとき（-1）は止めない
+  const liveCenterId = placed.current
+    ? activeId
+    : (jumpTarget ?? columns[homeColumnIndex(columns)]?.id ?? null);
+  const liveCenter = columns.findIndex((c) => c.id === liveCenterId);
+  const isLive = (index: number) =>
+    mode === "expanded" || liveCenter < 0 || Math.abs(index - liveCenter) <= 1;
   const openAddColumn = () => useDeck.getState().setShowAddColumn(true);
 
   return (
@@ -207,7 +222,7 @@ export function DeckScreen() {
         />
       )}
       <div ref={stripRef} className={styles.strip} onScroll={onScroll}>
-        {columns.map((c) => (
+        {columns.map((c, index) => (
           <section
             key={c.id}
             ref={(el) => {
@@ -222,9 +237,11 @@ export function DeckScreen() {
             data-width={widths[c.id] ?? "M"}
             aria-label={columnLabel(c)}
           >
-            <KbColumn id={c.id}>
-              <DeckColumn spec={c} showHeader={mode === "expanded"} />
-            </KbColumn>
+            <ColumnLive.Provider value={isLive(index)}>
+              <KbColumn id={c.id}>
+                <DeckColumn spec={c} showHeader={mode === "expanded"} />
+              </KbColumn>
+            </ColumnLive.Provider>
           </section>
         ))}
         {mode === "expanded" && (
