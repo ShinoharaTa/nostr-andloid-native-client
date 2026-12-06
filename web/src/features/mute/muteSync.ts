@@ -6,7 +6,7 @@ import { readRelays, requestOnce, subscribe, writeRelays } from "../../nostr/poo
 import { PublishError, type PublishFailure, publishEvent } from "../../nostr/publish";
 import type { Signer } from "../../nostr/signer";
 import { eventStore } from "../../nostr/store";
-import { currentSigner, useSession } from "../../signer/session";
+import { currentSigner, onSignerChange, useSession } from "../../signer/session";
 import { loadPendingBlocks, retryPendingBlocks } from "./block";
 import {
   buildMuteListTemplate,
@@ -60,6 +60,8 @@ export function signerCanPrivateMute(signer: Signer | null): boolean {
  * 自分の kind:10000 を購読し、最新版（DB から戻した分・後から届いた分・発行した分）を解析してストアへ入れる。
  * 最初の EOSE（または 8 秒）までに届かなければ「まだ無い」（空のリスト）とする。
  * onLoaded は最初にストアへ入れた後に 1 回だけ呼ぶ。
+ * [#1118] 署名者が変わったら（パスキー保護中のアカウントの解錠など）同じ版を読み直す。起動時は未解錠で
+ * 署名者が無く、非公開部分がロック中のまま（非公開のミュート・ミュートワードが効かない）になるため。
  */
 export function followOwnMuteList(me: string, onLoaded?: () => void): Subscription {
   const subscription = new Subscription();
@@ -75,7 +77,8 @@ export function followOwnMuteList(me: string, onLoaded?: () => void): Subscripti
     if (id === shown) return;
     shown = id;
     const current = ++seq;
-    void readMuteList(latest ?? null, currentSigner()).then((list) => {
+    // 利用者の操作ではないので background（パスキーが未解錠でも、案内を積み続けない）
+    void readMuteList(latest ?? null, currentSigner({ background: true })).then((list) => {
       if (current !== seq || subscription.closed) return;
       setMuteList(list);
       if (!loaded) {
@@ -98,6 +101,14 @@ export function followOwnMuteList(me: string, onLoaded?: () => void): Subscripti
   );
   subscription.add(subscribe({ kinds: [10000], authors: [me], limit: 1 }).subscribe(settle));
   subscription.add(timer(LOADING_TIMEOUT_MS).subscribe(settle));
+  subscription.add(
+    onSignerChange(() => {
+      // ログアウト・切り替えは startMuteList が購読ごと張り替える。ここは同じアカウントの読み直しだけ
+      if (useSession.getState().pubkey !== me) return;
+      shown = undefined;
+      show();
+    }),
+  );
   return subscription;
 }
 
