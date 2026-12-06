@@ -85,14 +85,17 @@ it("カスタム額（数字だけ）がプリセットより優先。投稿へ�
   await user.click(within(dialog).getByRole("button", { name: "⚡ 210" }));
 
   await waitFor(() => expect(requestZapInvoice).toHaveBeenCalledTimes(1));
-  expect(requestZapInvoice).toHaveBeenCalledWith({
-    recipient: RECIPIENT,
-    lud16: "alice@example.com",
-    amountSats: 210,
-    comment: "ありがとう",
-    eventId: NOTE_ID,
-    targetKind: 1,
-  });
+  expect(requestZapInvoice).toHaveBeenCalledWith(
+    {
+      recipient: RECIPIENT,
+      lud16: "alice@example.com",
+      amountSats: 210,
+      comment: "ありがとう",
+      eventId: NOTE_ID,
+      targetKind: 1,
+    },
+    expect.any(Function),
+  );
 });
 
 it("window.webln があれば enable → sendPayment(pr)、成功でトーストを出して閉じる", async () => {
@@ -142,6 +145,7 @@ it("ウォレットが無ければ QR・「外部ウォレットで開く」・�
   expect(await within(dialog).findByRole("img", { name: "Zap の invoice（100 sats）" })).toBeInTheDocument();
   expect(requestZapInvoice).toHaveBeenCalledWith(
     expect.objectContaining({ amountSats: 100, eventId: undefined, targetKind: undefined }),
+    expect.any(Function),
   );
   expect(within(dialog).getByRole("link", { name: "外部ウォレットで開く" })).toHaveAttribute(
     "href",
@@ -217,6 +221,48 @@ describe("失敗", () => {
     expect(within(dialog).getByRole("button", { name: "⚡ 100" })).toBeEnabled();
     expect(within(dialog).queryByRole("img")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("[#1099] 請求書の額が違う・額が範囲外のときは、その理由を出す（ウォレットへは渡さない）", async () => {
+    const user = userEvent.setup();
+    const webln = installWebln();
+    const payWithWallet = vi.fn(async () => {});
+    vi.mocked(requestZapInvoice).mockImplementation(async (_req, onFailure) => {
+      onFailure?.({ reason: "amount_mismatch" });
+      return null;
+    });
+    render(
+      <ZapDialog
+        recipient={RECIPIENT}
+        recipientName="アリス"
+        lud16="alice@example.com"
+        payWithWallet={payWithWallet}
+        onClose={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "⚡ Zap" });
+
+    await user.click(within(dialog).getByRole("button", { name: "⚡ 100" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "請求書の金額が指定した金額と違うため、支払いを中止しました。",
+    );
+    // 確認ダイアログも QR も出さない（払う経路へ進まない）
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByText(t("nwc_pay_confirm_title"))).toBeNull();
+    expect(within(dialog).queryByRole("img")).toBeNull();
+    expect(payWithWallet).not.toHaveBeenCalled();
+    expect(webln.sendPayment).not.toHaveBeenCalled();
+
+    vi.mocked(requestZapInvoice).mockImplementation(async (_req, onFailure) => {
+      onFailure?.({ reason: "out_of_range", minSats: 500, maxSats: 1000 });
+      return null;
+    });
+    await user.click(within(dialog).getByRole("button", { name: "⚡ 100" }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "この相手に送れる金額は 500〜1000 sats です。",
+      ),
+    );
   });
 
   it("WebLN が拒否したらエラーを出して QR・リンク・コピーに切り替える", async () => {

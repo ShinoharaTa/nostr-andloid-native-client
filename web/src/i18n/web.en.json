@@ -384,6 +384,8 @@
   "web_zap_other_wallets_hint": "Pick a wallet you have installed (others won’t open).",
   "web_zap_qr_title": "Scan this with a wallet on your phone",
   "web_zap_qr_enlarge": "Show larger QR",
+  "web_zap_invoice_amount_mismatch": "The invoice amount doesn’t match the amount you chose, so the payment was cancelled.",
+  "web_zap_amount_out_of_range": "This recipient accepts %1$d–%2$d sats.",
   "web_reaction_emoji_enlarge": "Enlarge %1$s",
   "web_reaction_emoji_add": "Add to emoji list",
   "web_reaction_emoji_adding": "Adding…",
