@@ -275,7 +275,25 @@ class MainActivity : ComponentActivity() {
  * （= 一時的な失敗で圧縮を無駄に諦めない）。
  */
 internal object ProxyFallbackInterceptor : Interceptor {
-    override suspend fun intercept(chain: Interceptor.Chain): ImageResult = load(chain)
+    /** [#1088] 取れないと分かった URL。しばらく取りに行かない。 */
+    private val failures = app.nostrdeck.ui.ImageFetchFailures()
+
+    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        val key = chain.request.data as? String
+        if (key != null && synchronized(failures) { failures.recentlyFailed(key, System.currentTimeMillis()) }) {
+            return ErrorResult(null, chain.request, ImageSkipped("recently failed"))
+        }
+        val result = try {
+            load(chain)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            rememberFailure(key, t)
+            throw t
+        }
+        if (result is ErrorResult) rememberFailure(key, result.throwable)
+        return result
+    }
 
     private suspend fun load(chain: Interceptor.Chain): ImageResult {
         val data = chain.request.data
@@ -330,6 +348,15 @@ internal object ProxyFallbackInterceptor : Interceptor {
             ).any { cache -> runCatching { cache.openSnapshot(url)?.use { true } ?: false }.getOrDefault(false) }
         }
 
+    private fun rememberFailure(key: String?, cause: Throwable) {
+        if (key == null || cause is CancellationException) return
+        val definitive = when {
+            cause is ImageSkipped -> cause.message != "recently failed"   // 期限を延ばさない
+            else -> app.nostrdeck.ui.ImageFetchFailures.isDefinitive(httpStatusOf(cause), io = isIoFailure(cause))
+        }
+        if (definitive) synchronized(failures) { failures.record(key, System.currentTimeMillis()) }
+    }
+
     private fun httpStatusOf(cause: Throwable?): Int? {
         var e: Throwable? = cause
         var depth = 0
@@ -341,6 +368,17 @@ internal object ProxyFallbackInterceptor : Interceptor {
         return null
     }
 
+    private fun isIoFailure(cause: Throwable?): Boolean {
+        var e: Throwable? = cause
+        var depth = 0
+        while (e != null && depth < 8) {
+            if (e is java.io.IOException) return true
+            e = e.cause
+            depth++
+        }
+        return false
+    }
+
     /** 失敗原因が「プロキシによる恒久的な拒否」(HTTP 400/403)かどうか。 */
     private fun isPolicyBlock(cause: Throwable?): Boolean {
         val code = httpStatusOf(cause)
@@ -348,7 +386,7 @@ internal object ProxyFallbackInterceptor : Interceptor {
     }
 }
 
-/** [#1088] 取りに行かずに失敗として返した（元のサイズが大きすぎる）。 */
+/** [#1088] 取りに行かずに失敗として返した（しばらく前に取れなかった・元のサイズが大きすぎる）。 */
 internal class ImageSkipped(message: String) : RuntimeException(message)
 
 /**
