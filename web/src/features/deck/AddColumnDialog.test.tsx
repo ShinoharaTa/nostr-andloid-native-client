@@ -155,7 +155,7 @@ it("グローバル: 読むリレーのチェック一覧 + 任意の URL 追加
   expect(screen.getByRole("checkbox", { name: "wss://b.example" })).not.toBeChecked();
 
   await user.click(screen.getByRole("checkbox", { name: "wss://a.example" }));
-  expect(screen.getByText("1 件のリレーへ配信")).toBeInTheDocument();
+  expect(screen.getByText("1 件のリレーから取得")).toBeInTheDocument();
 
   const addRelayButton = screen.getByRole("button", { name: "配信先リレーを追加" });
   expect(addRelayButton).toBeDisabled();
@@ -163,7 +163,7 @@ it("グローバル: 読むリレーのチェック一覧 + 任意の URL 追加
   expect(addRelayButton).toBeEnabled();
   await user.click(addRelayButton);
   expect(screen.getByRole("checkbox", { name: "wss://c.example" })).toBeChecked();
-  expect(screen.getByText("2 件のリレーへ配信")).toBeInTheDocument();
+  expect(screen.getByText("2 件のリレーから取得")).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "追加" }));
   const added = useDeck.getState().columns.at(-1);
