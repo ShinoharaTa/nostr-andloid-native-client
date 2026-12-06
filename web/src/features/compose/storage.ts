@@ -137,20 +137,46 @@ export function dropOtherDrafts(me: string | null): void {
 }
 
 /**
+ * [#1138] 公開鍵を入れる前の古いキーの下書き・連投の下書きを、me の下書きとして引き継ぐ（me の下書きがまだ無いときだけ）。
+ * 呼ぶのは、起動時にログインが復元されたときだけ。古いキーの下書きは、更新前のアプリがこのログイン中のアカウントに
+ * 見せていたものなので、引き継いでも新しく見えるものは無い。引き継がないと、更新しただけで書きかけが消える。
+ * 古いキーそのものは [dropOtherDrafts] が消す
+ */
+export function adoptLegacyDrafts(me: string): void {
+  try {
+    for (const [legacy, own] of [
+      [DRAFT_KEY, draftKey(me)],
+      [THREAD_DRAFT_KEY, threadDraftKey(me)],
+    ] as const) {
+      const raw = localStorage.getItem(legacy);
+      if (raw !== null && localStorage.getItem(own) === null) localStorage.setItem(own, raw);
+    }
+  } catch {
+    // 移せない環境は何もしない
+  }
+}
+
+/**
  * [#1138] 下書きをログイン中のアカウントの分だけにする。ログアウト・アカウントの切り替えで、前のアカウントの下書きを消す
  * （Web は共用 PC のブラウザを想定する。DM・ウォレット接続 #537 と同じ扱い）。ログインしたとき（起動時の復元も）には、
- * ほかのアカウントの消し残しと古いキーの下書きを消す。起動時の復元に失敗して未ログインになったときは消さない
+ * ほかのアカウントの消し残しと古いキーの下書きを消す（起動時の復元でログインしたときだけ、古いキーの下書きを先に引き継ぐ。
+ * [adoptLegacyDrafts]）。起動時の復元に失敗して未ログインになったときは消さない
  * （拡張機能がまだ読めなかっただけ、ということがある。同じアカウントでログインし直せば残っている）。
  * 戻り値は止める関数
  */
 export function startComposeDrafts(): () => void {
   const signedIn = (s: { status: string; pubkey: string | null }) => (s.status === "in" ? s.pubkey : null);
   const now = signedIn(useSession.getState());
-  if (now !== null) dropOtherDrafts(now);
+  if (now !== null) {
+    adoptLegacyDrafts(now);
+    dropOtherDrafts(now);
+  }
   return useSession.subscribe((state, prev) => {
     const me = signedIn(state);
     const before = signedIn(prev);
     if (me === before) return;
+    // 起動時の復元でログインした → 古いキーの下書きを引き継ぐ（自分でログインし直したときは引き継がない）
+    if (me !== null && prev.status === "loading") adoptLegacyDrafts(me);
     // ログイン・切り替え → 自分の分だけ残す。ログアウト → 全部消す
     dropOtherDrafts(me);
   });

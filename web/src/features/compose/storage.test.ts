@@ -161,6 +161,45 @@ it("[#1138] startComposeDrafts: 始めた時点でログイン済みなら、そ
   stop();
 });
 
+it("[#1138] 更新後の最初の起動: ログインが復元されたら、古いキーの下書きをそのアカウントに引き継ぐ", () => {
+  localStorage.setItem(DRAFT_KEY, "更新前の書きかけ");
+  localStorage.setItem(THREAD_DRAFT_KEY, JSON.stringify({ edit: 1, segs: ["更新前の連投"] }));
+  useSession.setState({ status: "loading", method: null, pubkey: null });
+  const stop = startComposeDrafts();
+  useSession.setState({ status: "in", method: "nip07", pubkey: A });
+  expect(loadDraft(A)).toBe("更新前の書きかけ");
+  expect(loadThreadDraft(A)).toEqual({ segs: ["更新前の連投"], edit: 1 });
+  // 古いキーは残さない（次に別のアカウントで入ったときに引き継がせない）
+  expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  expect(localStorage.getItem(THREAD_DRAFT_KEY)).toBeNull();
+  stop();
+});
+
+it("[#1138] 始めた時点でログイン済みでも、古いキーの下書きを引き継ぐ。すでに自分の下書きがあれば上書きしない", () => {
+  localStorage.setItem(DRAFT_KEY, "更新前の書きかけ");
+  useSession.setState({ status: "in", method: "nip07", pubkey: A });
+  let stop = startComposeDrafts();
+  expect(loadDraft(A)).toBe("更新前の書きかけ");
+  stop();
+
+  saveDraft(A, "新しい書きかけ");
+  localStorage.setItem(DRAFT_KEY, "古いキーの残り");
+  stop = startComposeDrafts();
+  expect(loadDraft(A)).toBe("新しい書きかけ");
+  expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  stop();
+});
+
+it("[#1138] 自分でログインしたとき（未ログイン → ログイン）は、古いキーの下書きを引き継がない", () => {
+  localStorage.setItem(DRAFT_KEY, "誰のものか分からない書きかけ");
+  useSession.setState({ status: "out", method: null, pubkey: null });
+  const stop = startComposeDrafts();
+  useSession.setState({ status: "in", method: "nip07", pubkey: B });
+  expect(loadDraft(B)).toBe("");
+  expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  stop();
+});
+
 it("使用履歴: 新しい順、500 件まで、壊れていれば空", () => {
   recordHashtags("#a #b", 1);
   recordHashtags("#a", 2);
