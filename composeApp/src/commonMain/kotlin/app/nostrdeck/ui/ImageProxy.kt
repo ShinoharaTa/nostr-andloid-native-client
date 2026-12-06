@@ -90,6 +90,28 @@ object ImageProxy {
         blockedHosts = blockedHosts + h  // copy-on-write
     }
 
+    /** [#1088] 「小さく出す画像」とみなす表示の大きさ（px。長い辺）。アイコン・カスタム絵文字・リンクカードの絵。 */
+    const val SMALL_TARGET_MAX_PX = 512
+
+    /** [#1088] 小さく出す画像を元 URL から直接取るときの、元のサイズの上限（バイト）。 */
+    const val SMALL_ORIGIN_MAX_BYTES = 1_000_000L
+
+    /**
+     * [#1088] 表示の大きさ（px。決まっていない辺は null）が「小さく出す画像」か。
+     * 両方とも決まっていなければ（元の大きさのまま出す）小さいとはみなさない。
+     */
+    fun isSmallTarget(widthPx: Int?, heightPx: Int?): Boolean {
+        val edge = listOfNotNull(widthPx, heightPx).maxOrNull() ?: return false
+        return edge <= SMALL_TARGET_MAX_PX
+    }
+
+    /**
+     * [#1088] 小さく出す画像を元 URL から直接取るのをやめるか（[contentLength] は元のサイズ。分からなければ null）。
+     * プロキシに拒否されたホストの画像は縮められないので、40dp のアイコンに数 MB の原寸を取ることがあった。
+     * サイズが分からないものは今までどおり取る。
+     */
+    fun originTooLarge(contentLength: Long?): Boolean = contentLength != null && contentLength > SMALL_ORIGIN_MAX_BYTES
+
     /** URL からホスト部（小文字）を取り出す。`scheme://host[:port]/...` 前提。失敗時 null。 */
     private fun hostOf(url: String): String? {
         val after = url.substringAfter("://", "")

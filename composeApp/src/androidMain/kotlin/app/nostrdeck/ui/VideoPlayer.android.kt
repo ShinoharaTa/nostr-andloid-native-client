@@ -1,7 +1,6 @@
 package app.nostrdeck.ui
 
 import androidx.annotation.OptIn
-import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -47,13 +46,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import app.nostrdeck.model.NetworkTier
 import app.nostrdeck.theme.DeckColors
 import coil3.compose.AsyncImage
 import app.nostrdeck.theme.DeckRadius
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * [#138] 同時再生を1本に抑える調停役。新しいプレイヤーが再生を始めたら
@@ -96,21 +94,20 @@ actual fun VideoPlayer(url: String, posterUrl: String?, blurhash: String?, modif
  * 無ければ1フレーム目を MediaMetadataRetriever で取得する
  * （HTTP range で必要部分のみ読む。Coil の VideoFrameDecoder は動画全体を
  * ダウンロードしてしまうため使わない）。取得失敗時は黒地 + ▶ のまま。
+ * [#1088] それでも動画 1 本で数 MB になることがあるので、取ったフレームは保存し、モバイル回線では取らない。
  */
 @Composable
 private fun VideoPoster(url: String, posterUrl: String?, blurhash: String?, onPlay: () -> Unit, modifier: Modifier) {
-    var poster by remember(url) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    // [#1088] 1 フレーム目は保存して使い回す（[VideoPosterCache]）。モバイル回線では取りに行かない
+    // （保存済みのものだけ出す。無ければ blurhash か黒地に ▶）。
+    val context = LocalContext.current.applicationContext
+    val repo = LocalRepository.current
+    val tier by (repo?.networkTierFlow()?.collectAsState() ?: remember { mutableStateOf(NetworkTier.UNMETERED) })
+    val metered = tier == NetworkTier.METERED || tier == NetworkTier.CONSTRAINED
+    var poster by remember(url) { mutableStateOf(VideoPosterCache.cached(url)) }
     if (posterUrl == null) {
-        LaunchedEffect(url) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val mmr = MediaMetadataRetriever()
-                    mmr.setDataSource(url, emptyMap())
-                    val frame = mmr.getFrameAtTime(0)
-                    mmr.release()
-                    frame?.let { poster = it.asImageBitmap() }
-                }
-            }
+        LaunchedEffect(url, metered) {
+            if (poster == null) poster = VideoPosterCache.load(context, url, allowNetwork = !metered)
         }
     }
     // [#140] imeta の blurhash があれば、ポスター/フレーム取得までの黒地の代わりに敷く。
