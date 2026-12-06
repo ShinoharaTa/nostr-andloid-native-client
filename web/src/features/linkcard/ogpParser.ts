@@ -17,8 +17,18 @@ export function isAmazonUrl(url: string): boolean {
   return /^https?:\/\/(www\.)?amazon\.[a-z.]+\//i.test(url) || /^https?:\/\/amzn\.(to|asia)\//i.test(url);
 }
 
-/** <meta charset="…"> と <meta http-equiv="Content-Type" content="…; charset=…"> の両方 */
-const META_CHARSET = /<meta\b[^>]*?\bcharset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)/i;
+/**
+ * <meta charset="…"> と <meta http-equiv="Content-Type" content="…; charset=…"> の両方。
+ * [#1121] 引用符の前後の空白は `\s*["']?\s*` と書くと、引用符が無いときに 2 つの \s* が同じ空白を取り合い、
+ * 一致しない入力（charset= に続く長い空白）で長さの 2 乗の時間がかかるので、取り合わない形で書く（通る入力は同じ）
+ */
+const META_CHARSET = /<meta\b[^>]*?\bcharset\s*=\s*(?:["']\s*)?([A-Za-z0-9_.:-]+)/i;
+/**
+ * [#1121] <meta charset> を探す範囲（先頭からのバイト数）。ページは他人の入力で、閉じない <meta の繰り返しは
+ * <meta ごとに末尾まで走査してやり直す（長さの 2 乗）ので、走査する長さに上限を置く。
+ * HTML 仕様の prescan は先頭の 1024 バイト。余裕を見て 8KB
+ */
+export const CHARSET_PRESCAN_BYTES = 8 * 1024;
 /** Content-Type ヘッダの charset */
 const HEADER_CHARSET = /;\s*charset\s*=\s*"?([^";\s]+)/i;
 
@@ -35,13 +45,13 @@ function decoderFor(label: string | undefined, fromMeta: boolean): TextDecoder |
 }
 
 /**
- * /api/og の応答本文を文字列にする。文字コードは <meta charset>（</head> まで）→ upstream の Content-Type の
- * charset → UTF-8 の順に決める（/api/og は文字コードを変換せずに返す）。
+ * /api/og の応答本文を文字列にする。文字コードは <meta charset>（</head> まで。先頭の CHARSET_PRESCAN_BYTES の中だけ）
+ * → upstream の Content-Type の charset → UTF-8 の順に決める（/api/og は文字コードを変換せずに返す）。
  */
 export function decodeHtml(body: ArrayBuffer, upstreamContentType: string | null): string {
   const bytes = new Uint8Array(body);
   // ASCII の範囲だけ読めればよいので 1 バイト = 1 文字で読む
-  const ascii = new TextDecoder("windows-1252").decode(bytes);
+  const ascii = new TextDecoder("windows-1252").decode(bytes.subarray(0, CHARSET_PRESCAN_BYTES));
   const headEnd = ascii.search(/<\/head\s*>/i);
   const head = headEnd < 0 ? ascii : ascii.slice(0, headEnd);
   const decoder =
@@ -62,14 +72,51 @@ function resolveImage(value: string | undefined, base: string): string | undefin
   }
 }
 
+const LANDING_ID = 'id="landingImage"';
+const SRC_OPEN = 'src="https:';
+const WORD_CHAR = /\w/;
+
+/**
+ * [#1121] id="landingImage" と同じタグにある src（https）の値。取り出す値は、元の正規表現
+ * `id="landingImage"[^>]*\bsrc="(https:[^"]+)"` と同じ: id の後ろ・次の > の手前で始まる src のうち、いちばん後ろのもの
+ * （値は閉じる引用符まで・https: の後ろに 1 文字以上）。
+ * 正規表現のままだと、閉じない id="landingImage" の繰り返しで、id ごとに末尾まで走査してやり直すので、長さの 2 乗の
+ * 時間がかかる（amazon.<任意のドメイン> も Amazon として扱うので、他人のページがここへ来る）。タグごとに 1 回だけ見る
+ */
+function landingImageSrc(html: string): string | undefined {
+  let id = html.indexOf(LANDING_ID);
+  while (id !== -1) {
+    const from = id + LANDING_ID.length;
+    const close = html.indexOf(">", from);
+    const tag = html.slice(from, close === -1 ? html.length : close);
+    // 後ろの src から順に見る（[^>]* が欲張りなので、元の正規表現もいちばん後ろから試す）
+    for (
+      let at = tag.lastIndexOf(SRC_OPEN);
+      at !== -1;
+      at = at === 0 ? -1 : tag.lastIndexOf(SRC_OPEN, at - 1)
+    ) {
+      const src = from + at;
+      // \b: src の前が単語の文字（data-src は可、xsrc は不可）なら属性名の途中
+      if (WORD_CHAR.test(html[src - 1])) continue;
+      const value = src + 'src="'.length;
+      const quote = html.indexOf('"', value + "https:".length);
+      if (quote > value + "https:".length) return html.slice(value, quote);
+    }
+    // > で閉じないまま末尾まで来たら、後ろの id も同じ範囲を見るだけなので一致しない
+    if (close === -1) return undefined;
+    id = html.indexOf(LANDING_ID, close + 1);
+  }
+  return undefined;
+}
+
 /**
  * Amazon は OG タグを載せないので、商品ページの画像フィールドから補う（ネイティブと同じ 3 つを順に）。
  * 画像の JSON はページ後半に来ることがあるので、文書ではなく本文全体を見る。
  */
-function amazonImage(html: string): string | undefined {
+export function amazonImage(html: string): string | undefined {
   return (
     /"hiRes"\s*:\s*"(https:[^"]+)"/.exec(html)?.[1] ??
-    /id="landingImage"[^>]*\bsrc="(https:[^"]+)"/.exec(html)?.[1] ??
+    landingImageSrc(html) ??
     /"large"\s*:\s*"(https:[^"]+)"/.exec(html)?.[1]
   );
 }
