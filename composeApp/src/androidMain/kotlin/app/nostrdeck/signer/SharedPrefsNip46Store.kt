@@ -18,7 +18,15 @@ import javax.crypto.spec.GCMParameterSpec
 class SharedPrefsNip46Store(private val appContext: Context) : Nip46Store {
     private fun prefs() = appContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
+    /**
+     * 保存する。Keystore が使えない端末では保存できないが、例外は投げない（接続の途中で呼ばれるので、投げると
+     * 署名者だけ切り替わった中途半端な状態になる）。保存できなかったセッションは、今回の起動のあいだだけ使える。
+     */
     override fun save(json: String) {
+        runCatching { saveEncrypted(json) }
+    }
+
+    private fun saveEncrypted(json: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, wrapKey())
         val ciphertext = cipher.doFinal(json.encodeToByteArray())
@@ -42,7 +50,7 @@ class SharedPrefsNip46Store(private val appContext: Context) : Nip46Store {
         }
         // 以前の版の平文。暗号化して置き直す（置き直せなくても、今回の起動ではそのまま使う）。
         val legacy = p.getString(KEY_LEGACY, null) ?: return null
-        runCatching { save(legacy) }
+        save(legacy)
         return legacy
     }
 
