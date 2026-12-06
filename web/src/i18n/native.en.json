@@ -468,7 +468,7 @@
   "relays_recs_loading": "Aggregating relay lists (NIP-65) of people you follow…",
   "relays_title": "Relays for reading & publishing (NIP-65 Inbox/Outbox)",
   "relayset_all": "None selected = fetch from all relays",
-  "relayset_count_fmt": "Publish to %1$d relays",
+  "relayset_count_fmt": "Fetch from %1$d relays",
   "relogin_confirm": "Continue",
   "relogin_text": "This switches the current login. Continuing clears locally cached data (timeline history, profiles, etc.). A local key cannot be recovered without its backup (nsec).",
   "relogin_title": "Log in again?",

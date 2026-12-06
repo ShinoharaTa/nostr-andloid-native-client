@@ -33,7 +33,7 @@ import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
 
 /**
- * グローバルカラムの配信先リレー選択（複数）。購読中リレーをチェックボックスで選び、
+ * グローバルカラムの取得元リレー選択（複数）。購読中リレーをチェックボックスで選び、
  * 任意の wss URL も自由入力で追加できる。未選択＝全リレー。
  * 選択が変わるたび [onChange] に現在の選択リストを通知する。
  */
