@@ -5414,7 +5414,7 @@ class EventRepository(
         if (e.createdAt < followsAt) return
         ownContacts = e   // [#475] 再発行でタグ・content を失わないよう版ごと持つ
         followsAt = e.createdAt
-        follows.value = e.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1] }
+        follows.value = ContactListEdit.follows(e.tags)   // [#1117] 同じ p が 2 回あっても 1 つに（一覧の key が重複して落ちる）
     }
 
     // ---- [#96/#97/#98] ソーシャルグラフ（任意 pubkey の kind:3 集計） ----
@@ -5435,7 +5435,7 @@ class EventRepository(
         if (e.pubkey in contactsInterest) {
             val prev = contactsByAuthor.value[e.pubkey]
             if (prev == null || prev.first < e.createdAt) {
-                val ps = e.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1] }
+                val ps = ContactListEdit.follows(e.tags)   // [#1117] 重複を除く（「フォロー中」一覧の key が重複して落ちる）
                 contactsByAuthor.value = contactsByAuthor.value + (e.pubkey to (e.createdAt to ps))
             }
         }

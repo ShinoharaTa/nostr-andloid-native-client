@@ -359,7 +359,8 @@ private fun ResultsPane(
                 ColumnStateView("search_screen" !in loaded, stringResource(Res.string.search_no_results), Modifier.fillMaxSize())
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(results, key = { it.event.id }) { note ->
+                    // [#1117] カラムと同じフィード（リポストの行もありうる）なので、key は repostId 込み。
+                    items(results, key = { noteRowKey(it) }) { note ->
                         NoteItem(
                             note,
                             onClick = { state.openThreadDetail(note.event.id) },
