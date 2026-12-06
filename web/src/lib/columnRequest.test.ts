@@ -155,13 +155,36 @@ describe("viewFor", () => {
     expect(view.predicate?.(note({ kind: 1 }))).toBe(true);
   });
 
-  it("ハッシュタグ: 表示は先頭のタグを小文字にして読み、REQ はタグをそのまま送る", () => {
+  it("[#1119] ハッシュタグ: 大文字まじりで作っても、REQ と表示は同じ小文字のタグになる", () => {
     const upper = build("HASHTAG", { text: "#Nostr" }, NONE, 1);
+    expect(upper.filter.hashtags).toEqual(["nostr"]);
     expect(viewFor(upper, ctx()).filters).toEqual([{ kinds: [1], "#t": ["nostr"] }]);
     expect(requestFor(upper, ctx())).toEqual({
       relays: RELAYS,
-      filters: [{ kinds: [1], "#t": ["Nostr"], limit: 100 }],
+      filters: [{ kinds: [1], "#t": ["nostr"], limit: 100 }],
     });
+  });
+
+  it("[#1119] 保存済みの大文字まじりのハッシュタグカラムも、REQ と表示は同じ小文字のタグになる", () => {
+    // 直す前に作ったカラム・ネイティブから同期したカラム（filter に入力のままのタグが入っている）
+    const saved: ColumnSpec = { ...hashtag, filter: { ...hashtag.filter, hashtags: ["Nostr"] } };
+    expect(requestFor(saved, ctx())?.filters).toEqual([{ kinds: [1], "#t": ["nostr"], limit: 100 }]);
+    expect(viewFor(saved, ctx()).filters).toEqual([{ kinds: [1], "#t": ["nostr"] }]);
+  });
+
+  it("[#1119] 保存済みの大文字まじりのキーワード・タグも、REQ と表示は同じ小文字のタグになる", () => {
+    const base = build("SEARCH", { text: "rally #wrc" }, NONE, 1);
+    const saved: ColumnSpec = { ...base, filter: { ...base.filter, hashtags: ["WRC"] } };
+    expect(requestFor(saved, ctx())?.filters).toEqual([
+      { kinds: [1], search: "rally", limit: 300 },
+      { kinds: [1], "#t": ["wrc"], limit: 300 },
+    ]);
+    const view = viewFor(saved, ctx());
+    expect(view.predicate?.(note({ content: "no match", tags: [["t", "wrc"]] }))).toBe(true);
+    // タグだけ（words なし）は toProtocol を通る
+    const tagsOnly: ColumnSpec = { ...base, filter: { ...base.filter, words: [], hashtags: ["A", "b"] } };
+    expect(requestFor(tagsOnly, ctx())?.filters).toEqual([{ kinds: [1], "#t": ["a", "b"], limit: 100 }]);
+    expect(viewFor(tagsOnly, ctx()).filters).toEqual([{ kinds: [1], "#t": ["a", "b"] }]);
   });
 
   it("タグだけのキーワード・タグ: 自分のリレーへ #t を 100 件、表示は全タグの OR", () => {
