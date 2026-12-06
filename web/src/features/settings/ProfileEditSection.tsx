@@ -102,6 +102,12 @@ function ProfileEditForm({ me }: { me: string }) {
     setUploading((u) => ({ ...u, [field]: true }));
     try {
       const processed = await processImage(file);
+      if (signal?.aborted) return;
+      // [#1106] 再エンコードできなかった画像は上げない（位置情報などの付いた元のファイルを公開しない）
+      if (processed === null) {
+        showToast(t("web_compose_image_unprocessable"));
+        return;
+      }
       const result = await uploadMedia(processed, uploadServers(mediaServer), signer, signal);
       if (signal?.aborted) return;
       if (result) edit({ [field]: result.url });

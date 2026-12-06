@@ -418,6 +418,34 @@ describe("デッキのルームカラム", () => {
     expect(fileInput.accept).toBe("image/*");
   });
 
+  it("[#1106] 再エンコードできない画像（jsdom には createImageBitmap が無い）は添付から外し、文言を出す", async () => {
+    const user = userEvent.setup();
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = () => "blob:test/1";
+    URL.revokeObjectURL = vi.fn();
+    try {
+      useChannels.setState({ channels: CHANNELS });
+      const [spec] = decodeDeckColumns(SYNCED) ?? [];
+      renderColumn(spec);
+      const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!fileInput) throw new Error("no file input");
+
+      await user.upload(fileInput, new File(["exif"], "photo.jpg", { type: "image/jpeg" }));
+
+      await waitFor(() =>
+        expect(useToast.getState().queue).toEqual([
+          "この画像は位置情報などを取り除けないため添付できません。",
+        ]),
+      );
+      expect(screen.queryByRole("img", { name: "添付画像" })).not.toBeInTheDocument();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test/1");
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
   it("[#859] 320px 以上なら添付はボタン 1 つのまま（画像・動画を選べる）", () => {
     stubComposerWidth(376);
     useChannels.setState({ channels: CHANNELS });

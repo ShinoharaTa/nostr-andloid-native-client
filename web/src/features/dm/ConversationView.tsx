@@ -1,6 +1,6 @@
 import { npubEncode } from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-tools/pure";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { DmMessageRow } from "../../db/schema";
 import { t, useT } from "../../i18n";
@@ -25,6 +25,7 @@ import {
   reprocessImages,
   UploadFailedError,
   uploadAttachments,
+  watchUnprocessable,
 } from "../compose/attachments";
 import {
   activeEmoji,
@@ -227,6 +228,16 @@ function Composer({
   const moveCursor = useRef(false);
   // まだ revoke していないプレビューの blob: URL（会話を離れたらまとめて revoke する）
   const previews = useRef(new Set<string>());
+  // [#1106] 再エンコードできなかった画像は添付から外して知らせる（位置情報などの付いた元のファイルは上げない）
+  const rejectUnprocessable = useCallback(
+    (target: Attachment) => {
+      URL.revokeObjectURL(target.preview);
+      previews.current.delete(target.preview);
+      setAttachments((list) => list.filter((a) => a.id !== target.id));
+      showToast(t("web_compose_image_unprocessable"));
+    },
+    [t],
+  );
   // 添付画像の解像度（ネイティブ ChannelRoomColumn の Composer と同じ既定「中」。DM4 / 挙動4.4）
   const [resolution, setResolution] = useState<ImageResolution>("mid");
   const compressionPrefs = useImageCompression((s) => s.prefs);
@@ -238,8 +249,10 @@ function Composer({
     const maxDim = maxDimFor(resolution, compressionPrefs);
     const list = attachmentsRef.current;
     if (!list.some((a) => a.kind === "image")) return;
-    setAttachments(reprocessImages(list, maxDim, compressionPrefs.quality));
-  }, [resolution, compressionPrefs]);
+    const next = reprocessImages(list, maxDim, compressionPrefs.quality);
+    setAttachments(next);
+    watchUnprocessable(next, rejectUnprocessable);
+  }, [resolution, compressionPrefs, rejectUnprocessable]);
 
   // 返信を選んだら入力欄へ（ネイティブ・ChatComposer と同じ #589）
   useEffect(() => {
@@ -296,6 +309,7 @@ function Composer({
     if (added.length === 0) return;
     for (const attachment of added) previews.current.add(attachment.preview);
     setAttachments((list) => [...list, ...added]);
+    watchUnprocessable(added, rejectUnprocessable);
   }
 
   function removeAttachment(target: Attachment) {
