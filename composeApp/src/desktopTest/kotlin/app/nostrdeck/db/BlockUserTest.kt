@@ -58,8 +58,12 @@ class BlockUserTest {
     ): EventRepository {
         SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(me) }))
         // リレーにつながない（offline）ので、ミュートリストの取り直しは届かず、保存できない。
-        // [#1090] 取り直しは誰も返事をしないまま打ち切りまで待つ。本番の 5 秒を待たないよう短くする。
-        val repo = EventRepository(db, scope, emptyList(), offline = true, ownRefetchTimeoutMs = refetchTimeoutMs)
+        // [#1090] 取り直しも、開発者の DM リレーを引くのも、誰も返事をしないまま上限まで待つ。
+        // 本番の 5 秒・2.5 秒を待たないよう短くする。
+        val repo = EventRepository(
+            db, scope, emptyList(), offline = true,
+            ownRefetchTimeoutMs = refetchTimeoutMs, dmRelaysFetchWaitMs = DM_RELAYS_WAIT_MS,
+        )
         repo.start()
         withTimeout(5_000) { repo.loggedInPubkey().first { it != null } }
         return repo
@@ -246,7 +250,7 @@ class BlockUserTest {
         try {
             val repo = openRepo(dbFile, scope, db)
             repo.blockUser(target)
-            // 開発者の DM リレーを引く間（オフラインなので最大 2.5 秒）待ってから積まれる
+            // 開発者の DM リレーを引く間（オフラインなので上限まで。本番は 2.5 秒、ここでは DM_RELAYS_WAIT_MS）待ってから積まれる
             val afterBlock = withTimeout(10_000) { while (developerWraps(db).isEmpty()) delay(100); developerWraps(db) }
             assertEquals(1, afterBlock.size)
             assertTrue(DeveloperNotice.FALLBACK_RELAY in afterBlock.single().second)
@@ -272,12 +276,15 @@ class BlockUserTest {
             SignerProvider.use(object : Signer by local {
                 override val capabilities: Set<SignerCap> = setOf(SignerCap.SIGN)
             })
-            val repo = EventRepository(db, scope, emptyList(), offline = true)
+            val repo = EventRepository(
+                db, scope, emptyList(), offline = true,
+                ownRefetchTimeoutMs = REFETCH_TIMEOUT_MS, dmRelaysFetchWaitMs = DM_RELAYS_WAIT_MS,
+            )
             repo.start()
             withTimeout(5_000) { repo.loggedInPubkey().first { it != null } }
             repo.blockUser(target)
             withTimeout(5_000) { repo.mutedUsersFlow().first { target in it } }   // ブロック自体はする
-            delay(3_500)   // 知らせを作るなら積まれている時間（DM リレーを引く 2.5 秒 ＋ 余裕）
+            delay(DM_RELAYS_WAIT_MS + 1_000)   // 知らせを作るなら積まれている時間（DM リレーを引く待ち ＋ 余裕 1 秒）
             assertTrue(developerWraps(db).isEmpty())
         } finally {
             scope.cancel()
@@ -287,6 +294,9 @@ class BlockUserTest {
     private companion object {
         /** [#1090] テストでの取り直しの打ち切り（本番は [app.nostrdeck.data.OwnRefetch.TIMEOUT_MS] = 5 秒）。 */
         const val REFETCH_TIMEOUT_MS = 200L
+
+        /** [#1090] テストでの DM リレーを引く待ち（本番は [EventRepository.DM_RELAYS_FETCH_WAIT_MS] = 2.5 秒）。 */
+        const val DM_RELAYS_WAIT_MS = 300L
 
         /** rc3 が書いた規約の版（[EventRepository.TERMS_VERSION] を #963 で上げる前）。 */
         const val RC3_TERMS_VERSION = "2026-10-30"

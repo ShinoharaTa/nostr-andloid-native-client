@@ -212,6 +212,11 @@ class EventRepository(
      */
     private val ownRefetchTimeoutMs: Long = OwnRefetch.TIMEOUT_MS,
     /**
+     * [#1090] 相手の DM リレー（kind:10050）を引くときに返事を待つ時間（[fetchDmRelaysFor]）。通常は [DM_RELAYS_FETCH_WAIT_MS]。
+     * テストは短くする: リレーにつながないテストでは返事が来ず、引くたびに上限まで待つ。
+     */
+    private val dmRelaysFetchWaitMs: Long = DM_RELAYS_FETCH_WAIT_MS,
+    /**
      * [#1040] 自分のリストの取り直し・プロフィールの解決で聞きに行くインデクサ。通常は [INDEXER_RELAYS]。
      * テストは空にする: 取り直しのあいだインデクサに一時接続が残り、そこへも発行が届く（発行先 = write ∪ 接続中）ので、
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
@@ -7337,7 +7342,7 @@ class EventRepository(
         subscribeTargeted(idxSub, indexerRelays.toSet(),
             Filter(kinds = listOf(10050), authors = listOf(pubkey), limit = 1))
         subscribeAll(broadSub, Filter(kinds = listOf(10050), authors = listOf(pubkey), limit = 1))
-        withTimeoutOrNull(2500) {
+        withTimeoutOrNull(dmRelaysFetchWaitMs) {
             while (dmRelaysByAuthor.value[pubkey].isNullOrEmpty()) delay(150)
         }
         // [#50] DMリレー問い合わせ用の一時 REQ／接続を後始末（リストに無いインデクサを常駐させない）。
@@ -7822,6 +7827,8 @@ class EventRepository(
 
         /** [#965] rc3 までの版が残した保存待ちのブロック（非公開で保存する。pubkey の改行区切り）の KV キー。 */
         const val MUTE_PENDING_LEGACY_KEY = "mute_pending_legacy"
+        /** 相手の DM リレー（kind:10050）を引くときに返事を待つ時間の既定（[dmRelaysFetchWaitMs]）。 */
+        const val DM_RELAYS_FETCH_WAIT_MS = 2_500L
         const val MODERATION_RETRY_FIRST_MS = 15_000L
         const val MODERATION_RETRY_INTERVAL_MS = 60_000L
         /** [#951] 開発者のリレーに届いていない通報（"id\t送る JSON" の改行区切り）の KV キー。[#961] もう使わず、起動時に消す。 */
