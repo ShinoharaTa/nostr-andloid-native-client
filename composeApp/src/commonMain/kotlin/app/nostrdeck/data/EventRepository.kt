@@ -219,6 +219,7 @@ class EventRepository(
     private val indexerRelays: List<String> = INDEXER_RELAYS,
     /**
      * [#1084] ヒントのリレーへの取得 REQ を開けておく時間（接続と返事を待つ）。通常は [HINT_FETCH_OPEN_MS]。
+     * [#1111] 固定投稿の取得（1 回取れば足りる REQ）を開けておく時間にも使う。
      * テストは短くする（用の済んだ一時接続が閉じるのを待つため）。
      */
     private val hintFetchOpenMs: Long = HINT_FETCH_OPEN_MS,
@@ -1755,7 +1756,14 @@ class EventRepository(
     private val outboxJobs = mutableMapOf<String, Job>()
 
     /** カラム除去/オフスクリーン時に CLOSE。 */
-    fun unsubscribeColumn(columnId: String) {
+    fun unsubscribeColumn(columnId: String) = closeColumn(columnId, zaps = true)
+
+    /**
+     * カラムの購読を閉じる。[zaps] = 表示中の投稿の Zap の受領の購読も閉じるか。
+     * プルリフレッシュ（閉じてすぐ張り直す）では閉じない: Zap の購読を張り直すのは画面側で、表示中の先頭の投稿と件数が
+     * 変わったときだけなので、ここで閉じると、新しい投稿が来ないカラムでは Zap の受領が届かなくなる。
+     */
+    private fun closeColumn(columnId: String, zaps: Boolean) {
         followingJobs.remove(columnId)?.cancel()
         notifJobs.remove(columnId)?.cancel()
         outboxJobs.remove(columnId)?.cancel()
@@ -1768,6 +1776,9 @@ class EventRepository(
         unsubscribeAll("$columnId~relaylist")
         unsubscribeAll("$columnId~relaylist2")
         unsubscribeAll("$columnId~follows")   // [#1036]
+        // [#1111] 表示中の投稿の Zap の受領の購読（[subscribeZaps] が `<columnId>_zaps` で張る）も閉じる。閉じる箇所が
+        // 無く、カラムごと・開いたスレッドごとに 1 本ずつ残って、再接続のたびに張り直されていた。
+        if (zaps) unsubscribeAll("${columnId}_zaps")
     }
 
     // ---- FOLLOWING（フォロー中）: 自分の kind:3 を authors にした購読/読み出し ----
@@ -1836,7 +1847,7 @@ class EventRepository(
 
     /** [#772] ステータスカラムのプルリフレッシュ（REQ を張り直す）。 */
     fun refreshStatuses(columnId: String) {
-        unsubscribeColumn(columnId)
+        closeColumn(columnId, zaps = false)
         subscribeStatuses(columnId)
     }
 
@@ -1888,14 +1899,14 @@ class EventRepository(
      * 再購読で columnLoadedState もロード中に戻り、DB Flow 経由でタイムラインが再構成される。
      */
     fun refreshColumn(columnId: String, filter: ReqFilter) {
-        unsubscribeColumn(columnId)
+        closeColumn(columnId, zaps = false)
         subscribeColumn(columnId, filter)
     }
 
     /** [#53] フォロー中カラムのプルリフレッシュ。本体＋混ぜ込む自分宛通知の REQ を張り直す。 */
     fun refreshFollowing(columnId: String) {
-        unsubscribeColumn(columnId)
-        unsubscribeColumn("home_notif")
+        closeColumn(columnId, zaps = false)
+        closeColumn("home_notif", zaps = false)
         subscribeFollowing(columnId)
         subscribeNotifications("home_notif")
     }
@@ -2867,7 +2878,7 @@ class EventRepository(
     fun subscribeProfileSearch(subId: String, query: String) {
         val q0 = query.trim()
         if (q0.isEmpty()) return
-        unsubscribeColumn(subId)
+        closeColumn(subId, zaps = false)
         openColumns.add(subId)
         subscribeTargeted(
             subId, SEARCH_RELAYS.toSet(),
@@ -5407,7 +5418,12 @@ class EventRepository(
         pinsAtByAuthor[e.pubkey] = e.createdAt
         val ids = e.tags.filter { it.size >= 2 && it[0] == "e" }.map { it[1] }.distinct()
         pinsByAuthor.value = pinsByAuthor.value + (e.pubkey to ids)
-        if (ids.isNotEmpty()) subscribeAll("pinitems_${e.pubkey.take(8)}", Filter(ids = ids, limit = ids.size))
+        if (ids.isNotEmpty()) {
+            // [#1111] 固定投稿の中身は 1 回取れば足りる。取り終えたら閉じる（開いたプロフィールの数だけ残さない）。
+            val subId = "pinitems_${e.pubkey.take(8)}"
+            subscribeAll(subId, Filter(ids = ids, limit = ids.size))
+            scheduleTransientCleanup(subId, delayMs = hintFetchOpenMs)
+        }
         if (e.pubkey == myPubkey) {   // 自分の分は編集用リストにも反映（other/content を温存）。
             pinnedList.at = e.createdAt
             pinnedList.content = e.content
@@ -5472,7 +5488,12 @@ class EventRepository(
     /** 指定ユーザーの固定投稿を購読し、固定 note を追加順で返す（ProfileColumn 上部用）。 */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun pinnedNotesFor(pubkey: String): Flow<List<NoteUi>> {
-        subscribeAll("pins_${pubkey.take(8)}", Filter(kinds = listOf(10001), authors = listOf(pubkey), limit = 1))
+        // [#1111] 固定投稿の一覧（kind:10001）は置き換え可能な 1 件。取り終えたら閉じる。張ったままだと、開いた
+        // プロフィールの数だけ購読が残り、再接続のたびに全読み込みリレーへ張り直される（閉じるのはアカウント削除のときだけだった）。
+        // 自分の固定投稿の変化は、別の購読（pinnedlist）が拾う。
+        val subId = "pins_${pubkey.take(8)}"
+        subscribeAll(subId, Filter(kinds = listOf(10001), authors = listOf(pubkey), limit = 1))
+        scheduleTransientCleanup(subId, delayMs = hintFetchOpenMs)
         return pinsByAuthor.map { it[pubkey] ?: emptyList() }.distinctUntilChanged()
             .flatMapLatest { notesByIds(it) }.flowOn(Dispatchers.Default)
     }
