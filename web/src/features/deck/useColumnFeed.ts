@@ -7,6 +7,7 @@ import { useT } from "../../i18n";
 import {
   type Ctx,
   followsFilterFor,
+  isSearchColumn,
   LOADING_TIMEOUT_MS,
   mixViewsFor,
   OLDER_TIMEOUT_MS,
@@ -58,7 +59,7 @@ export type ColumnFeed = {
   loadingOlder: boolean;
   /**
    * 続きを取りに行く。リレーごとに遡るカラム（#955 pagedFilterFor）は、下限の近くのリレーへそれぞれの境界から。
-   * それ以外は、いま出ている最古より古いものを 1 回だけ
+   * それ以外は、いま出ている最古より古いものを 1 回だけ（[#1136] 検索カラムは、このカラムの REQ で受けた最古から）
    */
   loadOlder(): void;
   /** REQ を張り直す */
@@ -78,6 +79,9 @@ function reactionTargetOf(reaction: NostrEvent): EventPointer | null {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
+
+/** [#1136] 検索カラムが、自分の REQ（plan）で受け取った最古の時刻（まだ何も受けていなければ null） */
+type OwnReceived = { plan: RequestPlan; oldest: number | null };
 
 /**
  * 1 カラムの購読と表示。カラムの REQ を張ったままにし（アンマウントで CLOSE）、EventStore から条件に合う投稿を読む。
@@ -105,7 +109,7 @@ export function useColumnFeed(
   const followKey = follows?.join(",");
   const paging = options.paging !== false;
   // biome-ignore lint/correctness/useExhaustiveDependencies: spec と follows は中身のキー（id・filterKey・followKey）で比べる
-  const { plan, view, paged, followsReq } = useMemo(() => {
+  const { plan, view, paged, followsReq, ownFloor } = useMemo(() => {
     const ctx: Ctx = { me, follows, relays };
     const plan = requestFor(spec, ctx);
     return {
@@ -113,6 +117,8 @@ export function useColumnFeed(
       view: viewFor(spec, ctx),
       paged: paging ? pagedFilterFor(spec, plan) : null,
       followsReq: followsFilterFor(spec, ctx),
+      // [#1136] 検索カラムは、このカラムの REQ で受け取った最古の時刻を下限と遡りの起点にする（遡らない一覧は掛けない）
+      ownFloor: paging && isSearchColumn(spec),
     };
   }, [spec.id, filterKey, me, followKey, relays, paging]);
 
@@ -123,6 +129,18 @@ export function useColumnFeed(
   // REQ（plan）が変わったら数え直す。refresh() の張り直しでは引き継ぐ（遡って取った分は手元に残っている）
   const coverage = useRef<{ plan: RequestPlan; coverage: TimelineCoverage } | null>(null);
   const [floor, setFloor] = useState<number | null>(null);
+  // [#1136] 検索カラム（ownFloor）が、このカラムの REQ（検索リレーへの購読と、遡りの要求）で受け取った最古の時刻。
+  // 表示は「ストアの kind:1 全部のうち語に当たるもの」なので、ほかの経路（別のカラム・スレッド・引用元の取得）で
+  // 入った古い投稿も当たる。それを並べると、遡りがその投稿の時刻から始まり、間の検索結果を取りに行かない。
+  // これより古い投稿は並べず（floor に入れる）、遡りはここを until にする。まだ何も受けていなければ null（下限なし）。
+  // REQ（plan）が変わったら数え直す。refresh() の張り直しでは引き継ぐ
+  const received = useRef<OwnReceived | null>(null);
+  const noteReceived = useCallback((own: OwnReceived, createdAt: number) => {
+    if (own.oldest !== null && own.oldest <= createdAt) return;
+    own.oldest = createdAt;
+    // REQ が変わって数え直した後に届いた前の REQ の返事で、下限を動かさない
+    if (received.current === own) setFloor(createdAt);
+  }, []);
 
   const [epoch, setEpoch] = useState(0);
   const [loading, setLoading] = useState(plan !== null);
@@ -136,7 +154,9 @@ export function useColumnFeed(
     if (coverage.current?.plan !== plan)
       coverage.current = { plan, coverage: new TimelineCoverage(paged?.limit ?? 0) };
     const counted = coverage.current.coverage;
-    setFloor(counted.floor());
+    if (received.current?.plan !== plan) received.current = { plan, oldest: null };
+    const own = ownFloor ? received.current : null;
+    setFloor(own ? own.oldest : counted.floor());
     setLoading(true);
     const done = () => setLoading(false);
     const timer = setTimeout(done, LOADING_TIMEOUT_MS);
@@ -156,7 +176,17 @@ export function useColumnFeed(
         }),
       );
     }
-    if (rest.length > 0) subs.add(subscribeTo(plan.relays, rest).subscribe(done));
+    if (rest.length > 0) {
+      subs.add(
+        own !== null
+          ? // [#1136] 検索カラムは、受け取った投稿の時刻も見る
+            subscribeProgress(plan.relays, rest).subscribe((progress) => {
+              if (progress.type === "EVENT") noteReceived(own, progress.createdAt);
+              else done();
+            })
+          : subscribeTo(plan.relays, rest).subscribe(done),
+      );
+    }
     // [#1037] フォロー中の人の投稿は、指定リレーに無くても届くよう読むリレーへも張る（取得範囲には数えない）
     if (followsReq !== null) subs.add(subscribeTo(relays, [followsReq]).subscribe());
     if (outboxKey !== "") {
@@ -273,15 +303,25 @@ export function useColumnFeed(
       );
       return;
     }
-    const oldest = events.at(-1)?.created_at;
+    // [#1136] 検索カラムの起点は、このカラムの REQ で受け取った最古の時刻（いま出ている最古ではない。ほかの経路で
+    // 入った古い投稿を起点にすると、間を取りに行かない）。まだ何も受けていなければ聞かない
+    const own = ownFloor && received.current?.plan === plan ? received.current : null;
+    const oldest = ownFloor ? (own?.oldest ?? undefined) : events.at(-1)?.created_at;
     if (oldest === undefined || oldest === state.oldest || state.pending > 0) return;
     state.oldest = oldest;
     begin();
     const filters = plan.filters.map((f) => ({ ...f, until: oldest }));
     state.subs.add(
-      requestOnce(plan.relays, filters, OLDER_TIMEOUT_MS).subscribe({ complete: finish, error: finish }),
+      requestOnce(plan.relays, filters, OLDER_TIMEOUT_MS).subscribe({
+        // 遡りで受け取った分だけ下限を下げる
+        next: (event) => {
+          if (own !== null) noteReceived(own, event.created_at);
+        },
+        complete: finish,
+        error: finish,
+      }),
     );
-  }, [events, plan, paged]);
+  }, [events, plan, paged, ownFloor, noteReceived]);
 
   const refresh = useCallback(() => setEpoch((e) => e + 1), []);
 
