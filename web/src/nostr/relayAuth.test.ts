@@ -270,6 +270,8 @@ describe("AUTH 成立後の張り直し（applesauce-relay の実物 + 偽の We
       req.id,
       finalizeEvent({ kind: 4, created_at: received, tags: [["p", pubkey]], content: "x" }, secretKey),
     ]);
+    // since 差分は、EOSE まで受けたリレーにだけ付く（#1115）
+    first.push(["EOSE", req.id]);
 
     // 異常切断 → 再接続（リレーの待ち 1.5 秒・購読の待ち 1 秒）
     first.drop();
@@ -280,7 +282,7 @@ describe("AUTH 成立後の張り直し（applesauce-relay の実物 + 偽の We
     const resent = [{ ...filters[0], since: received - SINCE_MARGIN_SEC }, filters[1]];
     expect(second.reqs()).toEqual([{ id: req.id, filters: resent }]);
 
-    // AUTH → OK で、同じ id の REQ を since 無しで送り直す
+    // AUTH → OK で、DM（kind:4 / 1059）の REQ は同じ id で since 無しで送り直す（通常の REQ は poolResend.test.ts）
     second.push(["AUTH", "challenge-1"]);
     await vi.advanceTimersByTimeAsync(0);
     const [auth] = second.auths();

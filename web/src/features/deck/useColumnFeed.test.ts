@@ -675,3 +675,38 @@ it("フォロー中以外のカラムは混ぜた行を持たない", () => {
   const { result } = renderHook(() => useColumnFeed(HASHTAG));
   expect(result.current.rows).toBeNull();
 });
+
+it("[#1115] 張り直しで limit を超える分が届いたら、穴より古い投稿を隠し、置き直した境界から遡る", () => {
+  const tag = `resend${Date.now()}`;
+  const spec: ColumnSpec = { ...HASHTAG, id: "c_resend", filter: { ...HASHTAG.filter, hashtags: [tag] } };
+  const key = generateSecretKey();
+  act(() => {
+    eventStore.add(signed(1, key, [["t", tag]], "張り直しの後", 9_000));
+    eventStore.add(signed(1, key, [["t", tag]], "張り直しの前", 2_000));
+  });
+  const { result } = renderHook(() => useColumnFeed(spec));
+  const progress = lastPaged().progress;
+  // 最初の取得: 1_000 まで取れた
+  act(() => {
+    progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(progress, "wss://a/", [2_000, 1_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["張り直しの後", "張り直しの前"]);
+
+  // 再接続で張り直し: 最新 100 件は 8_000 まで（2_000 〜 8_000 の間が届いていない）
+  act(() => {
+    progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(progress, "wss://a/", [9_000, 8_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["張り直しの後"]);
+
+  // 遡りは置き直した境界（8_000）から。間が埋まったら、古い投稿もまた出る
+  act(() => result.current.loadOlder());
+  expect(olderRequest(0).filters).toEqual([{ kinds: [1], "#t": [tag], limit: 100, until: 8_000 }]);
+  act(() => {
+    olderRequest(0).reply.next(1_500);
+    olderRequest(0).reply.next("EOSE");
+    olderRequest(0).reply.complete();
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["張り直しの後", "張り直しの前"]);
+});

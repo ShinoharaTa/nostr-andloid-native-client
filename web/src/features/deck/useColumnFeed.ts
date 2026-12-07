@@ -161,7 +161,9 @@ export function useColumnFeed(
     const done = () => setLoading(false);
     const timer = setTimeout(done, LOADING_TIMEOUT_MS);
     const track = (progress: RelayProgress) => {
-      if (progress.type === "EVENT") counted.onEvent(progress.from, progress.createdAt, false);
+      // [#1115] OPEN = REQ を送った（張り直しも）。張り直しで穴ができたら、EOSE で境界を置き直す（TimelineCoverage.onOpen）
+      if (progress.type === "OPEN") counted.onOpen(progress.from);
+      else if (progress.type === "EVENT") counted.onEvent(progress.from, progress.createdAt, false);
       else counted.onEose(progress.from, null);
       setFloor(counted.floor());
     };
