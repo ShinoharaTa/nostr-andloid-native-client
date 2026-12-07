@@ -446,7 +446,7 @@ class EventRepository(
         // リレーから読み直す。コールド起動を軽く保ち、DB を溜め込まない。
         // [#423] 未送信（publish_queue にあるもの）は消さない。消すと画面から消え、再送も下書きへの
         // 戻しもできなくなる。前回の確認待ちのまま終了した分は再送の対象に入れる。
-        q.transaction { q.clearTimelineEvents(); q.clearOrphanTags(); q.promoteOrphanPublishes() }
+        q.transaction { q.clearTimelineEvents(); q.clearOrphanTags(); q.clearOrphanEventRelays(); q.promoteOrphanPublishes() }
         // 末尾スラッシュ違い（例: nos.lol と nos.lol/）で二重登録された既存行を一度だけ統合する。
         dedupeRelayUrls()
         // [#368] 古い OGP キャッシュを掃除（14日超。TL に流れた URL の数だけ増えるため）。
@@ -1064,7 +1064,7 @@ class EventRepository(
         dmRelaysByAuthor.value = emptyMap(); ogpCache.clear()
         withContext(relayDispatcher) {
             q.transaction {
-                q.clearEvents(); q.clearTags(); q.clearProfiles(); q.clearChannels(); q.clearPublishQueue(); q.clearDmSources()
+                q.clearEvents(); q.clearTags(); q.clearEventRelays(); q.clearProfiles(); q.clearChannels(); q.clearPublishQueue(); q.clearDmSources()
                 q.clearPinnedColumns(); q.clearAllRelays(); q.clearRelayStatus(); q.clearUsedHashtags()
                 q.clearMediaServers(); q.clearSettings(); q.clearUsedEmojis(); q.clearCustomEmojis()
                 q.clearDeletedEvents(); q.clearDeletedAddrs(); q.clearOgpCache()
@@ -1113,6 +1113,7 @@ class EventRepository(
             q.transaction {
                 q.clearEvents()
                 q.clearTags()
+                q.clearEventRelays()   // [#1093]
                 q.clearProfiles()
                 q.clearChannels()
                 q.clearPublishQueue()
@@ -1159,6 +1160,7 @@ class EventRepository(
             q.transaction {
                 q.clearEvents()
                 q.clearTags()
+                q.clearEventRelays()   // [#1093]
                 q.clearProfiles()
                 q.clearChannels()
                 q.clearPublishQueue()
@@ -2927,9 +2929,12 @@ class EventRepository(
             filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
             filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
-            else -> q.recentNotes(300L)
+            // [#1093] リレーを指定したグローバルは、そのカラムに並ぶ分（指定リレーから届いた投稿）だけを破棄する。
+            else -> columnRelays(filter).let { relays ->
+                if (relays.isEmpty()) q.recentNotes(300L) else q.recentNotesFromRelays(relays, 300L)
+            }
         }.executeAsList().map { it.id }
-        q.transaction { ids.forEach { id -> q.deleteEventById(id); q.deleteTagsForEvent(id) } }
+        q.transaction { ids.forEach { id -> q.deleteEventById(id); q.deleteTagsForEvent(id); q.deleteRelaysForEvent(id) } }
     }
 
     /** [#134] プロフィール（本人の投稿 + リポスト）の読み出しか。 */
@@ -2966,21 +2971,39 @@ class EventRepository(
                 }
             filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
-            else -> q.recentNotes(300L)
+            // [#1093] リレーを指定したグローバルは、指定したリレーから届いた投稿だけ（ほかのカラムが別のリレーから
+            // 受け取った投稿を混ぜない）。指定が無ければ DB の kind:1 全部。
+            else -> columnRelays(filter).let { relays ->
+                if (relays.isEmpty()) q.recentNotes(300L) else q.recentNotesFromRelays(relays, 300L)
+            }
         }.asFlow().mapToList(Dispatchers.Default)
     }
 
     /**
+     * [#1093] カラムの表示を「届いたリレー」で絞るなら、そのリレー（[ColumnRelayScope.of]）。
+     * オフラインのデモ（ストア用スクリーンショット）はリレーから受け取らないので絞らない。
+     */
+    private fun columnRelays(filter: ReqFilter): List<String> =
+        if (offline) emptyList() else ColumnRelayScope.of(filter)
+
+    /**
      * [#1036] 「日本語」カラムのローカル読み出し。本文にかな（ひらがな・カタカナ・長音）を含む投稿を新しい順に。
      * [ReqFilter.withFollows] なら、自分のフォローの投稿はかなが無くても出す（フォローが変われば引き直す）。
-     * 母集合は DB 全体（どのリレーから届いたかは見ない。ほかのグローバルカラムと同じ）。
+     * [#1093] リレーを指定したカラムでは、かなを含む投稿は指定したリレーから届いたものだけ。フォローの投稿は、
+     * 指定リレーに無くても届くよう読み込みリレーにも購読を張っている（[subscribeColumn]）ので、どのリレーから届いても出す。
      */
-    private fun japaneseRows(filter: ReqFilter): Flow<List<Event>> =
-        (if (filter.withFollows) follows else flowOf(emptyList())).flatMapLatest { authors ->
-            val query = if (authors.isEmpty()) q.notesByGlob(ContentLang.KANA_GLOB, LANG_ROWS)
-            else q.notesByGlobOrAuthors(ContentLang.KANA_GLOB, authors, LANG_ROWS)
+    private fun japaneseRows(filter: ReqFilter): Flow<List<Event>> {
+        val relays = columnRelays(filter)
+        return (if (filter.withFollows) follows else flowOf(emptyList())).flatMapLatest { authors ->
+            val query = when {
+                relays.isEmpty() && authors.isEmpty() -> q.notesByGlob(ContentLang.KANA_GLOB, LANG_ROWS)
+                relays.isEmpty() -> q.notesByGlobOrAuthors(ContentLang.KANA_GLOB, authors, LANG_ROWS)
+                authors.isEmpty() -> q.notesByGlobFromRelays(ContentLang.KANA_GLOB, relays, LANG_ROWS)
+                else -> q.notesByGlobFromRelaysOrAuthors(ContentLang.KANA_GLOB, relays, authors, LANG_ROWS)
+            }
             query.asFlow().mapToList(Dispatchers.Default)
         }
+    }
 
     /**
      * [#135] キーワード・タグフィードのローカル読み出し（条件は OR）。
@@ -3535,6 +3558,7 @@ class EventRepository(
     private fun forgetEventLocally(id: String, deletedAt: Long) {
         q.markEventDeleted(id, deletedAt)
         q.deleteTagsForEvent(id)
+        q.deleteRelaysForEvent(id)   // [#1093]
         q.deleteEventById(id)
     }
 
@@ -3724,7 +3748,7 @@ class EventRepository(
         saveDraft(if (existing.isBlank()) content else "$existing\n\n$content")
         q.transaction {
             q.dequeuePublish(row.event_id)
-            q.deleteTagsForEvent(localId); q.deleteEventById(localId)
+            q.deleteTagsForEvent(localId); q.deleteRelaysForEvent(localId); q.deleteEventById(localId)
         }
         true
     }
@@ -4496,7 +4520,14 @@ class EventRepository(
             }
             val valid = withContext(Dispatchers.Default) {
                 val valid = batch.filter { EventCrypto.verify(it) }   // 重い署名検証は Default で
-                if (valid.isNotEmpty()) ingestInTransaction(valid)
+                if (valid.isNotEmpty()) {
+                    val ok = valid.mapTo(HashSet()) { it.id }
+                    ingestInTransaction(valid) {
+                        // [#1093] 投稿が届いたリレーを残す（リレーを指定したグローバルカラムの表示で引く）。
+                        // 手元にある投稿がほかのリレーから重ねて届いたときも書く（dedup 前の origins を見る）。
+                        origins.forEach { (e, url) -> if (e.id in ok) recordEventRelay(e, url) }
+                    }
+                }
                 valid
             }
             // 署名の通ったものだけ受信元を記録（ヒントに使うのは表示できるイベントだけ）。
@@ -4525,11 +4556,22 @@ class EventRepository(
      * 失敗は下の runCatching が握りつぶすので、そのバッチのイベントが黙って消えていた。先にロックを取っておけば、
      * ほかの書き込みは終わるまで待つ。
      */
-    private fun ingestInTransaction(valid: List<NostrEvent>) {
+    private fun ingestInTransaction(valid: List<NostrEvent>, after: () -> Unit = {}) {
         q.transaction {
             runCatching { q.takeWriteLock() }
             valid.forEach { runCatching { ingest(it) } }
+            after()   // 同じトランザクションの中で続けて書くもの（[#1093] 届いたリレーの記録）
         }
+    }
+
+    /**
+     * [#1093] 投稿（kind:1）が [url] のリレーから届いたことを DB に残す。取り込みと同じトランザクションの中で呼ぶ。
+     * 取り込みで弾かれて手元に無いもの（削除済みなど）には付かない（`insertEventRelay` が event の行を見る）。
+     */
+    private fun recordEventRelay(e: NostrEvent, url: String) {
+        if (e.kind != 1) return
+        val relay = ColumnRelayScope.normalize(url)
+        if (relay.isNotEmpty()) q.insertEventRelay(relay, e.id)
     }
 
     /** 1イベントの取り込み（署名検証は [ingestLoop] で済ませ、ここは DB 書き込み＋副作用のみ）。 */

@@ -53,6 +53,54 @@ notesByGlobOrAuthors:
 SELECT * FROM event WHERE kind = 1 AND (content GLOB :pattern OR pubkey IN :authors)
 ORDER BY created_at DESC LIMIT :limit;
 
+-- ============ event_relay: 投稿（kind:1）が届いたリレー（#1093） ============
+-- リレーを指定したグローバルカラムは、指定したリレーから届いた投稿だけを並べる。event の行だけでは、ほかのカラムが
+-- 別のリレーから受け取った投稿と見分けられないので、届いたリレーを持つ。relay は正規化した URL（末尾の / なし）。
+-- 同じ投稿が複数のリレーから届けば、リレーの数だけ行ができる。
+CREATE TABLE event_relay (
+    event_id TEXT NOT NULL,
+    relay    TEXT NOT NULL,
+    PRIMARY KEY (event_id, relay)
+);
+
+-- 手元にある投稿にだけ付ける（取り込みで弾いたもの＝削除済みなどには付けない）。
+insertEventRelay:
+INSERT OR IGNORE INTO event_relay(event_id, relay)
+SELECT id, CAST(:relay AS TEXT) FROM event WHERE id = :eventId AND kind = 1;
+
+clearEventRelays:
+DELETE FROM event_relay;
+
+-- 投稿を消したあとに残った行を掃除する（clearOrphanTags と同じ）。
+clearOrphanEventRelays:
+DELETE FROM event_relay WHERE event_id NOT IN (SELECT id FROM event);
+
+deleteRelaysForEvent:
+DELETE FROM event_relay WHERE event_id = ?;
+
+-- [#1093] 指定したリレーのどれかから届いた kind:1 を新しい順に。recentNotes の窓から Kotlin で絞ると、
+-- ほかのカラムの投稿に押し出されて件数が減る（#259 と同じ）ので SQL で直接引く。
+recentNotesFromRelays:
+SELECT * FROM event WHERE kind = 1
+  AND EXISTS (SELECT 1 FROM event_relay r WHERE r.event_id = event.id AND r.relay IN :relays)
+ORDER BY created_at DESC LIMIT :limit;
+
+-- [#1093] 「日本語」カラム（リレー指定あり）: パターンに合う投稿は、指定したリレーから届いたものだけ。
+notesByGlobFromRelays:
+SELECT * FROM event WHERE kind = 1 AND content GLOB :pattern
+  AND EXISTS (SELECT 1 FROM event_relay r WHERE r.event_id = event.id AND r.relay IN :relays)
+ORDER BY created_at DESC LIMIT :limit;
+
+-- [#1093] 上に加えて、指定の著者（自分のフォロー）の投稿は、パターンに合わなくても・どのリレーから届いても出す
+-- （フォローの投稿は読み込みリレーにも購読を張っている。#1036）。
+notesByGlobFromRelaysOrAuthors:
+SELECT * FROM event WHERE kind = 1 AND (
+    (content GLOB :pattern
+      AND EXISTS (SELECT 1 FROM event_relay r WHERE r.event_id = event.id AND r.relay IN :relays))
+    OR pubkey IN :authors
+)
+ORDER BY created_at DESC LIMIT :limit;
+
 -- ============ event_tag: タグ索引（#t ハッシュタグ等のカラム検索用） ============
 CREATE TABLE event_tag (
     event_id TEXT NOT NULL,
