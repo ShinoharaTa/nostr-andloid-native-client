@@ -52,8 +52,11 @@ export function loadDeletionMemory(
   for (const row of addrs) deletedAddrAt.set(row.coord, row.deletedAt);
 }
 
-/** 記録済みの id / 座標か（addVerifiedTo・hydrate で弾くための判定） */
-function isDeletedLocally(event: NostrEvent): boolean {
+/**
+ * 記録済みの id / 座標か（addVerifiedTo・hydrate で弾くための判定）。
+ * [#1104] 送信キュー（publish.ts）も、削除済みの行を送らないためにこれで見る
+ */
+export function isDeletedLocally(event: NostrEvent): boolean {
   if (event.kind !== 5 && deletedEventIds.has(event.id)) return true;
   if (isAddressableKind(event.kind)) {
     const at = deletedAddrAt.get(addrCoord(event.kind, event.pubkey, dTagOf(event)));
