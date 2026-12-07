@@ -11,6 +11,7 @@ import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
 import { renderWithRouter } from "../../test/renderWithRouter";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import { useToast } from "../../ui/toast";
 import { useCompose } from "../compose/composeStore";
 import { appendToEmojiList, EmojiListError } from "../compose/customEmojis";
@@ -462,23 +463,17 @@ describe("⚡ Zap", () => {
     });
   }
 
-  /** target への Zap 受領（金額は bolt11） */
+  /** target への Zap 受領（署名の通った Zap リクエストつき。金額は bolt11） */
   function addZap(target: NostrEvent, bolt11: string) {
     act(() => {
       eventStore.add(
-        finalizeEvent(
-          {
-            kind: 9735,
-            created_at: unixNow(),
-            tags: [
-              ["e", target.id],
-              ["p", target.pubkey],
-              ["bolt11", bolt11],
-            ],
-            content: "",
-          },
-          generateSecretKey(),
-        ),
+        signedZapReceipt({
+          recipient: target.pubkey,
+          noteId: target.id,
+          amountMsat: false,
+          bolt11,
+          createdAt: unixNow(),
+        }),
       );
     });
   }
@@ -528,14 +523,17 @@ describe("⚡ Zap", () => {
     expect(within(dialog).getByText(/^作者 へ投げ銭します/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "⚡ 100" }));
     await waitFor(() =>
-      expect(requestZapInvoice).toHaveBeenCalledWith({
-        recipient: event.pubkey,
-        lud16: "alice@getalby.com",
-        amountSats: 100,
-        comment: "",
-        eventId: event.id,
-        targetKind: 1,
-      }),
+      expect(requestZapInvoice).toHaveBeenCalledWith(
+        {
+          recipient: event.pubkey,
+          lud16: "alice@getalby.com",
+          amountSats: 100,
+          comment: "",
+          eventId: event.id,
+          targetKind: 1,
+        },
+        expect.any(Function),
+      ),
     );
     await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
     expect(screen.queryByRole("dialog", { name: "⚡ Zap" })).toBeNull();

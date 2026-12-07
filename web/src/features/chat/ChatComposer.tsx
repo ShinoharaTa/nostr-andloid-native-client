@@ -1,6 +1,6 @@
 import { npubEncode } from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-tools/pure";
-import { type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { oneLine } from "../../lib/content/labels";
 import { displayName, useProfile } from "../../nostr/loaders";
@@ -24,6 +24,7 @@ import {
   createAttachment,
   reprocessImages,
   uploadAttachments,
+  watchUnprocessable,
 } from "../compose/attachments";
 import {
   activeEmoji,
@@ -98,6 +99,16 @@ export function ChatComposer({
   const moveCursor = useRef(false);
   /** まだ revoke していないプレビューの blob: URL */
   const previews = useRef(new Set<string>());
+  // [#1106] 再エンコードできなかった画像は添付から外して知らせる（位置情報などの付いた元のファイルは上げない）
+  const rejectUnprocessable = useCallback(
+    (target: Attachment) => {
+      URL.revokeObjectURL(target.preview);
+      previews.current.delete(target.preview);
+      setAttachments((list) => list.filter((a) => a.id !== target.id));
+      showToast(t("web_compose_image_unprocessable"));
+    },
+    [t],
+  );
   // 添付画像の解像度（ネイティブ ChannelRoomColumn の Composer と同じ既定「中」。CH4 / 挙動4.4）
   const [resolution, setResolution] = useState<ImageResolution>("mid");
   const compressionPrefs = useImageCompression((s) => s.prefs);
@@ -110,8 +121,10 @@ export function ChatComposer({
     const maxDim = maxDimFor(resolution, compressionPrefs);
     const list = attachmentsRef.current;
     if (!list.some((a) => a.kind === "image")) return;
-    setAttachments(reprocessImages(list, maxDim, compressionPrefs.quality));
-  }, [resolution, compressionPrefs]);
+    const next = reprocessImages(list, maxDim, compressionPrefs.quality);
+    setAttachments(next);
+    watchUnprocessable(next, rejectUnprocessable);
+  }, [resolution, compressionPrefs, rejectUnprocessable]);
 
   // [#859] 入力欄の幅（内側）を測り、狭ければ添付を「＋」にまとめる（測れない間は広い形のまま）
   const root = useRef<HTMLDivElement>(null);
@@ -192,6 +205,7 @@ export function ChatComposer({
     if (added.length === 0) return false;
     for (const a of added) previews.current.add(a.preview);
     setAttachments((list) => [...list, ...added]);
+    watchUnprocessable(added, rejectUnprocessable);
     return true;
   }
 

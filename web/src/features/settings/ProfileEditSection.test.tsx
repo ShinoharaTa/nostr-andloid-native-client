@@ -8,6 +8,7 @@ import { publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
 import { currentSigner, useSession } from "../../signer/session";
 import { createTestSigner } from "../../test/fakeSigner";
+import { stubImageProcessing } from "../../test/imageProcessing";
 import { useToast } from "../../ui/toast";
 import { setMediaServer } from "../compose/mediaServer";
 import { ProfileEditSection } from "./ProfileEditSection";
@@ -35,6 +36,7 @@ const UPLOADED_URL = "https://media.example/uploaded.webp";
 let key: Uint8Array;
 let me: string;
 const fetchMock = vi.fn<typeof fetch>();
+let imageProcessing: { restore(): void };
 
 beforeEach(() => {
   key = generateSecretKey();
@@ -48,12 +50,15 @@ beforeEach(() => {
   useToast.setState({ queue: [] });
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
+  // [#1106] 再エンコードできる環境を装う（jsdom のままだと加工できず、アップロードしない）
+  imageProcessing = stubImageProcessing();
 });
 
 afterEach(() => {
   useSession.setState({ status: "loading", method: null, pubkey: null });
   resetRelays();
   vi.unstubAllGlobals();
+  imageProcessing.restore();
   setMediaServer(null);
 });
 
@@ -152,6 +157,29 @@ it("画像のアップロード中は保存できない。終わると URL が�
     picture: UPLOADED_URL,
   });
   expect(await screen.findByRole("button", { name: "保存しました ✓" })).toBeInTheDocument();
+});
+
+it("[#1106] 再エンコードできない画像はアップロードせず、文言を出す（プロフィール画像に位置情報を残さない）", async () => {
+  const user = userEvent.setup();
+  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  addVerified(profile({ name: "alice" }, 1_000));
+  globalThis.createImageBitmap = (async () => {
+    throw new DOMException("decode", "InvalidStateError");
+  }) as unknown as typeof createImageBitmap;
+  render(<ProfileEditSection />);
+  await waitFor(() => expect(textbox("自己紹介")).toBeEnabled());
+
+  await user.upload(
+    screen.getByLabelText("アイコン画像のファイル"),
+    new File(["exif"], "photo.heic", { type: "image/heic" }),
+  );
+
+  await waitFor(() =>
+    expect(useToast.getState().queue).toEqual(["この画像は位置情報などを取り除けないため添付できません。"]),
+  );
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(textbox("アイコン画像")).toHaveValue("");
+  expect(screen.getByRole("button", { name: "アイコン画像を選ぶ" })).not.toHaveTextContent("アップロード中…");
 });
 
 it("[#922] 表示名を変えて保存しても name は残る（display_name だけ差し替える）", async () => {

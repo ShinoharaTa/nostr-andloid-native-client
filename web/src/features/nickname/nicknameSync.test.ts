@@ -9,6 +9,7 @@ import { requestOnce, subscribe } from "../../nostr/pool";
 import { type EventDraft, publishEvent } from "../../nostr/publish";
 import type { Signer } from "../../nostr/signer";
 import { addVerified } from "../../nostr/store";
+import { usePasskeyLock } from "../../signer/passkeyVault";
 import { currentSigner, useSession } from "../../signer/session";
 import { createCipherSigner } from "../../test/cipherSigner";
 import { allAnswered } from "../../test/requestOnce";
@@ -64,6 +65,7 @@ afterEach(() => {
   resetNicknames();
   localStorage.clear();
   useSession.setState({ status: "loading", method: null, pubkey: null });
+  usePasskeyLock.setState({ state: "none" });
 });
 
 function published(): EventDraft {
@@ -201,4 +203,22 @@ it("起動時: 控えから戻し、リレーから届いた新しい版を復�
   vi.mocked(currentSigner).mockReturnValue(next.signer);
   useSession.setState({ status: "in", method: "local", pubkey: next.pubkey });
   expect(nicknameOf(FRIEND)).toBeUndefined();
+});
+
+it("[#1118] パスキーが未解錠のあいだに届いた版はロック中になり、解錠すると復号し直して反映する", async () => {
+  // 起動時の未解錠: 署名者は無い
+  vi.mocked(currentSigner).mockReset().mockReturnValue(null);
+  usePasskeyLock.setState({ state: "locked" });
+  stop = startNicknames();
+  addRemote([["p", FRIEND, "", "解錠後の名前"]], 4_000_000_300);
+  await vi.waitFor(() => expect(useNicknames.getState().lockedAt).toBe(4_000_000_300));
+  expect(nicknameOf(FRIEND)).toBeUndefined();
+  // 裏の処理として呼ぶ（「パスキーで解錠してください」を積み続けない）
+  expect(vi.mocked(currentSigner).mock.calls.every(([opts]) => opts?.background === true)).toBe(true);
+
+  // 設定でパスキーを解錠した
+  vi.mocked(currentSigner).mockReturnValue(signer);
+  usePasskeyLock.setState({ state: "unlocked" });
+  await vi.waitFor(() => expect(nicknameOf(FRIEND)).toBe("解錠後の名前"));
+  expect(useNicknames.getState()).toMatchObject({ at: 4_000_000_300, lockedAt: 0 });
 });

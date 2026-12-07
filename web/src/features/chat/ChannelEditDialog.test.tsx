@@ -9,6 +9,7 @@ import { addVerified } from "../../nostr/store";
 import { currentSigner } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
 import { createTestSigner } from "../../test/fakeSigner";
+import { stubImageProcessing } from "../../test/imageProcessing";
 import { useToast } from "../../ui/toast";
 import { setMediaServer } from "../compose/mediaServer";
 import { ChannelEditDialog } from "./ChannelEditDialog";
@@ -37,6 +38,8 @@ let key: Uint8Array;
 let me: string;
 const fetchMock = vi.fn<typeof fetch>();
 
+let imageProcessing: { restore(): void };
+
 beforeAll(() => {
   installDialogPolyfill();
 });
@@ -52,11 +55,14 @@ beforeEach(() => {
   useToast.setState({ queue: [] });
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
+  // [#1106] 再エンコードできる環境を装う（jsdom のままだと加工できず、アップロードしない）
+  imageProcessing = stubImageProcessing();
 });
 
 afterEach(() => {
   resetRelays();
   vi.unstubAllGlobals();
+  imageProcessing.restore();
   setMediaServer(null);
 });
 
@@ -280,5 +286,28 @@ describe("編集", () => {
     await waitFor(() =>
       expect(screen.getByLabelText("画像URL（任意）")).toHaveValue("https://media.example/x.webp"),
     );
+  });
+
+  it("[#1106] 再エンコードできない画像はアップロードせず、文言を出す", async () => {
+    const user = userEvent.setup();
+    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    globalThis.createImageBitmap = (async () => {
+      throw new DOMException("decode", "InvalidStateError");
+    }) as unknown as typeof createImageBitmap;
+    render(<ChannelEditDialog me={me} channel={CHANNEL} onDone={vi.fn()} onDismiss={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("スレッド名")).toBeEnabled());
+    const before = (screen.getByLabelText("画像URL（任意）") as HTMLInputElement).value;
+
+    await user.upload(
+      screen.getByLabelText("画像のファイル"),
+      new File(["exif"], "photo.heic", { type: "image/heic" }),
+    );
+
+    await waitFor(() =>
+      expect(useToast.getState().queue).toEqual(["この画像は位置情報などを取り除けないため添付できません。"]),
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("画像URL（任意）")).toHaveValue(before);
+    expect(screen.queryByRole("button", { name: "アップロード中…" })).toBeNull();
   });
 });
