@@ -3604,9 +3604,14 @@ class EventRepository(
         }
     }
 
-    /** 手元から消し、再取得で復活しないよう id を覚える。 */
+    /**
+     * 手元から消し、再取得で復活しないよう id を覚える。
+     * [#1103] 送信待ちからも外す。外さないと、未送信のまま消した投稿・リアクションを [retryUnsent] があとで送り、
+     * 手元には出ないまま（届いたエコーは削除済みとして捨てる）公開される。
+     */
     private fun forgetEventLocally(id: String, deletedAt: Long) {
         q.markEventDeleted(id, deletedAt)
+        q.dequeuePublish(id)
         q.deleteTagsForEvent(id)
         q.deleteRelaysForEvent(id)   // [#1093]
         q.deleteEventById(id)
@@ -3754,6 +3759,8 @@ class EventRepository(
 
     /** 1件を送り直して受理を確認する。配信先が決まっているもの（DM の gift wrap）はそこへ送る。 */
     private suspend fun resend(row: app.nostrdeck.db.Publish_queue): Boolean {
+        // [#1103] 一覧を読んだあとに消されたものは送らない（削除と再送が重なったとき）
+        if (q.isEventDeleted(row.event_id).executeAsOne() > 0L) { q.dequeuePublish(row.event_id); return false }
         registerAck(row.event_id)
         val targets = row.relays?.let { runCatching { json.decodeFromString<List<String>>(it) }.getOrNull() }
         if (targets != null) publishToRelays(row.payload, targets) else publishTo(row.payload)
