@@ -131,6 +131,24 @@ describe("viewFor", () => {
     expect(viewFor(notif, ctx({ me: null }))).toEqual({ filters: [] });
   });
 
+  it("[#1135] 通知・フォロー中に混ぜる通知: kind:7 は最後の p が自分のものだけ（自分の投稿でないものへのリアクションを出さない）", () => {
+    const OTHER = "c".repeat(64);
+    const target = ["e", "f".repeat(64)];
+    // Bob が私に返信し、Alice がその返信にリアクション（対象の p タグを写すクライアント）: p に私がいるが、最後の p は Bob
+    const toOther = note({ kind: 7, tags: [target, ["p", ME], ["p", OTHER]] });
+    const toMe = note({ kind: 7, tags: [target, ["p", OTHER], ["p", ME]] });
+    const mention = note({ kind: 1, tags: [target, ["p", ME], ["p", OTHER]] });
+    for (const predicate of [
+      viewFor(notif, ctx()).predicate,
+      mixViewsFor("FOLLOWING", ME)?.notifications.predicate,
+    ]) {
+      expect(predicate?.(toOther)).toBe(false);
+      expect(predicate?.(toMe)).toBe(true);
+      // kind:7 以外は p に自分がいれば出す
+      expect(predicate?.(mention)).toBe(true);
+    }
+  });
+
   it("キーワード・タグ: 本文を大文字小文字を無視して照合し、t タグでも拾う", () => {
     const view = viewFor(build("SEARCH", { text: "Rally #wrc" }, NONE, 1), ctx());
     expect(view.filters).toEqual([{ kinds: [1] }]);

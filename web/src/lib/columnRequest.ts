@@ -3,6 +3,7 @@ import { getSeenRelays } from "applesauce-core/helpers/relays";
 import type { NostrEvent } from "nostr-tools/pure";
 import { normalizeRelayUrl, rootOf } from "../features/compose/tags";
 import { isStatusVisible, STATUS_KIND, STATUS_MAX_AGE_SEC } from "../features/status/statusModel";
+import { isReactionTo } from "../features/thread/engagement";
 import type { ColumnKind, ColumnSpec, ReqFilter } from "./columns";
 import { matchesLang } from "./contentLang";
 import { unixNow } from "./time";
@@ -103,9 +104,17 @@ function mixFilters(me: string | null): Filter[] {
   return me ? [notificationsFilter(me), myReactionsFilter(me)] : [];
 }
 
-/** 通知の表示（自分の発行は除く） */
+/**
+ * 通知の表示（自分の発行は除く）。
+ * [#1135] kind:7 は「p に自分がいる」だけでなく、最後の p が自分のもの（= 自分の投稿へのリアクション。NIP-25）だけ。
+ * 対象の p タグを写すクライアントでは、自分あての返信に他人が付けたリアクションにも自分の p が付く。
+ * 手元の対象の作者での確かめは、一覧を組むとき（notificationsFrom の targetOf）に行う
+ */
 function notificationsView(me: string): ViewPlan {
-  return { filters: [{ kinds: NOTIF_REQ_KINDS, "#p": [me] }], predicate: (e) => e.pubkey !== me };
+  return {
+    filters: [{ kinds: NOTIF_REQ_KINDS, "#p": [me] }],
+    predicate: (e) => e.pubkey !== me && (e.kind !== 7 || isReactionTo(e, me)),
+  };
 }
 
 function myReactionsView(me: string): ViewPlan {
