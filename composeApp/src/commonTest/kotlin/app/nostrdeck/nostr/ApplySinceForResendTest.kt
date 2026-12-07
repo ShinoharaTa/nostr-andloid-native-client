@@ -65,4 +65,51 @@ class ApplySinceForResendTest {
         val out = applySinceForResend(listOf(Filter(kinds = listOf(1059))), lastEventAt = 30, marginSec = 60)
         assertEquals(0L, out.single().since)
     }
+
+    // ---- [#1107] 1 人の置き換え可能な 1 種類の「最新版」だけを聞く購読 ----
+
+    private val me = "a".repeat(64)
+
+    @Test
+    fun 自分のフォローリストのような最新版の購読は_受け取った版より新しいものだけを聞く() {
+        // マージンを引くと、受け取り済みの版そのものが条件に合い、再接続のたびに丸ごと返ってくる
+        val contacts = Filter(kinds = listOf(3), authors = listOf(me), limit = 1)
+        val out = applySinceForResend(listOf(contacts), lastEventAt = 1_000_000, marginSec = 60)
+        assertEquals(1_000_001L, out.single().since)
+        assertEquals(1, out.single().limit)
+        for (kind in listOf(0, 10000, 10002, 10003, 10030, 10050, 19999)) {
+            val f = Filter(kinds = listOf(kind), authors = listOf(me))
+            assertEquals(1_000_001L, applySinceForResend(listOf(f), 1_000_000, 60).single().since, "kind $kind")
+        }
+    }
+
+    @Test
+    fun 最新版の購読でも_受信記録が無ければ全量() {
+        val contacts = Filter(kinds = listOf(3), authors = listOf(me), limit = 1)
+        assertEquals(listOf(contacts), applySinceForResend(listOf(contacts), lastEventAt = null))
+    }
+
+    @Test
+    fun 条件が広い購読は_今までどおりマージン付き() {
+        fun since(vararg f: Filter) = applySinceForResend(f.toList(), 1_000_000, 60).map { it.since }
+        // 置き換え可能でない種類・複数の種類・複数の作者・作者なし・タグ付き
+        assertEquals(listOf<Long?>(999_940), since(Filter(kinds = listOf(1), authors = listOf(me))))
+        assertEquals(listOf<Long?>(999_940), since(Filter(kinds = listOf(3, 10002), authors = listOf(me))))
+        assertEquals(listOf<Long?>(999_940), since(Filter(kinds = listOf(0), authors = listOf(me, "b".repeat(64)))))
+        assertEquals(listOf<Long?>(999_940), since(Filter(kinds = listOf(0))))
+        assertEquals(listOf<Long?>(999_940), since(Filter(kinds = listOf(10002), authors = listOf(me), pTags = listOf(me))))
+        // addressable（30000 番台）は d が複数ありうるので対象外
+        assertEquals(listOf<Long?>(999_940), since(Filter(kinds = listOf(30078), authors = listOf(me))))
+        // 1 つの購読に複数のフィルタ: 受信記録は購読単位なので、片方の時刻でもう片方を絞らない
+        assertEquals(
+            listOf<Long?>(999_940, 999_940),
+            since(Filter(kinds = listOf(3), authors = listOf(me)), Filter(kinds = listOf(10000), authors = listOf(me))),
+        )
+    }
+
+    @Test
+    fun 置き換え可能な種類の判定() {
+        for (kind in listOf(0, 3, 10000, 19999)) assertTrue(isReplaceableKind(kind), "kind $kind")
+        for (kind in listOf(1, 4, 7, 9999, 20000, 30000, 30078)) assertTrue(!isReplaceableKind(kind), "kind $kind")
+    }
 }
