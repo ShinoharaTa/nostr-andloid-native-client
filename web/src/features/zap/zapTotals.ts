@@ -66,3 +66,14 @@ export function formatSats(sats: number): string {
   if (sats >= 1_000) return `${tenths(Math.floor(sats / 100))}k`;
   return String(sats);
 }
+
+/**
+ * [#1130] hidden（ミュート・ブロックした人）の Zap を除く。合計も残った分で数え直す
+ * （一覧に出ていない人の額が合計にだけ残らないように）。除くものが無ければ同じオブジェクトを返す
+ */
+export function withoutZapsFrom(zaps: NoteZaps, hidden: ReadonlySet<string>): NoteZaps {
+  if (hidden.size === 0) return zaps;
+  const kept = zaps.zaps.filter((z) => z.sender === null || !hidden.has(z.sender));
+  if (kept.length === zaps.zaps.length) return zaps;
+  return { totalSats: kept.reduce((sum, z) => sum + z.sats, 0), zaps: kept };
+}

@@ -7,8 +7,9 @@ import { useT } from "../../i18n";
 import { useEventByAddress } from "../../nostr/loaders";
 import { ScreenHeader } from "../../ui/ScreenHeader";
 import { ArticleReader } from "../article/ArticleReader";
+import { matchesWord, useMuteMatcher } from "../mute/muteList";
 import { useNoteZaps, useZapReceipts } from "../zap/useZapReceipts";
-import type { ZapItem } from "../zap/zapTotals";
+import { withoutZapsFrom, type ZapItem } from "../zap/zapTotals";
 import { CommentRootCard, GenericRootCard } from "./CommentRootCard";
 import { FocusNoteStats } from "./FocusNoteStats";
 import { ReplyBox } from "./ReplyBox";
@@ -86,10 +87,18 @@ export function ThreadScreen({
   const { focus, entries, engagementEvents, reactionTree, loading } = useThread(effectivePointer);
   // 起点への Zap 受領（kind:9735）
   useZapReceipts(effectivePointer ? [effectivePointer.id] : NO_IDS);
-  const zaps = useNoteZaps(effectivePointer?.id ?? "");
+  const allZaps = useNoteZaps(effectivePointer?.id ?? "");
+  // [#1130] ミュート・ブロックした人の Zap は、統計の ⚡ 行（した人の列と合計）にもコメントの行にも出さない
+  const matcher = useMuteMatcher();
+  const zaps = useMemo(() => withoutZapsFrom(allZaps, matcher.users), [allZaps, matcher.users]);
+  // コメントの行は、ミュートした語句を含むものも出さない（した人の列には残る）
   const commented = useMemo(
-    () => zaps.zaps.filter((z): z is CommentedZap => z.sender !== null && z.comment.trim() !== ""),
-    [zaps],
+    () =>
+      zaps.zaps.filter(
+        (z): z is CommentedZap =>
+          z.sender !== null && z.comment.trim() !== "" && !matchesWord(matcher, z.comment),
+      ),
+    [zaps, matcher],
   );
   const context = useMemo<ListContext>(() => ({ focus, zaps: commented }), [focus, commented]);
   const focusIndex = entries.findIndex((e) => e.isFocused);

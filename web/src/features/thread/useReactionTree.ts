@@ -33,8 +33,13 @@ function reactionIdsKey(nodes: readonly ReactionNode[]): string {
 
 const idsOf = (key: string) => (key === "" ? [] : key.split(","));
 
-/** 1 段分: 対象が key の id である kind:7 / 16 を EventStore から読み、リレーにも取りに行く */
-function useBranchLevel(relays: readonly string[], key: string): ReactionNode[] {
+const NO_USERS: ReadonlySet<string> = new Set();
+
+/**
+ * 1 段分: 対象が key の id である kind:7 / 16 を EventStore から読み、リレーにも取りに行く。
+ * [#1130] hidden（ミュート・ブロックした人）の反応は除く（その反応に付いた次の段も、取りに行かず出さない）
+ */
+function useBranchLevel(relays: readonly string[], key: string, hidden: ReadonlySet<string>): ReactionNode[] {
   // 対象の id が増えたら REQ を張り直す（#e は先頭 300 件まで）
   useEffect(() => {
     const ids = idsOf(key);
@@ -49,24 +54,29 @@ function useBranchLevel(relays: readonly string[], key: string): ReactionNode[] 
       () => (key === "" ? undefined : eventStore.timeline([{ kinds: [7, 16], "#e": idsOf(key) }])),
       [key],
     ) ?? NO_EVENTS;
-  return useMemo(() => nodesTargeting(events, new Set(idsOf(key))), [events, key]);
+  return useMemo(() => {
+    const nodes = nodesTargeting(events, new Set(idsOf(key)));
+    return hidden.size === 0 ? nodes : nodes.filter((n) => !hidden.has(n.pubkey));
+  }, [events, key, hidden]);
 }
 
 /**
  * [#904] 起点ノートのリアクションの木（ネイティブ #903 の EventRepository.kt noteReactionTreeFlow / subscribeReactionBranches）。
  * L1（起点に付いた kind:7。engagementEvents から）→ L2 → L3 と段ごとに EventStore を読み、
  * 段の対象 id が変わったときだけ次の段を読み直す・張り直す（段が無ければ REQ は張らない）。組み立ては buildReactionTree。
+ * [#1130] hidden = ミュート・ブロックした人。L2・L3 からその人の反応を除く（L1 は、渡す engagementEvents の側で除いておく）
  */
 export function useReactionTree(
   focusId: string | null,
   engagementEvents: readonly NostrEvent[],
   relays: readonly string[],
+  hidden: ReadonlySet<string> = NO_USERS,
 ): ReactionTreeData {
   const l1 = useMemo(
     () => (focusId === null ? [] : nodesTargeting(engagementEvents, new Set([focusId]))),
     [engagementEvents, focusId],
   );
-  const l2 = useBranchLevel(relays, reactionIdsKey(l1));
-  const l3 = useBranchLevel(relays, reactionIdsKey(l2));
+  const l2 = useBranchLevel(relays, reactionIdsKey(l1), hidden);
+  const l3 = useBranchLevel(relays, reactionIdsKey(l2), hidden);
   return useMemo(() => buildReactionTree(l1, [...l2, ...l3]), [l1, l2, l3]);
 }
