@@ -519,6 +519,9 @@ class EventRepository(
             // ログイン後に reloadForNewIdentity() から張り直す（#login: 勝手に鍵を作らない）。
             if (!SignerProvider.hasSession()) return@launch
             val me = SignerProvider.current().publicKeyHex()
+            // [#1102] ログアウトして起動し直したあとも「前のアカウント」が分かるように控える。変わったときだけ、
+            // 公開鍵を知らせる前にその場で書く（あとから別スレッドで書くと、起動直後の取り込みと書き込みが重なる）。
+            if (q.getSetting(LAST_ACCOUNT_KEY).executeAsOneOrNull() != me) q.putSetting(LAST_ACCOUNT_KEY, me)
             myPubkey = me; myPubkeyFlow.value = me
             subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396] 10002 / 10030 / 30015
@@ -1077,6 +1080,7 @@ class EventRepository(
             relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url); unlimitedServed.remove(url) }
             refreshRelayConns()
         }
+        resetFetchMemos()    // [#1102] 消した**あと**で捨てる
         loadLocalSettings()
         loadAuthPolicy()
         loadUnreadSeen()
@@ -1091,12 +1095,36 @@ class EventRepository(
      */
     fun reloadForNewIdentity() {
         readerInstance?.stop()   // [#948] 前のアカウントのフィードを読み続けない
+        identityGeneration++     // [#1102] 前の鍵で復号中の DM を、切り替えたあとに書かない（[storeDm] の前で比べる）
+        resetReactionFetches()
+        resetZapRequests()
         scope.launch {
+            // [#1102] 前のアカウント。ログアウトしてアプリを起動し直してから別のアカウントで入ると、手元の myPubkey は
+            // 空なので、最後にログインしていた公開鍵の控え（KV）と比べる。
+            val previous = myPubkey ?: q.getSetting(LAST_ACCOUNT_KEY).executeAsOneOrNull()?.ifBlank { null }
             val me = SignerProvider.current().publicKeyHex()
             myPubkey = me; myPubkeyFlow.value = me
 
+            // [#1102] 前のアカウント用の購読を閉じる（自分宛ての DM・自分のリスト。新しい鍵の分は下で張り直す）。
+            // DM リレー用（dm_inbox_relays / dm4_relays）は、新しいアカウントの kind:10050 が届いたときに張られる。
+            // 閉じないと、前のアカウント宛ての REQ が前のアカウントの DM リレーへ出続ける。
+            IDENTITY_SUBS.forEach { unsubscribeAll(it) }
+            withContext(relayDispatcher) { activeSubs.keys.filter { it == "bookmark_items" || it.startsWith("pins_") || it.startsWith("pinitems_") } }
+                .forEach { unsubscribeAll(it) }
+
             // 旧アカウント依存の解決済み状態をリセット。
             follows.value = emptyList(); followsAt = 0L; ownContacts = null; myProfileAt = 0L
+            // [#1102] ブックマーク・固定投稿も空に戻す。残すと、新しいアカウントで 1 件足す・外すだけで、前のアカウントの
+            // 中身（非公開分の content ごと）を新しい鍵で発行し、新しいアカウントのリストを上書きする（[wipeLocalData] と同じ）。
+            bookmarkList.reset(); pinnedList.reset(); pinsAtByAuthor.clear()
+            updateLegacyMutes { emptySet() }
+            // [#1102] DM の処理済みの印も捨てる。下で kind:14 を消すので、残すと取り直した gift wrap / kind:4 を復号せず、
+            // 同じアカウントに入り直したとき・署名方法を切り替えたときに DM が再起動まで出ない（[purgeCache] と同じ）。
+            processedWraps.clear(); processedLegacyDm.clear()
+            dmRelaysAtByAuthor.clear(); dmRelaysByAuthor.value = emptyMap()
+            // [#1102] 別のアカウントに替わったら、端末に残した書きかけ・履歴・会話ごとの既読も捨てる（次の人に見せない）。
+            if (previous != null && previous != me) clearAccountLocalState()
+            if (previous != me) q.putSetting(LAST_ACCOUNT_KEY, me)
             yoSentAt.value = emptyMap()   // [#1024] 前のアカウントで送った Yo を「返しました」に数えない
             // [#396] 自分のリスト（10002/10030/30015）は State・at・KV ごと空に戻す（旧アカウントの版を見せない）。
             resetOwnLists()
@@ -1120,7 +1148,16 @@ class EventRepository(
                 q.clearDmSources()   // [#969]
                 q.clearNip65Relays()
                 q.clearCustomEmojis()  // カスタム絵文字リストはアカウント別なので消す。
+                // [#1102] 前のアカウントの NIP-65 を消して読み込みリレーが 1 つも無くなったら、既定のリレーを入れ直す。
+                // 空のままだと購読が張られず、発行先も無く、再起動するまで何も読めない・送れない（受信した 10002 が
+                // default の行を置き換えているので、NIP-65 を持つアカウントから替えると空になる）。
+                if (RelayTable.needsBootstrap(q.allRelays().executeAsList().map { it.read != 0L })) {
+                    bootstrapUrls.forEach { q.insertRelayIfAbsent(normalizeRelayUrl(it), 1, 1, "default") }
+                }
             }
+            // [#1102] profile / event を消した**あと**で、取得済みの記録を捨てる（消したものを取り直せるように）。
+            // 消す前に捨てると、その間に聞いて届いた分が直後の消去で消え、新しい記録には「聞いた」と残って取り直されない。
+            resetFetchMemos()
 
             restartAllCoverage()   // [#955]
             // 新しい鍵でフォロー(kind:3)と自分のリスト(10002/10030/30015)を取り直す。
@@ -1166,6 +1203,7 @@ class EventRepository(
                 q.clearPublishQueue()
                 q.clearDmSources()   // [#969]
             }
+            resetFetchMemos()    // [#1102] 消した**あと**で捨てる（消したプロフィール・引用元を取り直せるように）
             // [#969] DM は張り直した購読で届く gift wrap / kind:4 を復号し直して保存し直す。処理済みの印を残すと
             // 同じ起動のあいだは復号されず、消した DM が開き直すまで戻らなかった。
             processedWraps.clear(); processedLegacyDm.clear()
@@ -3135,6 +3173,18 @@ class EventRepository(
     fun clearThreadDraft() = putSettingAsync(COMPOSE_THREAD_DRAFT, "")
 
     /**
+     * [#1102] アカウントごとに持つべき端末内の状態を捨てる: 投稿の下書き・検索履歴・会話ごとの DM の既読。
+     * どれも公開鍵と結び付けずに KV に置いているので、アカウントが替わったら消す（前の人の書きかけを次の人に出さない）。
+     * KV の書き込みと同じ [relayDispatcher] で消す（先に積まれた書き込みがあとから着地しないように）。
+     */
+    private fun clearAccountLocalState() {
+        clearDraft(); clearThreadDraft()
+        clearSearchHistory()
+        dmSeenByPeer.value = emptyMap()
+        scope.launch(relayDispatcher) { q.deleteSettingsByPrefix(DM_SEEN_PREFIX) }
+    }
+
+    /**
      * [M8] NIP-25 リアクション（kind:7）。デフォルトは "+"（♡=いいね）。即時にカウント反映。
      * カスタム絵文字は [emoji]=":shortcode:" + [imageUrl] を渡すと NIP-30 の `emoji` タグを付ける。
      * "+" 以外はピッカーの「最近」（used_emoji）に記録する。
@@ -4191,11 +4241,26 @@ class EventRepository(
 
     private var eventReqSeq = 0
 
+    /**
+     * [#1102] 「一度聞いた公開鍵・id は聞き直さない」記録の世代。キャッシュの消去・アカウントの切り替えで進める。
+     * 記録そのものは各ループの中にあるので、ループが世代の変化を見て自分で捨てる。記録を残したまま profile / event を
+     * 消すと、消したものへの [requestProfile] / [requestEvent] が無視され、名前・アイコン・引用元が再起動まで戻らない。
+     */
+    @kotlin.concurrent.Volatile private var fetchMemoGeneration = 0
+
+    /** [#1102] 取得済みの記録（プロフィール・id・ヒントのリレー）を捨てる。手元のキャッシュを消したときに呼ぶ。 */
+    private fun resetFetchMemos() {
+        fetchMemoGeneration++
+        scope.launch(relayDispatcher) { hintFetchPlanner.reset() }
+    }
+
     private suspend fun eventBatchLoop() {
         val requested = mutableSetOf<String>()
         val pending = mutableSetOf<String>()
+        var generation = fetchMemoGeneration
         while (true) {
             val first = eventRequests.receive()
+            if (generation != fetchMemoGeneration) { generation = fetchMemoGeneration; requested.clear() }   // [#1102]
             if (first !in requested) pending.add(first)
             withTimeoutOrNull(400) {
                 while (true) {
@@ -4225,8 +4290,10 @@ class EventRepository(
     private suspend fun profileBatchLoop() {
         val requested = mutableSetOf<String>()
         val pending = mutableSetOf<String>()
+        var generation = fetchMemoGeneration
         while (true) {
             val first = authorRequests.receive()
+            if (generation != fetchMemoGeneration) { generation = fetchMemoGeneration; requested.clear() }   // [#1102]
             if (first !in requested) pending.add(first)
             withTimeoutOrNull(400) {
                 while (true) {
@@ -8175,5 +8242,6 @@ class EventRepository(
 
         /** [#416] 会話ごとの既読基準時刻（`dm_seen:<pubkey>` = unix 秒）。 */
         const val DM_SEEN_PREFIX = "dm_seen:"
+        const val LAST_ACCOUNT_KEY = "last_account_pubkey"   // [#1102] 最後にログインしていた公開鍵（端末内の状態の持ち主）
     }
 }

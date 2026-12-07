@@ -747,6 +747,10 @@ UPDATE app_setting SET value = value WHERE key = '';
 deleteSetting:
 DELETE FROM app_setting WHERE key = ?;
 
+-- [#1102] key の前方一致で消す（アカウントを切り替えたときの 'dm_seen:' など）。
+deleteSettingsByPrefix:
+DELETE FROM app_setting WHERE key LIKE ? || '%';
+
 -- ============ used_emoji: 過去に飛ばした絵文字（リアクションピッカーの「最近」） ============
 -- content = 送信した content（Unicode 絵文字 or ":shortcode:"）。image_url はカスタムのみ。
 -- 最近/よく使う順で先頭に出す。used_hashtag と同方針（UPSERT 不可なので2文）。
