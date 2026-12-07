@@ -1,10 +1,11 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, throwError } from "rxjs";
+import { Observable, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INDEXER_RELAYS } from "../../lib/columnRequest";
 import { defaultRelaysFor, requestOnce, resetRelays, useRelays } from "../../nostr/pool";
 import { PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
+import { allAnswered, answeredBy } from "../../test/requestOnce";
 import {
   buildRelayListTemplate,
   isWsRelayInput,
@@ -191,6 +192,7 @@ describe("publishRelayList", () => {
       [...new Set([...DEFAULTS, ...INDEXER_RELAYS])],
       [{ kinds: [10002], authors: [me], limit: 1 }],
       OWN_RELAYLIST_REFETCH_MS,
+      expect.any(Function),
     );
     expect(vi.mocked(publishEvent)).toHaveBeenCalledTimes(1);
     const [draft, opts] = vi.mocked(publishEvent).mock.calls[0];
@@ -215,7 +217,7 @@ describe("publishRelayList", () => {
   });
 
   it("応答はあったが kind:10002 が無ければ新しく作って発行する", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     await publishRelayList(me, prefs, null);
     expect(vi.mocked(publishEvent).mock.calls[0][0].tags).toEqual([
       ["r", "wss://both.example"],
@@ -223,8 +225,21 @@ describe("publishRelayList", () => {
     ]);
   });
 
+  it("[#1124] 手元に kind:10002 が無く、応答したのが書き込みリレー以外だけなら発行しない（no-relay-list）", async () => {
+    // 今の書き込みリレー（既定）に入っていないインデクサだけが「無い」と答えた
+    vi.mocked(requestOnce).mockImplementation(
+      answeredBy(INDEXER_RELAYS.filter((url) => !DEFAULTS.includes(url))),
+    );
+
+    const error = await publishRelayList(me, prefs, null).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(RelayListError);
+    expect(error).toMatchObject({ reason: "no-relay-list" });
+    expect(vi.mocked(publishEvent)).not.toHaveBeenCalled();
+  });
+
   it("署名に失敗したら同じ reason の RelayListError で、リレー集合は変えない", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     vi.mocked(publishEvent).mockRejectedValueOnce(new PublishError("sign-failed"));
 
     const error = await publishRelayList(me, prefs, null).catch((e: unknown) => e);

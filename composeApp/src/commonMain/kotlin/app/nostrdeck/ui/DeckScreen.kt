@@ -132,6 +132,7 @@ private fun kbColumnSelection(
 ): Int {
     val repo = LocalRepository.current
     val scope = rememberCoroutineScope()
+    val launchSigned = rememberSignedLauncher(scope)
     val focused = state.kbFocusColumnId == columnId
     val raw = state.kbSelected[columnId] ?: -1
     val selectedIndex = if (focused && state.kbActive && raw in 0 until count) raw else -1
@@ -148,7 +149,7 @@ private fun kbColumnSelection(
             KbAction.OPEN -> onOpen(note)
             KbAction.REPLY -> onReply(note)
             KbAction.REPOST -> onRepost(note)
-            KbAction.REACT -> scope.launch { repo?.reactWithDefault(note.event) }
+            KbAction.REACT -> launchSigned { repo?.reactWithDefault(note.event) }   // [#1117] 署名の失敗で落とさない
             KbAction.BOOKMARK -> scope.launch { repo?.toggleBookmark(note.event.id) }   // [#222]
         }
         state.kbAction = null

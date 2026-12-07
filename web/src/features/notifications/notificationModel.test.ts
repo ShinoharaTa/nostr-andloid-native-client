@@ -1,11 +1,13 @@
 import { decode } from "nostr-tools/nip19";
-import type { NostrEvent } from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
 import { describe, expect, it } from "vitest";
+import { bolt11Of, signedZapReceipt } from "../../test/zapReceipt";
 import type { DmConversation } from "../dm/dmStore";
 import { YO_IMAGE_URL, yoDraft } from "../yo/yoModel";
 import {
   collapseYos,
   dmNotices,
+  isNotificationFor,
   isYoReplied,
   NOTIFICATIONS_MAX,
   notificationHref,
@@ -97,29 +99,54 @@ describe("toNotification", () => {
     expect(cat?.reaction).toEqual({ display: ":cat:", imageUrl: "https://e/cat.png" });
   });
 
-  it("kind:9735 は Zap。相手は P タグ、金額は description の amount", () => {
-    const desc = JSON.stringify({ kind: 9734, pubkey: OTHER, tags: [["amount", "21000"]] });
+  it("kind:9735 は Zap。相手は署名の通った Zap リクエストの pubkey、金額は bolt11", () => {
+    const zapperKey = generateSecretKey();
     const item = toNotification(
-      ev({
-        kind: 9735,
-        tags: [
-          ["p", ME],
-          ["P", Z],
-          ["e", A],
-          ["description", desc],
-        ],
-      }),
+      signedZapReceipt({ senderKey: zapperKey, recipient: ME, noteId: A, sats: 21 }),
     );
     expect(item?.kind).toBe("zap");
-    expect(item?.actor).toBe(Z);
+    expect(item?.actor).toBe(getPublicKey(zapperKey));
     expect(item?.zapSats).toBe(21);
     expect(item?.target).toEqual({ id: A });
   });
 
-  it("P も description も無い 9735 の相手はイベントの pubkey", () => {
-    const item = toNotification(ev({ kind: 9735, tags: [["p", ME]] }));
-    expect(item?.actor).toBe(OTHER);
-    expect(item?.zapSats).toBe(0);
+  it("[#1128] 確かめられない 9735（署名の無い description・P を他人にしたもの・description なし）は通知にしない", () => {
+    // 署名の無い Zap リクエスト（他人の公開鍵と好きな額を書いただけ）
+    const desc = JSON.stringify({
+      kind: 9734,
+      pubkey: Z,
+      content: "",
+      tags: [
+        ["p", ME],
+        ["e", A],
+        ["amount", "1000000000"],
+      ],
+    });
+    const forged = ev({
+      kind: 9735,
+      tags: [
+        ["p", ME],
+        ["P", Z],
+        ["e", A],
+        ["bolt11", bolt11Of(1_000_000)],
+        ["description", desc],
+      ],
+    });
+    expect(toNotification(forged)).toBeNull();
+    expect(toNotification(signedZapReceipt({ recipient: ME, noteId: A, taggedSender: Z }))).toBeNull();
+    expect(toNotification(ev({ kind: 9735, tags: [["p", ME]] }))).toBeNull();
+    expect(notificationsFrom([forged], ME)).toEqual([]);
+  });
+
+  it("[#1128] 同じ Zap リクエストを写した受領は 1 行（いちばん古い受領）", () => {
+    const original = signedZapReceipt({ recipient: ME, noteId: A, sats: 21, createdAt: 1_000 });
+    const replay = (createdAt: number) =>
+      finalizeEvent(
+        { kind: 9735, created_at: createdAt, tags: original.tags, content: "" },
+        generateSecretKey(),
+      );
+    const items = notificationsFrom([replay(3_000), original, replay(2_000)], ME);
+    expect(items.map((i) => i.id)).toEqual([original.id]);
   });
 
   it("通知にならない kind は null", () => {
@@ -438,5 +465,102 @@ describe("Yo", () => {
     const profileEvent = ev({ id: PROFILE, pubkey: ME, kind: 0, content: "{}", tags: [] });
     expect(notificationHref(old, profileEvent)).toBe(href);
     expect(notificationHref(old)).not.toBe(href);
+  });
+});
+
+/**
+ * [#1135] 通知は「p に自分がいる」イベントから拾う。kind:7 は、対象の投稿の p タグを写して付けるクライアントがあり、
+ * 自分あての返信（Bob → 私）に Alice がリアクションすると、Alice の kind:7 にも私の p が付く
+ */
+describe("[#1135] 自分の投稿でないものへのリアクション", () => {
+  const BOB = B;
+  const BOB_REPLY = "e".repeat(64);
+  const MY_POST = "f".repeat(64);
+  const reaction = (tags: string[][]) => ev({ pubkey: A, kind: 7, content: "+", tags });
+  const ids = (events: NostrEvent[], opts?: Parameters<typeof notificationsFrom>[2]) =>
+    notificationsFrom(events, ME, opts).map((item) => item.id);
+
+  it("最後の p が他人の kind:7 は通知に出ない（対象の作者の p は最後。NIP-25）", () => {
+    const toBob = reaction([
+      ["e", BOB_REPLY],
+      ["p", ME],
+      ["p", BOB],
+    ]);
+    expect(ids([toBob])).toEqual([]);
+    expect(isNotificationFor(toBob, ME)).toBe(false);
+  });
+
+  it("最後の p が自分の kind:7 は出る（p が自分だけ・他人の p の後ろに自分）", () => {
+    const only = reaction([
+      ["e", MY_POST],
+      ["p", ME],
+    ]);
+    const last = reaction([
+      ["e", MY_POST],
+      ["p", BOB],
+      ["p", ME],
+    ]);
+    expect(ids([only, last])).toEqual([only.id, last.id]);
+    expect(isNotificationFor(last, ME)).toBe(true);
+  });
+
+  it("対象が手元にあれば、その作者が自分かでも確かめる（無ければ最後の p だけで決める）", () => {
+    // 作者の p を最後に置かないクライアント: 最後の p は私だが、対象は Bob の返信
+    const toBob = reaction([
+      ["e", BOB_REPLY],
+      ["p", BOB],
+      ["p", ME],
+    ]);
+    const toMe = reaction([
+      ["e", MY_POST],
+      ["p", ME],
+    ]);
+    const store = new Map([
+      [BOB_REPLY, ev({ id: BOB_REPLY, pubkey: BOB })],
+      [MY_POST, ev({ id: MY_POST, pubkey: ME })],
+    ]);
+    const targetOf = (id: string) => store.get(id);
+    expect(ids([toBob, toMe], { targetOf })).toEqual([toMe.id]);
+    // 対象が手元に無いうちは、最後の p が自分なら出す
+    expect(ids([toBob, toMe], { targetOf: () => undefined })).toEqual([toBob.id, toMe.id]);
+    expect(ids([toBob, toMe])).toEqual([toBob.id, toMe.id]);
+    // 対象が自分の投稿でも、最後の p が他人なら出さない（規則は「最後の p が自分」が先）
+    const odd = reaction([
+      ["e", MY_POST],
+      ["p", ME],
+      ["p", BOB],
+    ]);
+    expect(ids([odd], { targetOf })).toEqual([]);
+  });
+
+  it("kind:7 以外（返信・メンション・リポスト・Zap）は、p に自分がいれば今までどおり出る", () => {
+    const tags = [
+      ["e", BOB_REPLY],
+      ["p", ME],
+      ["p", BOB],
+    ];
+    // Zap は、確かめられる受領（署名の通った Zap リクエストを持つもの。#1128）だけが通知になる
+    const events = [
+      ...[1, 6, 16, 1111].map((kind) => ev({ pubkey: A, kind, tags })),
+      signedZapReceipt({ recipient: ME, noteId: BOB_REPLY }),
+    ];
+    expect(ids(events)).toEqual(events.map((e) => e.id));
+  });
+
+  it("自分あての Yo とプロフィールへのリアクションは出る", () => {
+    const NOW = 1_700_000_000;
+    const PROFILE = "9".repeat(64);
+    const yo = ev({ pubkey: A, kind: 7, content: ":yo:", created_at: NOW, tags: yoDraft(ME, PROFILE).tags });
+    const toProfile = reaction([
+      ["e", PROFILE],
+      ["p", ME],
+      ["k", "0"],
+    ]);
+    const profile = ev({ id: PROFILE, pubkey: ME, kind: 0, content: "{}", tags: [] });
+    expect(
+      notificationsFrom([yo, toProfile], ME, { now: NOW, targetOf: () => profile })
+        .map((i) => i.kind)
+        .sort(),
+    ).toEqual(["reaction", "yo"]);
   });
 });

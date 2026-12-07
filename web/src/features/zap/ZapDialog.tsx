@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { requestZapInvoice } from "../../lib/lnurl";
+import { requestZapInvoice, type ZapInvoiceFailure } from "../../lib/lnurl";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { InfoDialog } from "../../ui/InfoDialog";
 import { QrCode } from "../../ui/QrCode";
@@ -92,22 +92,36 @@ export function ZapDialog({
     if (d && !d.open) d.showModal();
   }, []);
 
+  /** [#1099] invoice を取れなかったときの文言（額の不一致・範囲外は分ける。ほかは従来どおり） */
+  function invoiceFailureText(failure: ZapInvoiceFailure | undefined): string {
+    if (failure?.reason === "amount_mismatch") return t("web_zap_invoice_amount_mismatch");
+    if (failure?.reason === "out_of_range") {
+      return t("web_zap_amount_out_of_range", failure.minSats, failure.maxSats);
+    }
+    return t("zap_invoice_failed");
+  }
+
   async function send(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
     setError(null);
-    const pr = await requestZapInvoice({
-      recipient,
-      lud16,
-      amountSats: effectiveAmount,
-      comment,
-      eventId,
-      targetKind,
-    });
+    // [#1099] 請求書は頼んだ額（effectiveAmount）と同じ額のものしか返らない。取れなかった理由で文言を分ける
+    const failures: ZapInvoiceFailure[] = [];
+    const pr = await requestZapInvoice(
+      {
+        recipient,
+        lud16,
+        amountSats: effectiveAmount,
+        comment,
+        eventId,
+        targetKind,
+      },
+      (failure) => failures.push(failure),
+    );
     if (pr === null) {
       setBusy(false);
-      setError(t("zap_invoice_failed"));
+      setError(invoiceFailureText(failures[0]));
       return;
     }
     if (payWithWallet) {

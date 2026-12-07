@@ -1012,11 +1012,17 @@ private fun AccountSettings() {
     }
     var uploadingPic by remember { mutableStateOf(false) }
     var uploadingBanner by remember { mutableStateOf(false) }
+    // [#1105] アイコン・バナーも、投稿の画像と同じ加工（[processImage]）を通してから上げる。原寸のまま、撮影場所などの
+    // メタデータだけを落とす（取り除けない形式 = HEIC / WebP は再エンコードする）。加工できなければ上げない。
+    suspend fun uploadProfileImage(p: PickedImage): String? {
+        val clean = runCatching { processImage(p, maxDim = null, quality = EDITED_HIGH_QUALITY) }.getOrNull() ?: return null
+        return repo.uploadImage(clean.bytes, clean.mime, clean.name)
+    }
     val picPicker = rememberImagePicker { picked ->
-        picked.firstOrNull()?.let { p -> uploadingPic = true; scope.launch { picture = repo.uploadImage(p.bytes, p.mime, p.name) ?: picture; uploadingPic = false } }
+        picked.firstOrNull()?.let { p -> uploadingPic = true; scope.launch { picture = uploadProfileImage(p) ?: picture; uploadingPic = false } }
     }
     val bannerPicker = rememberImagePicker { picked ->
-        picked.firstOrNull()?.let { p -> uploadingBanner = true; scope.launch { banner = repo.uploadImage(p.bytes, p.mime, p.name) ?: banner; uploadingBanner = false } }
+        picked.firstOrNull()?.let { p -> uploadingBanner = true; scope.launch { banner = uploadProfileImage(p) ?: banner; uploadingBanner = false } }
     }
     var saving by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) }
@@ -2073,11 +2079,8 @@ internal fun LogoutConfirmDialog(onDismiss: () -> Unit) {
         confirmLabel = stringResource(Res.string.logout), destructive = true,
         onConfirm = {
             onDismiss()
-            // 外部の永続セッションを全て破棄してから未ログインへ（次回起動もゲートになる）。
-            ExternalSignerHost.provider?.logout()
-            Nip46Manager.disconnect()
-            NosskeyHost.provider?.logout()
-            SignerProvider.logout()
+            // 外部の永続セッションとウォレットの接続を全て破棄してから未ログインへ（次回起動もゲートになる）。
+            app.nostrdeck.signer.SessionLogout.run()
         },
         onDismiss = onDismiss,
     )

@@ -111,6 +111,8 @@ fun NoteItem(
 ) {
   val repo = LocalRepository.current
   val scope = rememberCoroutineScope()
+  // [#1117] 署名を伴う発行（リポスト・リアクション・通報）の入口。署名の失敗（拒否・時間切れ・解錠前）で落とさず、トーストで知らせる。
+  val launchSigned = rememberSignedLauncher(scope)
   val clipboard = rememberClipboardCopy()
   val me by (repo?.loggedInPubkey()?.collectAsState(null) ?: remember { mutableStateOf<String?>(null) })
   val bookmarks by (repo?.bookmarkIdsFlow()?.collectAsState() ?: remember { mutableStateOf(emptyList<String>()) })
@@ -373,7 +375,7 @@ fun NoteItem(
                         DeckDropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.note_repost)) },
-                                onClick = { repostMenu = false; scope.launch { repo?.publishRepost(note.event) } },
+                                onClick = { repostMenu = false; launchSigned { repo?.publishRepost(note.event) } },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.note_quote_repost)) },
@@ -388,7 +390,7 @@ fun NoteItem(
                             onClick = {
                                 // 付与済み→取り消し(kind:5)は確認を挟む。未付与→即送信。絵文字ピッカーは別途何度でも可。
                                 if (note.mineReacted) confirmUnreact = true
-                                else scope.launch { repo?.reactWithDefault(note.event) }
+                                else launchSigned { repo?.reactWithDefault(note.event) }
                             },
                         )
                         // [#932] 付いたリアクションの数（すべての絵文字の合計）。ボタンの余白の分だけ左へ寄せ、
@@ -647,7 +649,7 @@ fun NoteItem(
           title = stringResource(Res.string.unreact_title),
           text = stringResource(Res.string.unreact_text),
           confirmLabel = stringResource(Res.string.unreact_confirm), destructive = true,
-          onConfirm = { confirmUnreact = false; scope.launch { repo?.toggleReaction(note.event) } },
+          onConfirm = { confirmUnreact = false; launchSigned { repo?.toggleReaction(note.event) } },
           onDismiss = { confirmUnreact = false },
       )
   }
@@ -708,17 +710,17 @@ fun NoteItem(
   // 絵文字リアクションピッカー（NIP-25/30）。選択で kind:7 を送る。
   if (showReactionPicker) {
       ReactionPickerSheet(
-          onPick = { content, imageUrl -> scope.launch { repo?.publishReaction(note.event, content, imageUrl, announce = true) } },   // [#732]
+          onPick = { content, imageUrl -> launchSigned { repo?.publishReaction(note.event, content, imageUrl, announce = true) } },   // [#732]
           onDismiss = { showReactionPicker = false },
           targetNote = note,
-          onMake = { made -> scope.launch { repo?.publishMadeReaction(note.event, made) } },   // [#775]
+          onMake = { made -> launchSigned { repo?.publishMadeReaction(note.event, made) } },   // [#775]
       )
   }
 
   // [#6] 通報（NIP-56 kind:1984）。理由を選んで報告イベントを発行する。
   if (showReport) {
       ReportDialog(
-          onPick = { type -> showReport = false; scope.launch { repo?.reportNote(note.event, type); toast(getString(Res.string.reported_toast)) } },
+          onPick = { type -> showReport = false; launchSigned { repo?.reportNote(note.event, type); toast(getString(Res.string.reported_toast)) } },
           onDismiss = { showReport = false },
       )
   }

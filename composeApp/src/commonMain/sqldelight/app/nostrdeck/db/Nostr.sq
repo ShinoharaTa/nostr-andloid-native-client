@@ -53,6 +53,54 @@ notesByGlobOrAuthors:
 SELECT * FROM event WHERE kind = 1 AND (content GLOB :pattern OR pubkey IN :authors)
 ORDER BY created_at DESC LIMIT :limit;
 
+-- ============ event_relay: 投稿（kind:1）が届いたリレー（#1093） ============
+-- リレーを指定したグローバルカラムは、指定したリレーから届いた投稿だけを並べる。event の行だけでは、ほかのカラムが
+-- 別のリレーから受け取った投稿と見分けられないので、届いたリレーを持つ。relay は正規化した URL（末尾の / なし）。
+-- 同じ投稿が複数のリレーから届けば、リレーの数だけ行ができる。
+CREATE TABLE event_relay (
+    event_id TEXT NOT NULL,
+    relay    TEXT NOT NULL,
+    PRIMARY KEY (event_id, relay)
+);
+
+-- 手元にある投稿にだけ付ける（取り込みで弾いたもの＝削除済みなどには付けない）。
+insertEventRelay:
+INSERT OR IGNORE INTO event_relay(event_id, relay)
+SELECT id, CAST(:relay AS TEXT) FROM event WHERE id = :eventId AND kind = 1;
+
+clearEventRelays:
+DELETE FROM event_relay;
+
+-- 投稿を消したあとに残った行を掃除する（clearOrphanTags と同じ）。
+clearOrphanEventRelays:
+DELETE FROM event_relay WHERE event_id NOT IN (SELECT id FROM event);
+
+deleteRelaysForEvent:
+DELETE FROM event_relay WHERE event_id = ?;
+
+-- [#1093] 指定したリレーのどれかから届いた kind:1 を新しい順に。recentNotes の窓から Kotlin で絞ると、
+-- ほかのカラムの投稿に押し出されて件数が減る（#259 と同じ）ので SQL で直接引く。
+recentNotesFromRelays:
+SELECT * FROM event WHERE kind = 1
+  AND EXISTS (SELECT 1 FROM event_relay r WHERE r.event_id = event.id AND r.relay IN :relays)
+ORDER BY created_at DESC LIMIT :limit;
+
+-- [#1093] 「日本語」カラム（リレー指定あり）: パターンに合う投稿は、指定したリレーから届いたものだけ。
+notesByGlobFromRelays:
+SELECT * FROM event WHERE kind = 1 AND content GLOB :pattern
+  AND EXISTS (SELECT 1 FROM event_relay r WHERE r.event_id = event.id AND r.relay IN :relays)
+ORDER BY created_at DESC LIMIT :limit;
+
+-- [#1093] 上に加えて、指定の著者（自分のフォロー）の投稿は、パターンに合わなくても・どのリレーから届いても出す
+-- （フォローの投稿は読み込みリレーにも購読を張っている。#1036）。
+notesByGlobFromRelaysOrAuthors:
+SELECT * FROM event WHERE kind = 1 AND (
+    (content GLOB :pattern
+      AND EXISTS (SELECT 1 FROM event_relay r WHERE r.event_id = event.id AND r.relay IN :relays))
+    OR pubkey IN :authors
+)
+ORDER BY created_at DESC LIMIT :limit;
+
 -- ============ event_tag: タグ索引（#t ハッシュタグ等のカラム検索用） ============
 CREATE TABLE event_tag (
     event_id TEXT NOT NULL,
@@ -562,10 +610,14 @@ WHERE et.tag = 'e' AND e.kind IN (1, 6)
 GROUP BY et.value, e.kind;
 
 -- [M8-counts] 自分がリアクション済みのノート id 集合（♡ のハイライト/トグル用）。
+-- [#1134] リアクションの対象は**最後の e タグ**（NIP-25）。数え方（最後の e）と揃える。「どれかの e」で引くと、
+-- 対象の e タグを写してから対象を足すクライアントで返信に付けたリアクションが、スレッドのルートでも押した状態になり、
+-- そこで取り消すと返信へのリアクションを削除していた。最後の e は、索引に入れた順（rowid）で見る（myReactionsAll と同じ）。
 myReactedNoteIds:
 SELECT et.value FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e';
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e'
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e');
 
 -- [M8-counts] 自分がリポスト済みのノート id 集合。
 -- [#875] kind:16（汎用リポスト。kind:7 やチャットの発言のリポスト）も数える。
@@ -578,13 +630,15 @@ WHERE e.kind IN (6, 16) AND e.pubkey = ? AND et.tag = 'e';
 myReactionIdFor:
 SELECT e.id FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ? LIMIT 1;
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ?
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e') LIMIT 1;
 
 -- [M16] 指定ノートへの、指定 content の自分のリアクション1件（デフォルトリアクションのトグル用）。
 myReactionIdForContent:
 SELECT e.id FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ? AND e.content = ? LIMIT 1;
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e' AND et.value = ? AND e.content = ?
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e') LIMIT 1;
 
 -- [M16] 自分の全 kind:7（TL に「自分が◯◯にリアクション」を混ぜる用）。新しい順。
 -- スカラサブクエリで target_id を取ると、e タグ未索引の瞬間（insertEvent と indexTags の
@@ -608,7 +662,8 @@ SELECT * FROM event WHERE kind = 7 AND pubkey = ? AND content = ':yo:' ORDER BY 
 myReactionsForNotes:
 SELECT et.value AS note_id, e.content, e.tags_json FROM event e
 JOIN event_tag et ON e.id = et.event_id
-WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e';
+WHERE e.kind = 7 AND e.pubkey = ? AND et.tag = 'e'
+  AND et.rowid = (SELECT MAX(et2.rowid) FROM event_tag et2 WHERE et2.event_id = e.id AND et2.tag = 'e');
 
 -- [M9-thread] スレッド構成イベント: 指定 id 群そのもの + それらを e タグで参照する kind:1。
 -- [#84] 参照側は kind:1 に限定する。絞らないと同じ投稿を e タグ参照する kind:7(リアクション)や
@@ -690,9 +745,18 @@ SELECT key, value FROM app_setting WHERE key LIKE ? || '%';
 putSetting:
 INSERT OR REPLACE INTO app_setting(key, value) VALUES (?, ?);
 
+-- 取り込みのトランザクションの先頭で呼び、書き込みロックを先に取る（1 行も変えない）。
+-- 「読んでから書く」トランザクションは、読んだあとに別の接続が書き込むと、書き込みに移れず失敗する。
+takeWriteLock:
+UPDATE app_setting SET value = value WHERE key = '';
+
 -- [#961] 使わなくなったキーを消す（開発者のリレーへの送信待ち developer_outbox）。
 deleteSetting:
 DELETE FROM app_setting WHERE key = ?;
+
+-- [#1102] key の前方一致で消す（アカウントを切り替えたときの 'dm_seen:' など）。
+deleteSettingsByPrefix:
+DELETE FROM app_setting WHERE key LIKE ? || '%';
 
 -- ============ used_emoji: 過去に飛ばした絵文字（リアクションピッカーの「最近」） ============
 -- content = 送信した content（Unicode 絵文字 or ":shortcode:"）。image_url はカスタムのみ。

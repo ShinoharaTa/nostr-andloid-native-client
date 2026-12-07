@@ -1,11 +1,12 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, throwError } from "rxjs";
+import { Observable, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INDEXER_RELAYS } from "../../lib/columnRequest";
 import { OWN_REPLACEABLE_REFETCH_MS } from "../../nostr/ownReplaceable";
 import { defaultRelaysFor, requestOnce, resetRelays } from "../../nostr/pool";
 import { PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
+import { allAnswered } from "../../test/requestOnce";
 import {
   buildDmRelayListTemplate,
   DM_RELAY_SEED_COUNT,
@@ -135,6 +136,7 @@ describe("publishDmRelayList", () => {
       [...new Set([...DEFAULTS, ...INDEXER_RELAYS])],
       [{ kinds: [10050], authors: [me], limit: 1 }],
       OWN_REPLACEABLE_REFETCH_MS,
+      expect.any(Function),
     );
     expect(vi.mocked(publishEvent)).toHaveBeenCalledTimes(1);
     const [draft, opts] = vi.mocked(publishEvent).mock.calls[0];
@@ -152,7 +154,7 @@ describe("publishDmRelayList", () => {
   });
 
   it("応答はあったが kind:10050 が無ければ新しく作って発行する", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     await publishDmRelayList(me, urls, null);
     expect(vi.mocked(publishEvent).mock.calls[0][0].tags).toEqual([
       ["relay", "wss://a.example/"],
@@ -161,7 +163,7 @@ describe("publishDmRelayList", () => {
   });
 
   it("署名に失敗したら同じ reason の DmRelayListError", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     vi.mocked(publishEvent).mockRejectedValueOnce(new PublishError("sign-failed"));
 
     const error = await publishDmRelayList(me, urls, null).catch((e: unknown) => e);

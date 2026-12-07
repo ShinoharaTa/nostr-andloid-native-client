@@ -6,11 +6,11 @@ import { createEventLoader } from "applesauce-loaders/loaders/event-loader";
 import { use$ } from "applesauce-react/hooks/use-$";
 import { type NostrEvent, verifyEvent } from "nostr-tools/pure";
 import { useEffect, useMemo, useState } from "react";
-import { catchError, type Observable, of } from "rxjs";
+import { catchError, filter, map, type Observable, of, take } from "rxjs";
 import { nicknameOf, useNickname } from "../lib/nicknames";
 import { shortNpub } from "../lib/npub";
 import { pool, readRelays$ } from "./pool";
-import { eventStore, verifiedStoreActions } from "./store";
+import { deletionSeen$, eventStore, isDeletedByAuthor, verifiedStoreActions } from "./store";
 
 /**
  * 置換可能イベント（kind:0 プロフィール等）のバッチローダ。
@@ -161,8 +161,9 @@ export function useEventByAddress(pointer: AddressPointer | null): {
 /**
  * リポスト元の投稿。content の JSON を優先し、無ければ e タグの ID を EventStore から引く
  * （ストアに無ければ eventLoader がリレーへ取りに行く）。解決できるまでは undefined。
+ * [#1130] 埋め込まれた元投稿が削除の記憶に当たる（元の著者が消した）なら null（出さない）。
  */
-export function useRepostedEvent(repost: NostrEvent): NostrEvent | undefined {
+export function useRepostedEvent(repost: NostrEvent): NostrEvent | null | undefined {
   const pointer = useMemo(() => {
     const tag = repost.tags.find((t) => t[0] === "e");
     return tag ? getEventPointerFromETag(tag) : null;
@@ -172,12 +173,29 @@ export function useRepostedEvent(repost: NostrEvent): NostrEvent | undefined {
     () => (embedded || !pointer ? undefined : eventStore.event(pointer)),
     [embedded, pointer],
   );
-  return embedded ?? loaded;
+  // [#1130] 埋め込みはストアを通らないので、削除の記憶（元の著者の kind:5）をここで引く。表示中に削除が
+  // 届いたら描き直す（消した投稿は取りにも行かない。取れても addVerified が弾く）
+  const deleted = use$(
+    () =>
+      embedded
+        ? deletionSeen$.pipe(
+            filter(() => isDeletedByAuthor(embedded)),
+            take(1),
+            map(() => true),
+          )
+        : undefined,
+    [embedded],
+  );
+  if (embedded) return deleted || isDeletedByAuthor(embedded) ? null : embedded;
+  return loaded;
 }
 
 /** リポスト元のうち、いま手元にあるもの（content の JSON か EventStore。取りには行かない）。無ければ undefined */
 export function repostedEventNow(repost: NostrEvent): NostrEvent | undefined {
   const tag = repost.tags.find((t) => t[0] === "e");
   const pointer = tag ? getEventPointerFromETag(tag) : null;
-  return embeddedRepost(repost, pointer) ?? (pointer ? eventStore.getEvent(pointer.id) : undefined);
+  const embedded = embeddedRepost(repost, pointer);
+  // [#1130] 埋め込みは削除の記憶を引いてから使う（useRepostedEvent と同じ）
+  if (embedded) return isDeletedByAuthor(embedded) ? undefined : embedded;
+  return pointer ? eventStore.getEvent(pointer.id) : undefined;
 }

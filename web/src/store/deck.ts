@@ -299,7 +299,10 @@ export const useDeck = create<DeckState>()((set, get) => {
       const clean = tag.replace(/^#/, "").toLowerCase();
       if (clean.trim() === "") return null;
       const { columns } = get();
-      const existing = columns.find((c) => c.kind === "HASHTAG" && c.filter.hashtags[0] === clean);
+      // [#1119] 保存済みのカラムは大文字まじりのタグを持っていることがある（REQ・表示は小文字で扱う）
+      const existing = columns.find(
+        (c) => c.kind === "HASHTAG" && c.filter.hashtags[0]?.toLowerCase() === clean,
+      );
       if (existing) {
         get().jumpTo(existing.id);
         return existing.id;

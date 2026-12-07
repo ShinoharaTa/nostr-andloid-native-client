@@ -29,6 +29,17 @@ class Nip04Test {
         assertEquals(plain, Nip04.decrypt(bob, alicePub, payload2))
     }
 
+    @Test
+    fun decrypt_rejects_wrong_iv_or_ciphertext_length() {
+        val alice = ByteArray(32) { (it + 1).toByte() }
+        val bob = ByteArray(32) { (it + 101).toByte() }
+        val (data, _) = Nip04.encrypt(alice, xOnlyPubkey(bob), "hi").split("?iv=")
+        // iv が 16 バイトでない・暗号文が 16 バイトの倍数でないものは、復号に渡す前に弾く
+        assertTrue(runCatching { Nip04.decrypt(bob, xOnlyPubkey(alice), "$data?iv=AAAA") }.isFailure)
+        assertTrue(runCatching { Nip04.decrypt(bob, xOnlyPubkey(alice), "$data?iv=") }.isFailure)
+        assertTrue(runCatching { Nip04.decrypt(bob, xOnlyPubkey(alice), "AAAA?iv=AAAAAAAAAAAAAAAAAAAAAA==") }.isFailure)
+    }
+
     /** [#967] 復号を頼む前の形の確認。平文や iv の無いものは弾く。 */
     @Test
     fun isPayload_accepts_only_ciphertext_with_iv() {

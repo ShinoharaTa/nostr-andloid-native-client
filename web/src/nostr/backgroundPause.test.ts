@@ -49,7 +49,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** url へ購読を張って接続を確立し、created_at の 1 件を受ける。戻り値は接続と REQ の id */
+/** url へ購読を張って接続を確立し、created_at の 1 件と EOSE を受ける（since 差分は EOSE まで受けたリレーにだけ付く。#1115）。戻り値は接続と REQ の id */
 function subscribeAndReceive(url: string, createdAt: number) {
   subscription = subscribeTo([url], [{ kinds: [1], limit: 50 }]).subscribe();
   const socket = ScriptedWebSocket.latest(url);
@@ -61,6 +61,7 @@ function subscribeAndReceive(url: string, createdAt: number) {
     req.id,
     finalizeEvent({ kind: 1, created_at: createdAt, tags: [], content: "hi" }, generateSecretKey()),
   ]);
+  socket.push(["EOSE", req.id]);
   return { socket, id: req.id };
 }
 
@@ -132,4 +133,44 @@ it("監視をやめると NIP-46 も再開する", async () => {
   stop = undefined;
 
   expect(resumeNip46).toHaveBeenCalledTimes(1);
+});
+
+it("[#1115] 表示に戻ったとき・回線が戻ったとき（online）は、つなぎ直しの待ちを打ち切ってすぐ試す", async () => {
+  const url = "wss://wake.example/";
+  subscribeAndReceive(url, NOW - 30);
+  stop = startBackgroundPause();
+  /** 接続の失敗を重ねて、次の試行までの待ちを長くする（上限の 30 秒） */
+  const failRepeatedly = async () => {
+    for (let i = 0; i < 12; i++) {
+      ScriptedWebSocket.latest(url)?.drop();
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    const last = ScriptedWebSocket.latest(url);
+    last?.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ScriptedWebSocket.latest(url)).toBe(last);
+    return last;
+  };
+
+  // 回線が戻った
+  const beforeOnline = await failRepeatedly();
+  window.dispatchEvent(new Event("online"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ScriptedWebSocket.latest(url)).not.toBe(beforeOnline);
+
+  // タブが表に戻った（5 分たっていないので一時停止はしていない）
+  const beforeVisible = await failRepeatedly();
+  setVisibility("hidden");
+  setVisibility("visible");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ScriptedWebSocket.latest(url)).not.toBe(beforeVisible);
+  expect(retryUnsent).not.toHaveBeenCalled();
+
+  // 監視をやめたら online では試さない
+  stop?.();
+  stop = undefined;
+  const afterStop = await failRepeatedly();
+  window.dispatchEvent(new Event("online"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ScriptedWebSocket.latest(url)).toBe(afterStop);
 });

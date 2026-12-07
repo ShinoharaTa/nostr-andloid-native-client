@@ -1,12 +1,14 @@
+import type { Filter } from "applesauce-core/helpers/filter";
 import { type EventPointer, getEventPointerFromETag } from "applesauce-core/helpers/pointers";
 import { use$ } from "applesauce-react/hooks/use-$";
 import type { NostrEvent } from "nostr-tools/pure";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { combineLatest, map, Subscription, startWith } from "rxjs";
+import { auditTime, combineLatest, filter, map, Subscription, startWith } from "rxjs";
 import { useT } from "../../i18n";
 import {
   type Ctx,
   followsFilterFor,
+  isSearchColumn,
   LOADING_TIMEOUT_MS,
   mixViewsFor,
   OLDER_TIMEOUT_MS,
@@ -14,6 +16,8 @@ import {
   pagedFilterFor,
   type RequestPlan,
   requestFor,
+  requestGroups,
+  splitAuthors,
   viewFor,
 } from "../../lib/columnRequest";
 import { type ColumnSpec, encodeReqFilter } from "../../lib/columns";
@@ -58,7 +62,7 @@ export type ColumnFeed = {
   loadingOlder: boolean;
   /**
    * 続きを取りに行く。リレーごとに遡るカラム（#955 pagedFilterFor）は、下限の近くのリレーへそれぞれの境界から。
-   * それ以外は、いま出ている最古より古いものを 1 回だけ
+   * それ以外は、いま出ている最古より古いものを 1 回だけ（[#1136] 検索カラムは、このカラムの REQ で受けた最古から）
    */
   loadOlder(): void;
   /** REQ を張り直す */
@@ -66,6 +70,25 @@ export type ColumnFeed = {
 };
 
 const NO_EVENTS: NostrEvent[] = [];
+const NO_FILTERS: Filter[] = [];
+
+/**
+ * [#1114] 取得範囲を数える単位の名前（リレー × authors を分けた REQ の何番目か）。分けた REQ はそれぞれ limit 件ずつ返るので、
+ * 境界も遡りも REQ ごとに持つ。分けていない（0 番目）ならリレーの URL のまま
+ */
+function sourceOf(relay: string, part: number): string {
+  return part === 0 ? relay : `${relay}\n${part}`;
+}
+
+function partOf(source: string): { relay: string; part: number } {
+  const at = source.indexOf("\n");
+  return at === -1
+    ? { relay: source, part: 0 }
+    : { relay: source.slice(0, at), part: Number(source.slice(at + 1)) };
+}
+
+/** [#1092] 届いたリレーが増えたときの絞り直しをまとめる間隔（同じ投稿が複数のリレーから続けて届く） */
+const SEEN_RECHECK_MS = 150;
 
 const resolveEvent = (id: string) => eventStore.getEvent(id);
 
@@ -77,6 +100,9 @@ function reactionTargetOf(reaction: NostrEvent): EventPointer | null {
 
 const NO_IDS: ReadonlySet<string> = new Set();
 
+/** [#1136] 検索カラムが、自分の REQ（plan）で受け取った最古の時刻（まだ何も受けていなければ null） */
+type OwnReceived = { plan: RequestPlan; oldest: number | null };
+
 /**
  * 1 カラムの購読と表示。カラムの REQ を張ったままにし（アンマウントで CLOSE）、EventStore から条件に合う投稿を読む。
  */
@@ -84,10 +110,12 @@ const NO_IDS: ReadonlySet<string> = new Set();
  * @param options.paging false なら遡らないカラム（検索画面の結果など）。リレーごとの取得範囲を数えず、下限も掛けない
  *   （数えると、続きを取りに行かないのに下限より古い結果が隠れたままになる）
  * @param options.mute false ならミュート対象を除かない（[#1066] プロフィール画面。開いた人の投稿はそのまま見せる。ネイティブと同じ）
+ * @param options.live [#1114] デッキのカラムが渡す。false の間は REQ を張らない（1 カラム表示で、表示中とその両隣以外のカラム）。
+ *   取得範囲と手元の投稿は残し、true に戻ったら張り直す。渡したカラムは REQ ごとの受信記録を持ち越し、張り直しを since 差分にする
  */
 export function useColumnFeed(
   spec: ColumnSpec,
-  options: { paging?: boolean; mute?: boolean } = {},
+  options: { paging?: boolean; mute?: boolean; live?: boolean } = {},
 ): ColumnFeed {
   const t = useT();
   const me = useSession((s) => s.pubkey);
@@ -102,15 +130,22 @@ export function useColumnFeed(
   const filterKey = encodeReqFilter(spec.filter);
   const followKey = follows?.join(",");
   const paging = options.paging !== false;
+  const live = options.live !== false;
+  const resumable = options.live !== undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: spec と follows は中身のキー（id・filterKey・followKey）で比べる
-  const { plan, view, paged, followsReq } = useMemo(() => {
+  const { plan, view, paged, pagedParts, followsReq, ownFloor } = useMemo(() => {
     const ctx: Ctx = { me, follows, relays };
     const plan = requestFor(spec, ctx);
+    const paged = paging ? pagedFilterFor(spec, plan) : null;
     return {
       plan,
       view: viewFor(spec, ctx),
-      paged: paging ? pagedFilterFor(spec, plan) : null,
+      paged,
+      // [#1114] authors が多い（フォローが 500 人を超える）ときは、500 人ずつの別の REQ にして、それぞれ数える
+      pagedParts: paged ? splitAuthors(paged) : NO_FILTERS,
       followsReq: followsFilterFor(spec, ctx),
+      // [#1136] 検索カラムは、このカラムの REQ で受け取った最古の時刻を下限と遡りの起点にする（遡らない一覧は掛けない）
+      ownFloor: paging && isSearchColumn(spec),
     };
   }, [spec.id, filterKey, me, followKey, relays, paging]);
 
@@ -121,10 +156,24 @@ export function useColumnFeed(
   // REQ（plan）が変わったら数え直す。refresh() の張り直しでは引き継ぐ（遡って取った分は手元に残っている）
   const coverage = useRef<{ plan: RequestPlan; coverage: TimelineCoverage } | null>(null);
   const [floor, setFloor] = useState<number | null>(null);
+  // [#1114] REQ ごと・リレーごとの最終受信。止めたカラム（options.live）を動かし直すときに since 差分で張り直すために持ち越す。
+  // REQ の中身が変わった・refresh() したら捨てる（全量を取り直す）
+  const resume = useRef<{ key: readonly unknown[]; received: Map<string, Map<string, number>> } | null>(null);
+  // [#1136] 検索カラム（ownFloor）が、このカラムの REQ（検索リレーへの購読と、遡りの要求）で受け取った最古の時刻。
+  // 表示は「ストアの kind:1 全部のうち語に当たるもの」なので、ほかの経路（別のカラム・スレッド・引用元の取得）で
+  // 入った古い投稿も当たる。それを並べると、遡りがその投稿の時刻から始まり、間の検索結果を取りに行かない。
+  // これより古い投稿は並べず（floor に入れる）、遡りはここを until にする。まだ何も受けていなければ null（下限なし）。
+  // REQ（plan）が変わったら数え直す。refresh() の張り直しでは引き継ぐ
+  const received = useRef<OwnReceived | null>(null);
+  const noteReceived = useCallback((own: OwnReceived, createdAt: number) => {
+    if (own.oldest !== null && own.oldest <= createdAt) return;
+    own.oldest = createdAt;
+    // REQ が変わって数え直した後に届いた前の REQ の返事で、下限を動かさない
+    if (received.current === own) setFloor(createdAt);
+  }, []);
 
   const [epoch, setEpoch] = useState(0);
-  const [loading, setLoading] = useState(plan !== null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: epoch は refresh() で張り直すためのキー
+  const [loading, setLoading] = useState(plan !== null && live);
   useEffect(() => {
     if (plan === null) {
       setLoading(false);
@@ -134,33 +183,76 @@ export function useColumnFeed(
     if (coverage.current?.plan !== plan)
       coverage.current = { plan, coverage: new TimelineCoverage(paged?.limit ?? 0) };
     const counted = coverage.current.coverage;
-    setFloor(counted.floor());
+    if (received.current?.plan !== plan) received.current = { plan, oldest: null };
+    const own = ownFloor ? received.current : null;
+    setFloor(own ? own.oldest : counted.floor());
+    // [#1114] 離れているカラムは REQ を張らない（数えた取得範囲と手元の投稿はそのまま。近づいたら下で張り直す）
+    if (!live) {
+      setLoading(false);
+      return;
+    }
+    const resumeKey = [plan, followsReq, outboxKey, epoch];
+    if (resume.current === null || resume.current.key.some((v, i) => v !== resumeKey[i]))
+      resume.current = { key: resumeKey, received: new Map() };
+    const resumed = resume.current.received;
+    /** この REQ の受信記録（持ち越すカラムだけ渡す。それ以外は今までどおり購読ごとに持つ） */
+    const receivedOf = (req: string): [] | [Map<string, number>] => {
+      if (!resumable) return [];
+      let map = resumed.get(req);
+      if (!map) {
+        map = new Map();
+        resumed.set(req, map);
+      }
+      return [map];
+    };
     setLoading(true);
     const done = () => setLoading(false);
     const timer = setTimeout(done, LOADING_TIMEOUT_MS);
-    const track = (progress: RelayProgress) => {
-      if (progress.type === "EVENT") counted.onEvent(progress.from, progress.createdAt, false);
-      else counted.onEose(progress.from, null);
+    const track = (progress: RelayProgress, part: number) => {
+      const source = sourceOf(progress.from, part);
+      // [#1115] OPEN = REQ を送った（張り直しも）。張り直しで穴ができたら、EOSE で境界を置き直す（TimelineCoverage.onOpen）
+      if (progress.type === "OPEN") counted.onOpen(source);
+      else if (progress.type === "EVENT") counted.onEvent(source, progress.createdAt, false);
+      else counted.onEose(source, null);
       setFloor(counted.floor());
     };
     const subs = new Subscription();
     // 数える REQ（paged）と、それ以外（フォロー中に混ぜる通知・リアクション、遡り方を変えないカラム）を分けて張る
     const rest = plan.filters.filter((f) => f !== paged);
-    if (paged !== null) {
+    pagedParts.forEach((part, i) => {
       subs.add(
-        subscribeProgress(plan.relays, [paged]).subscribe((progress) => {
-          track(progress);
+        subscribeProgress(plan.relays, [part], ...receivedOf(`paged${i}`)).subscribe((progress) => {
+          track(progress, i);
           if (progress.type === "EOSE") done();
         }),
       );
+    });
+    if (own !== null) {
+      // [#1136] 検索カラムは、受け取った投稿の時刻も見る（[#1115] OPEN = REQ を送っただけ、では読み込みを終えない）
+      if (rest.length > 0) {
+        subs.add(
+          subscribeProgress(plan.relays, rest, ...receivedOf("rest0")).subscribe((progress) => {
+            if (progress.type === "EVENT") noteReceived(own, progress.createdAt);
+            else if (progress.type === "EOSE") done();
+          }),
+        );
+      }
+    } else {
+      // [#1114] authors の多いフィルタ（ステータス）は 500 人ずつの別の REQ にする
+      requestGroups(rest).forEach((filters, i) => {
+        subs.add(subscribeTo(plan.relays, filters, ...receivedOf(`rest${i}`)).subscribe(done));
+      });
     }
-    if (rest.length > 0) subs.add(subscribeTo(plan.relays, rest).subscribe(done));
     // [#1037] フォロー中の人の投稿は、指定リレーに無くても届くよう読むリレーへも張る（取得範囲には数えない）
-    if (followsReq !== null) subs.add(subscribeTo(relays, [followsReq]).subscribe());
+    if (followsReq !== null) {
+      splitAuthors(followsReq).forEach((part, i) => {
+        subs.add(subscribeTo(relays, [part], ...receivedOf(`follows${i}`)).subscribe());
+      });
+    }
     if (outboxKey !== "") {
       subs.add(
-        authorOutbox$(outboxKey.split(","), plan.filters).subscribe((progress) => {
-          if (paged !== null) track(progress);
+        authorOutbox$(outboxKey.split(","), plan.filters, ...receivedOf("outbox")).subscribe((progress) => {
+          if (paged !== null) track(progress, 0);
         }),
       );
     }
@@ -168,16 +260,37 @@ export function useColumnFeed(
       clearTimeout(timer);
       subs.unsubscribe();
     };
-  }, [plan, paged, epoch, outboxKey, followsReq, relays]);
+  }, [
+    plan,
+    paged,
+    pagedParts,
+    epoch,
+    outboxKey,
+    followsReq,
+    relays,
+    live,
+    resumable,
+    ownFloor,
+    noteReceived,
+  ]);
 
   const events =
-    use$(
-      () =>
-        eventStore
-          .timeline(view.filters)
-          .pipe(map((list) => (view.predicate ? list.filter(view.predicate) : list))),
-      [view],
-    ) ?? NO_EVENTS;
+    use$(() => {
+      const list$ = eventStore.timeline(view.filters);
+      // [#1092] 届いたリレーで絞るカラムは、手元にある投稿が指定リレーからも届いたとき（update$）にも絞り直す。
+      // timeline は投稿が増減したときしか流れない
+      const source$ = view.bySeenRelay
+        ? combineLatest([
+            list$,
+            eventStore.update$.pipe(
+              filter((e) => e.kind === 1),
+              auditTime(SEEN_RECHECK_MS),
+              startWith(null),
+            ),
+          ]).pipe(map(([list]) => list))
+        : list$;
+      return source$.pipe(map((list) => (view.predicate ? list.filter(view.predicate) : list)));
+    }, [view]) ?? NO_EVENTS;
 
   // ミュート（#465）。表示する一覧だけから除く（過去読みの起点は除く前の最古）
   const matcher = useMuteMatcher();
@@ -226,51 +339,63 @@ export function useColumnFeed(
       state.pending--;
       if (state.pending === 0) setLoadingOlder(false);
     };
+    /** until より古いものを全リレーへ 1 回だけ聞く（[#1114] authors の多いフィルタは 500 人ずつの別の REQ） */
+    const askOnce = (filters: readonly Filter[], until: number, onEvent?: (event: NostrEvent) => void) => {
+      for (const group of requestGroups(filters)) {
+        begin();
+        state.subs.add(
+          requestOnce(
+            plan.relays,
+            group.map((f) => ({ ...f, until })),
+            OLDER_TIMEOUT_MS,
+          ).subscribe({ next: onEvent, complete: finish, error: finish }),
+        );
+      }
+    };
     if (paged !== null) {
       // 購読を張る前（数え始める前）は聞かない
       if (counted === null) return;
       // [#955] 下限の近くのリレーにだけ、それぞれの境界を until にして 1 リレーずつ聞く
+      // [#1114] authors を分けた REQ は、リレーごと・REQ ごとに境界を持つ（source = リレー × 何番目の REQ か）
       const floorBefore = counted.floor();
-      const ask = (relay: string, request: OlderRequest) => {
+      const ask = (source: string, request: OlderRequest) => {
+        const { relay, part } = partOf(source);
+        const filter = pagedParts[part] ?? paged;
         begin();
-        const sub = requestFrom(relay, [{ ...paged, until: request.until }], OLDER_TIMEOUT_MS).subscribe({
+        const sub = requestFrom(relay, [{ ...filter, until: request.until }], OLDER_TIMEOUT_MS).subscribe({
           next: (reply) => {
             let next: OlderRequest | null = null;
-            if (typeof reply === "number") counted.onEvent(relay, reply, true);
-            else if (reply === "EOSE") next = counted.onEose(relay, request.seq);
-            else counted.onOlderTimeout(relay, request.seq);
+            if (typeof reply === "number") counted.onEvent(source, reply, true);
+            else if (reply === "EOSE") next = counted.onEose(source, request.seq);
+            else counted.onOlderTimeout(source, request.seq);
             // 張り直しで数え直した後に届いた古い返事で、下限を戻さない
             if (coverage.current?.coverage !== counted) return;
             setFloor(counted.floor());
             // [#962] まだ下限より浅ければ、そのリレーにだけ続けて聞く（TimelineCoverage.onEose。CATCH_UP_LIMIT 回まで）
-            if (next !== null) ask(relay, next);
+            if (next !== null) ask(source, next);
           },
           complete: finish,
           error: finish,
         });
         state.subs.add(sub);
       };
-      for (const [relay, request] of counted.olderRequests(unixNow())) ask(relay, request);
+      for (const [source, request] of counted.olderRequests(unixNow())) ask(source, request);
       // 混ぜる通知・リアクションは、これまでどおり下限から全リレーへ（数えない。下限が変わったときだけ）
       const rest = plan.filters.filter((f) => f !== paged);
       if (rest.length === 0 || floorBefore === null || floorBefore === state.oldest) return;
       state.oldest = floorBefore;
-      begin();
-      const filters = rest.map((f) => ({ ...f, until: floorBefore }));
-      state.subs.add(
-        requestOnce(plan.relays, filters, OLDER_TIMEOUT_MS).subscribe({ complete: finish, error: finish }),
-      );
+      askOnce(rest, floorBefore);
       return;
     }
-    const oldest = events.at(-1)?.created_at;
+    // [#1136] 検索カラムの起点は、このカラムの REQ で受け取った最古の時刻（いま出ている最古ではない。ほかの経路で
+    // 入った古い投稿を起点にすると、間を取りに行かない）。まだ何も受けていなければ聞かない
+    const own = ownFloor && received.current?.plan === plan ? received.current : null;
+    const oldest = ownFloor ? (own?.oldest ?? undefined) : events.at(-1)?.created_at;
     if (oldest === undefined || oldest === state.oldest || state.pending > 0) return;
     state.oldest = oldest;
-    begin();
-    const filters = plan.filters.map((f) => ({ ...f, until: oldest }));
-    state.subs.add(
-      requestOnce(plan.relays, filters, OLDER_TIMEOUT_MS).subscribe({ complete: finish, error: finish }),
-    );
-  }, [events, plan, paged]);
+    // 遡りで受け取った分だけ下限を下げる（検索カラム）
+    askOnce(plan.filters, oldest, own !== null ? (event) => noteReceived(own, event.created_at) : undefined);
+  }, [events, plan, paged, pagedParts, ownFloor, noteReceived]);
 
   const refresh = useCallback(() => setEpoch((e) => e + 1), []);
 
@@ -353,6 +478,8 @@ function useFollowingRows(
         const pointer = reactionTargetOf(reaction);
         return pointer !== null && resolved.has(pointer.id);
       },
+      // [#1135] 自分宛てのリアクションの対象が手元にあれば、その作者が自分かを確かめる（通知カラムと同じ）
+      targetOf: resolveEvent,
     });
   }, [
     views,

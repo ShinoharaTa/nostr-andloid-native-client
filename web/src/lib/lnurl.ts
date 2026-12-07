@@ -2,6 +2,7 @@ import { encodeBytes } from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-tools/pure";
 import { readRelays } from "../nostr/pool";
 import { currentSigner } from "../signer/session";
+import { bolt11Msats } from "./nip57";
 import { unixNow } from "./time";
 
 /**
@@ -15,7 +16,10 @@ export const LNURL_TIMEOUT_MS = 10_000;
 /** zap request の relays タグに入れる読むリレーの数（ネイティブと同じ） */
 export const ZAP_REQUEST_RELAYS = 6;
 
-/** payRequest のメタ（NIP-57 の allowsNostr / nostrPubkey を含む）。金額は sats */
+/**
+ * payRequest のメタ（NIP-57 の allowsNostr / nostrPubkey を含む）。金額は sats。
+ * [#1099] minSats は切り上げ・maxSats は切り捨て（msat の範囲に収まる sats の範囲）
+ */
 export type LnurlPay = {
   callback: string;
   minSats: number;
@@ -74,7 +78,7 @@ export async function fetchLnurlPay(lud16: string): Promise<LnurlPay | null> {
   if (typeof o.callback !== "string" || o.callback === "") return null;
   return {
     callback: o.callback,
-    minSats: Math.floor(numberOr(o.minSendable, 1_000) / 1000),
+    minSats: Math.ceil(numberOr(o.minSendable, 1_000) / 1000),
     maxSats: Math.floor(numberOr(o.maxSendable, 100_000_000) / 1000),
     commentAllowed: Math.floor(numberOr(o.commentAllowed, 0)),
     allowsNostr: o.allowsNostr === true,
@@ -106,20 +110,42 @@ export type ZapInvoiceRequest = {
   targetKind?: number;
 };
 
+/** [#1099] invoice を取れなかった理由（画面の文言を分ける） */
+export type ZapInvoiceFailure =
+  /** メタ・callback の取得や署名の失敗、pr の無い応答 */
+  | { reason: "unavailable" }
+  /** 頼んだ額が相手の受け取れる範囲（minSendable〜maxSendable）の外 */
+  | { reason: "out_of_range"; minSats: number; maxSats: number }
+  /** 返ってきた請求書の額が頼んだ額と違う（額なし・読めない請求書を含む） */
+  | { reason: "amount_mismatch" };
+
 /**
  * Zap の invoice（bolt11）を取る。allowsNostr のサーバには kind:9734（zap request）を currentSigner() で署名して
  * `nostr` パラメータで添える（リレーへは発行しない）。そうでなければコメントを `comment` で送る（commentAllowed 文字まで）。
- * 応答の pr を返す。取得・署名の失敗、pr が無い応答は null
+ * 応答の pr を返す。取得・署名の失敗、pr が無い応答は null。
+ * [#1099] 返ってきた請求書の額（msat）が頼んだ額と同じときだけ返す。確認画面に出すのは頼んだ額で、ウォレット
+ * （NWC・WebLN・外部）が払うのは請求書の額なので、違う請求書（額なし・読めないものを含む）は渡さず null にする。
+ * 相手の受け取れる範囲の外の額は callback へ行かずに null。理由は onFailure で知らせる
  */
-export async function requestZapInvoice(req: ZapInvoiceRequest): Promise<string | null> {
+export async function requestZapInvoice(
+  req: ZapInvoiceRequest,
+  onFailure?: (failure: ZapInvoiceFailure) => void,
+): Promise<string | null> {
+  const fail = (failure: ZapInvoiceFailure): null => {
+    onFailure?.(failure);
+    return null;
+  };
   const pay = await fetchLnurlPay(req.lud16);
-  if (pay === null) return null;
+  if (pay === null) return fail({ reason: "unavailable" });
+  if (!Number.isSafeInteger(req.amountSats) || req.amountSats < pay.minSats || req.amountSats > pay.maxSats) {
+    return fail({ reason: "out_of_range", minSats: pay.minSats, maxSats: pay.maxSats });
+  }
   const msat = req.amountSats * 1000;
   const lnurl = lnurlEncode(req.lud16);
   let url = `${pay.callback}${pay.callback.includes("?") ? "&" : "?"}amount=${msat}`;
   if (pay.allowsNostr && pay.nostrPubkey !== null) {
     const signer = currentSigner();
-    if (signer === null) return null;
+    if (signer === null) return fail({ reason: "unavailable" });
     const tags: string[][] = [
       ["relays", ...readRelays().slice(0, ZAP_REQUEST_RELAYS)],
       ["amount", String(msat)],
@@ -134,7 +160,7 @@ export async function requestZapInvoice(req: ZapInvoiceRequest): Promise<string 
     try {
       zapRequest = await signer.signEvent({ kind: 9734, content: req.comment, tags, created_at: unixNow() });
     } catch {
-      return null;
+      return fail({ reason: "unavailable" });
     }
     url += `&nostr=${encodeURIComponent(eventJson(zapRequest))}`;
     if (lnurl !== null) url += `&lnurl=${lnurl}`;
@@ -145,5 +171,7 @@ export async function requestZapInvoice(req: ZapInvoiceRequest): Promise<string 
   }
   const res = await getJson(url);
   const pr = res?.pr;
-  return typeof pr === "string" && pr !== "" ? pr : null;
+  if (typeof pr !== "string" || pr === "") return fail({ reason: "unavailable" });
+  if (bolt11Msats(pr) !== msat) return fail({ reason: "amount_mismatch" });
+  return pr;
 }

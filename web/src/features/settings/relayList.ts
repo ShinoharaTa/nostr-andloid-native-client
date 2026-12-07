@@ -3,7 +3,8 @@ import type { EventTemplate, NostrEvent } from "nostr-tools/pure";
 import { INDEXER_RELAYS } from "../../lib/columnRequest";
 import { unixNow } from "../../lib/time";
 import { isRecognizedRelayTag, type RelayPref } from "../../nostr/outbox";
-import { applyOwnRelayList, readRelays, requestOnce, writeRelays } from "../../nostr/pool";
+import { refetchReached } from "../../nostr/ownReplaceable";
+import { applyOwnRelayList, readRelays, writeRelays } from "../../nostr/pool";
 import { PublishError, type PublishFailure, publishEvent } from "../../nostr/publish";
 import { eventStore } from "../../nostr/store";
 
@@ -91,14 +92,14 @@ export async function publishRelayList(
   /** 編集を始めた時点で画面に出ていた自分の kind:10002 の id（無かったら null） */
   basedOnId: string | null,
 ): Promise<void> {
-  // complete = 少なくとも 1 つのリレーが応答した、error = どこからも応答が無かった
-  const reached = await new Promise<boolean>((resolve) => {
-    requestOnce(
-      [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
-      [{ kinds: [10002], authors: [me], limit: 1 }],
-      OWN_RELAYLIST_REFETCH_MS,
-    ).subscribe({ complete: () => resolve(true), error: () => resolve(false) });
-  });
+  // [#1124] 手元にもリレーにも kind:10002 が無いときは、書き込みリレーの半数以上が応答していなければ
+  // 「まだ無い」と決めない（refetchReached）
+  const reached = await refetchReached(
+    [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
+    [{ kinds: [10002], authors: [me], limit: 1 }],
+    OWN_RELAYLIST_REFETCH_MS,
+    () => eventStore.getReplaceable(10002, me) !== undefined,
+  );
   if (!reached) throw new RelayListError("no-relay-list");
   const base = eventStore.getReplaceable(10002, me) ?? null;
   if ((base?.id ?? null) !== basedOnId) throw new RelayListError("stale");
@@ -113,5 +114,11 @@ export async function publishRelayList(
     if (e instanceof PublishError) throw new RelayListError(e.reason, { cause: e });
     throw e;
   }
-  applyOwnRelayList(me, prefs);
+  // [#1110] 表へ反映するのは発行した一覧（read / write のどちらかがある行）と、その版の created_at。
+  // 両方オフの行は kind:10002 に入らないので、NIP-65 の行としては残さない（手動の行はそのまま残る）
+  applyOwnRelayList(
+    me,
+    prefs.filter((p) => p.read || p.write),
+    template.created_at,
+  );
 }

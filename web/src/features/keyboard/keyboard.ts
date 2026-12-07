@@ -36,7 +36,7 @@ export type KeyAction =
 export type KeyInput = Pick<
   KeyboardEvent,
   "key" | "shiftKey" | "ctrlKey" | "metaKey" | "altKey" | "isComposing" | "defaultPrevented" | "target"
-> & { keyCode?: number };
+> & { keyCode?: number; repeat?: boolean };
 
 export type KeyContext = {
   /** 投稿シート・ダイアログ・ライトボックス・メニューのどれかが開いている（一覧は除く） */
@@ -65,8 +65,20 @@ function closestMatch(target: EventTarget | null, selector: string): boolean {
  * 既に処理済み（タブ列の ←→ 等）、IME 変換中、Ctrl / ⌘ / Alt 付き（ブラウザの Ctrl/⌘+R 等を奪わない）、
  * 入力欄にフォーカス、投稿シート・ダイアログ等が開いている。一覧を開いている間は ? と Esc だけ。
  * 文字キーは大文字小文字を区別しない（CapsLock でも効く）。g と G は Shift で分ける。
+ * [#1141] 押しっぱなし（キーリピート）では、行・カラムの移動だけを続け、ほかの操作は無視する（null）。
+ * f を押し続けるとリピートのたびにリアクションの付与と取り消し（kind:7 と kind:5）を交互に発行していた。
+ * ブックマーク・投稿シート・一覧の開閉なども、1 回押して 1 回だけ動く
  */
 export function keyToAction(event: KeyInput, context: KeyContext): KeyAction | null {
+  const action = actionOf(event, context);
+  if (event.repeat === true && action !== null && action.type !== "move" && action.type !== "column") {
+    return null;
+  }
+  return action;
+}
+
+/** キーリピートを区別しない対応（keyToAction の中身） */
+function actionOf(event: KeyInput, context: KeyContext): KeyAction | null {
   if (event.defaultPrevented) return null;
   // Safari は変換確定の keydown で isComposing が false のまま keyCode 229 を送る
   if (event.isComposing || event.key === "Process" || event.keyCode === 229) return null;

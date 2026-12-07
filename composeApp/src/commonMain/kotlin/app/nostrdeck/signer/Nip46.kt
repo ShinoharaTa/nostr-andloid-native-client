@@ -163,7 +163,7 @@ class Nip46Client(
     private fun handleAuth(challenge: String) {
         val authEvent = signClientEvent(22242, "", listOf(listOf("relay", relayUrl), listOf("challenge", challenge)))
         relay.publish(RelayProtocol.auth(authEvent))
-        relay.resendSubscriptions()
+        relay.resendSubscriptions(authConfirmed = false)   // AUTH を送った直後（OK は待っていない）
     }
 
     private fun onEvent(e: NostrEvent) {

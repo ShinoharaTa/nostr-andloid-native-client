@@ -11,6 +11,8 @@
  * 状態を持つだけで通信はしない。
  */
 
+import { unixNow } from "./time";
+
 /** 遡りの要求。until はそのリレーの境界、seq は返事（onEose / onOlderTimeout）に添える番号 */
 export type OlderRequest = { until: number; seq: number };
 
@@ -22,9 +24,21 @@ export type OlderRequest = { until: number; seq: number };
  */
 export const CATCH_UP_LIMIT = 3;
 
+/** いちばん新しい受信に採る created_at の未来側の上限（秒）。壊れた時計の投稿を基準にしない（pool.ts の FUTURE_SKEW_SEC と同じ） */
+const FUTURE_SKEW_SEC = 300;
+
 type RelayCoverage = {
   /** このリレーから届いた中でいちばん古い created_at */
   oldest: number | null;
+  /** このリレーから届いた中でいちばん新しい created_at（張り直しで穴ができたかの判定に使う。#1115） */
+  newest: number | null;
+  /**
+   * [#1115] 張り直した REQ の、EOSE までの受信（最初の取得が終わった後の張り直しだけ。それ以外は null）。
+   * received = 届いた件数、oldest = その中でいちばん古い時刻、newestBefore = 張り直す前の newest
+   */
+  resend: { received: number; oldest: number | null; newestBefore: number | null } | null;
+  /** [#1115] 境界を置き直したときに遡りの返事を待っていた。その返事（イベント）は、次に遡りを出すまで数えない */
+  staleOlder: boolean;
   /** 最初の購読（EOSE まで）で届いた件数。EOSE のときに limit 未満なら、このリレーにはもう先が無い */
   initialReceived: number;
   /** 最初の購読の EOSE が届いた。届くまでは境界が定まらないので、下限にも遡りにも使わない */
@@ -51,6 +65,7 @@ function settled(r: RelayCoverage): r is RelayCoverage & { oldest: number } {
 /** r を返事待ちにして、その境界から聞く要求を作る */
 function ask(r: RelayCoverage & { oldest: number }): OlderRequest {
   r.olderInFlight = true;
+  r.staleOlder = false;
   r.oldestAtRequest = r.oldest;
   r.olderSeq++;
   return { until: r.oldest, seq: r.olderSeq };
@@ -63,14 +78,23 @@ export class TimelineCoverage {
   /** shownFloor が一度決まった。それまでの null は「まだ決まっていない」、決まった後の null は「下限なし」（いちばん古い） */
   private floorDecided = false;
 
-  /** @param limit 1 回の REQ で聞く件数。最初の取得でこれより少なく返したリレーは、持っている分をすべて返したとみなす（0 なら件数では判断しない） */
-  constructor(private readonly limit: number) {}
+  /**
+   * @param limit 1 回の REQ で聞く件数。最初の取得でこれより少なく返したリレーは、持っている分をすべて返したとみなす（0 なら件数では判断しない）
+   * @param now 今の時刻（秒）。テストで差し替える
+   */
+  constructor(
+    private readonly limit: number,
+    private readonly now: () => number = unixNow,
+  ) {}
 
   private relay(url: string): RelayCoverage {
     let r = this.relays.get(url);
     if (!r) {
       r = {
         oldest: null,
+        newest: null,
+        resend: null,
+        staleOlder: false,
         initialReceived: 0,
         initialDone: false,
         olderInFlight: false,
@@ -85,12 +109,37 @@ export class TimelineCoverage {
     return r;
   }
 
+  /**
+   * [#1115] そのリレーへカラムの REQ を送った（最初の 1 回と、再接続・再開・AUTH 後・refresh() の張り直しのたび）。
+   *
+   * 張り直しは limit を付けたままなので、離れていた間の分が limit を超えると、手元の古い投稿と新しい limit 件の間に穴ができる。
+   * 遡りは境界（いちばん古い時刻）から聞くので、この穴は埋まらない。そこで、張り直しから EOSE までの受信を数えておき、
+   * 穴ができていたら onEose で境界を置き直す（settleResend）。
+   * 最初の取得が終わる前の張り直しは、全量をもう一度受ける（since は付かない）ので、件数を数え直すだけ
+   */
+  onOpen(relay: string): void {
+    const r = this.relay(relay);
+    if (!r.initialDone) {
+      r.initialReceived = 0;
+      return;
+    }
+    r.resend = { received: 0, oldest: null, newestBefore: r.newest };
+  }
+
   /** イベントが届いた。older は遡りの要求への返事か（false = カラムの購読そのもの） */
   onEvent(relay: string, createdAt: number, older: boolean): void {
     const r = this.relay(relay);
+    // [#1115] 境界を置き直したときに出ていた遡りの返事は数えない（置き直した境界を、前の境界より古い時刻へ戻してしまう）
+    if (older && r.staleOlder) return;
     r.oldest = r.oldest === null ? createdAt : Math.min(r.oldest, createdAt);
+    if (createdAt <= this.now() + FUTURE_SKEW_SEC && (r.newest === null || createdAt > r.newest))
+      r.newest = createdAt;
     if (older) r.unresponsive = false;
     else if (!r.initialDone) r.initialReceived++;
+    else if (r.resend !== null) {
+      r.resend.received++;
+      r.resend.oldest = r.resend.oldest === null ? createdAt : Math.min(r.resend.oldest, createdAt);
+    }
     this.holdFloor();
   }
 
@@ -113,9 +162,34 @@ export class TimelineCoverage {
       r.initialDone = true;
       // 聞いた件数より少なければ、持っている分をすべて返した（遡っても何も無いので、下限を持ち上げない）
       if (r.initialReceived === 0 || r.initialReceived < this.limit) r.exhausted = true;
+    } else if (r.resend !== null) {
+      this.settleResend(r, r.resend);
     }
     this.holdFloor();
     return olderSeq !== null ? this.catchUp(r) : null;
+  }
+
+  /**
+   * [#1115] 張り直した REQ の EOSE。届いた件数が limit に達していて、その回の最古が張り直す前の最新より新しければ、
+   * その間（張り直す前の最新 〜 この回の最古）がこのリレーから届いていない。境界をこの回の最古に置き直し
+   * （間は遡りで埋まる）、下限も決め直す（穴より古い行は、遡って埋まるまで出さない。ここだけは下限が新しい方へ動く）。
+   * limit 未満なら離れていた間の分はすべて届いているし、最古が前の最新まで届いていればつながっているので、何もしない
+   */
+  private settleResend(r: RelayCoverage, resend: NonNullable<RelayCoverage["resend"]>): void {
+    r.resend = null;
+    const { received, oldest, newestBefore } = resend;
+    if (this.limit <= 0 || received < this.limit) return;
+    if (oldest === null || newestBefore === null || oldest <= newestBefore) return;
+    r.oldest = oldest;
+    r.exhausted = false;
+    r.unresponsive = false;
+    // 前の境界から出していた遡りは取り下げる（遅れた返事は数えない）
+    if (r.olderInFlight) r.staleOlder = true;
+    r.olderInFlight = false;
+    r.olderSeq++;
+    r.catchUps = 0;
+    this.shownFloor = this.boundary(false);
+    this.floorDecided = this.shownFloor !== null;
   }
 
   /** [#962] 下限より浅いところで止まっているリレーに、続けて聞く要求（onEose）。追いついたリレーには聞かない */
@@ -144,7 +218,7 @@ export class TimelineCoverage {
    * 画面に並べてよい下限（これより古い投稿は、どこかのリレーの分が抜けているかもしれない）。
    * まだ先があるリレーの境界のうち、いちばん新しいもの。そういうリレーが無ければ null（下限なし）。
    * 最初の取得が終わっていないリレーは数えない（届いた分だけで境界を置くと、手元にある投稿がいったん全部隠れてしまう）。
-   * [#962] 一度決まったら新しい方へは戻さない（holdFloor）
+   * [#962] 一度決まったら新しい方へは戻さない（holdFloor）。[#1115] 張り直しで穴ができたときだけ決め直す（settleResend）
    */
   floor(): number | null {
     return this.shownFloor;
