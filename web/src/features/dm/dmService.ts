@@ -8,7 +8,7 @@ import type { DmMessageRow, NostrismDb } from "../../db/schema";
 import { INDEXER_RELAYS, LOADING_TIMEOUT_MS } from "../../lib/columnRequest";
 import { readRelays, readRelays$, requestOnce, subscribeUnstored } from "../../nostr/pool";
 import { eventStore } from "../../nostr/store";
-import { currentSigner, useSession } from "../../signer/session";
+import { currentSigner, onSignerChange, signerKey, useSession } from "../../signer/session";
 import { createDecryptQueue, type DecryptQueue, type DecryptResult } from "./decryptQueue";
 import { dmRelaysFromEvent } from "./dmRelays";
 import { clearSeen, loadSeen } from "./dmSeen";
@@ -84,6 +84,9 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
  * ログイン中のアカウントに合わせて DM の購読・復号・保存を張り替える（起動時に DB を開いた後で 1 度）。
  * ログアウト・アカウントの切り替えでは購読と復号を止め、DB の DM（dmMessages / dmProcessed）と前のアカウントの既読を
  * 全部消す（共用の端末で他人に DM を残さない）。戻り値は止める関数（DB は消さない）。
+ * [#1118] 同じアカウントのまま署名者が変わったとき（パスキーの解錠・登録・解除）は、DB も既読も消さずに
+ * 新しい署名者で始め直す。begin は署名者を 1 度だけ取るので、起動時に未解錠（署名者なし）で始めたままだと
+ * 購読を張らず、解錠しても「送れません」のままになる。
  */
 export function startDm(opts: { database?: NostrismDb | null } = {}): () => void {
   const target = opts.database !== undefined ? opts.database : db;
@@ -96,8 +99,19 @@ export function startDm(opts: { database?: NostrismDb | null } = {}): () => void
     return run;
   };
 
-  const follow = (me: string | null) => {
-    if ((active?.me ?? null) === me) return;
+  /** active を始めたときの署名者（signerKey()） */
+  let startedWith = "";
+  const follow = () => {
+    const me = useSession.getState().pubkey;
+    const signer = signerKey();
+    if ((active?.me ?? null) === me) {
+      if (active && me && signer !== startedWith) {
+        active.stop();
+        startedWith = signer;
+        active = begin(me, serial, true);
+      }
+      return;
+    }
     if (active) {
       active.stop();
       clearSeen(active.me);
@@ -109,26 +123,40 @@ export function startDm(opts: { database?: NostrismDb | null } = {}): () => void
         await database.dmProcessed.clear();
       });
     }
-    if (me) active = begin(me, serial);
+    if (me) {
+      startedWith = signer;
+      active = begin(me, serial);
+    }
   };
-  follow(useSession.getState().pubkey);
-  const unsubscribe = useSession.subscribe((state) => follow(state.pubkey));
+  follow();
+  const unsubscribe = useSession.subscribe(follow);
+  const unsubscribeSigner = onSignerChange(follow);
   return () => {
     unsubscribe();
+    unsubscribeSigner();
     active?.stop();
     active = null;
     wantDecrypt = false;
   };
 }
 
-/** me でログインした状態の DM を始める（DB の読み込み → 購読 → 復号） */
+/**
+ * me でログインした状態の DM を始める（DB の読み込み → 購読 → 復号）。
+ * restart = 同じアカウントで署名者だけ変わった（[#1118]）。出している DM・既読はそのままにする
+ */
 function begin(
   me: string,
   serial: (label: string, op: (database: NostrismDb) => Promise<void>) => Promise<void>,
+  restart = false,
 ): Running {
-  useDm.getState().reset(me);
-  loadSeen(me);
-  const signer = currentSigner();
+  if (restart) {
+    useDm.setState({ loaded: false, pending: 0, decrypting: false, paused: false });
+  } else {
+    useDm.getState().reset(me);
+    loadSeen(me);
+  }
+  // 利用者の操作ではないので background（未解錠の案内を積み続けない。解錠されたら startDm が始め直す）
+  const signer = currentSigner({ background: true });
   // nsec の復号失敗は何度やっても同じ（= 壊れている）。NIP-07 / NIP-46 の失敗は拒否・無応答かもしれない
   const decryptErrorIsInvalid = useSession.getState().method === "local";
   const nip17 = signer?.caps.has("nip44") ? "ok" : "no-nip44";

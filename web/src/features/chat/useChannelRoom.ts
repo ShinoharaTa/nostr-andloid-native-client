@@ -1,6 +1,6 @@
 import { use$ } from "applesauce-react/hooks/use-$";
 import type { NostrEvent } from "nostr-tools/pure";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LOADING_TIMEOUT_MS } from "../../lib/columnRequest";
 import { subscribeTo, useReadRelays } from "../../nostr/pool";
 import { eventStore } from "../../nostr/store";
@@ -8,13 +8,8 @@ import { normalizeRelayUrl } from "../compose/tags";
 import { useMuteMatcher } from "../mute/muteList";
 import { groupReactions, lastETagValue, type ReactionGroup } from "../thread/engagement";
 import { ensureChannels, useChannel } from "./channels";
-import {
-  isChatMessageMuted,
-  REACTION_LIMIT,
-  REACTION_TARGET_MAX,
-  ROOM_LIMIT,
-  ROOM_SHOW_MAX,
-} from "./chatMessage";
+import { isChatMessageMuted, REACTION_TARGET_MAX, ROOM_LIMIT, ROOM_SHOW_MAX } from "./chatMessage";
+import { createReactionSubscriber, type ReactionSubscriber } from "./reactionRequest";
 
 export type ChannelRoomFeed = {
   /** 最初の EOSE（または 8 秒経過）まで true */
@@ -43,7 +38,7 @@ function relayKeyOf(read: readonly string[], channelRelays: readonly string[]): 
 /**
  * チャンネルのルーム（ネイティブ LiveChannelRoom + subscribeChannel / connectChannelRelays / subscribeChannelReactions）。
  * kind:42 `#e=[channelId]` を read リレーとチャンネルのリレーへ張ったままにし、表示中の発言へのリアクション（kind:7）も
- * 購読する。チャンネルのリレーを知るため、一覧がまだ無ければ取りに行く。
+ * 購読する（発言が届くたびには張り直さない #1113）。チャンネルのリレーを知るため、一覧がまだ無ければ取りに行く。
  */
 export function useChannelRoom(channelId: string, revealMuted = false): ChannelRoomFeed {
   const channel = useChannel(channelId);
@@ -79,17 +74,26 @@ export function useChannelRoom(channelId: string, revealMuted = false): ChannelR
     return revealMuted ? shown : shown.filter((m) => !isChatMessageMuted(matcher, m));
   }, [all, matcher, revealMuted]);
 
-  // 表示中の発言へのリアクション（id の並びが変わったら張り直す）
+  // 表示中の発言へのリアクション
   const targetKey = messages
     .slice(0, REACTION_TARGET_MAX)
     .map((m) => m.id)
     .join(",");
+  // [#1113] id の並びが変わるたびに張り直さない。変化をまとめてから、増えた id だけ全件・聞いた id は since つきで
+  // 聞き直す（reactionRequest.ts）。購読先が変わったら、新しい購読先には一から聞く
+  const reactionSubscriber = useRef<ReactionSubscriber | null>(null);
   useEffect(() => {
-    if (targetKey === "") return;
-    const sub = subscribeTo(relayKey.split("\n"), [
-      { kinds: [7], "#e": targetKey.split(","), limit: REACTION_LIMIT },
-    ]).subscribe();
-    return () => sub.unsubscribe();
+    const relays = relayKey.split("\n");
+    const subscriber = createReactionSubscriber((filters) => subscribeTo(relays, filters).subscribe());
+    reactionSubscriber.current = subscriber;
+    return () => {
+      subscriber.stop();
+      reactionSubscriber.current = null;
+    };
+  }, [relayKey]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: relayKey が変わると上の effect が購読を作り直すので、今の id を渡し直す
+  useEffect(() => {
+    reactionSubscriber.current?.update(targetKey === "" ? [] : targetKey.split(","));
   }, [targetKey, relayKey]);
 
   const reactionEvents =

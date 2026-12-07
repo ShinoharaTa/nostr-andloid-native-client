@@ -35,7 +35,7 @@ import {
   withClientTag,
 } from "./publish";
 import type { Signer } from "./signer";
-import { eventStore } from "./store";
+import { addVerified, eventStore, loadDeletionMemory, resetDeletionMemoryForTest } from "./store";
 
 // リレーには繋がず、送信ごとに Subject を返す（OK はテストから流す）
 vi.mock("./pool", async () => {
@@ -82,6 +82,7 @@ beforeEach(() => {
 afterEach(() => {
   noticeSub?.unsubscribe();
   resetPublishQueueForTest();
+  resetDeletionMemoryForTest();
   vi.useRealTimers();
   vi.restoreAllMocks();
   useSession.setState({ status: "loading", method: null, pubkey: null });
@@ -446,6 +447,108 @@ describe("再送", () => {
     expect(eventStore.getEvent(signed.id)).toBeUndefined();
     expect(await database.publishQueue.get(signed.id)).toBeUndefined();
     expect(discardUnsent(signed.id)).toBeNull();
+  });
+});
+
+describe("[#1104] 削除した投稿・リアクションを送信キューから外す", () => {
+  function deletionOf(target: NostrEvent): { kind: number; content: string; tags: string[][] } {
+    return {
+      kind: 5,
+      content: "",
+      tags: [
+        ["e", target.id],
+        ["k", String(target.kind)],
+      ],
+    };
+  }
+
+  it("未受理の行がある投稿を削除（kind:5 を発行）すると、行が消えて再送の対象にならない", async () => {
+    const database = await openDb();
+    await startPublishQueue({ database });
+    setPublishAccount(me);
+    const signed = await publishEvent(note("消す"), { signer });
+    vi.advanceTimersByTime(10_000);
+    expect(unsentHas(signed.id)).toBe(true);
+    expect((await database.publishQueue.get(signed.id))?.attempts).toBe(1);
+
+    const deletion = await publishEvent(deletionOf(signed), { signer });
+
+    expect(unsentHas(signed.id)).toBe(false);
+    expect(await database.publishQueue.get(signed.id)).toBeUndefined();
+    // kind:5 は発行する（一部のリレーには届いているかもしれない）
+    expect(sends.map((s) => s.event.id)).toEqual([signed.id, deletion.id]);
+
+    // kind:5 も未受理になった後の再送（自動・手動）で、消した投稿は送らない
+    vi.advanceTimersByTime(30_000);
+    retryUnsent();
+    retryUnsentNow(signed.id);
+    expect(sends.map((s) => s.event.id)).toEqual([signed.id, deletion.id, deletion.id]);
+  });
+
+  it("送信中（受理待ち）の行も外し、送信を打ち切る。未送信にもしない", async () => {
+    const database = await openDb();
+    await startPublishQueue({ database });
+    const signed = await publishEvent(note("送信中に消す"), { signer });
+    expect(sends[0].responses.observed).toBe(true);
+
+    await publishEvent(deletionOf(signed), { signer });
+
+    expect(sends[0].responses.observed).toBe(false);
+    expect(await database.publishQueue.get(signed.id)).toBeUndefined();
+    vi.advanceTimersByTime(10_000);
+    expect(unsentHas(signed.id)).toBe(false);
+    expect(await database.publishQueue.get(signed.id)).toBeUndefined();
+  });
+
+  it("未受理のリアクション（kind:7）の取り消しも同じ", async () => {
+    await startPublishQueue({ database: null });
+    setPublishAccount(me);
+    const reaction = await publishEvent({ kind: 7, content: "+", tags: [["e", "a".repeat(64)]] }, { signer });
+    vi.advanceTimersByTime(10_000);
+    expect(unsentHas(reaction.id)).toBe(true);
+
+    await publishEvent(deletionOf(reaction), { signer });
+
+    expect(unsentHas(reaction.id)).toBe(false);
+    vi.advanceTimersByTime(30_000);
+    retryUnsent();
+    expect(sends.filter((s) => s.event.id === reaction.id)).toHaveLength(1);
+  });
+
+  it("ほかの端末で出した自分の kind:5 を受け取ったときも外す。他人の kind:5 では外さない", async () => {
+    const database = await openDb();
+    await startPublishQueue({ database });
+    const signed = await publishEvent(note("ほかの端末で消す"), { signer });
+    vi.advanceTimersByTime(10_000);
+    expect(unsentHas(signed.id)).toBe(true);
+
+    const template = { ...deletionOf(signed), created_at: signed.created_at + 1 };
+    addVerified(finalizeEvent(template, generateSecretKey()), "wss://r1");
+    expect(unsentHas(signed.id)).toBe(true);
+    expect(await database.publishQueue.get(signed.id)).toBeDefined();
+
+    addVerified(finalizeEvent(template, secretKey), "wss://r1");
+    expect(unsentHas(signed.id)).toBe(false);
+    expect(await database.publishQueue.get(signed.id)).toBeUndefined();
+  });
+
+  it("起動時の復元: 削除の記憶にある行は捨てる（ストアに出さず、DB から消し、送らない）", async () => {
+    const deleted = signedBy(secretKey, "消したはず");
+    const kept = signedBy(secretKey, "残す");
+    loadDeletionMemory([{ id: deleted.id }], []);
+    const database = await openDb();
+    await database.publishQueue.bulkPut([rowOf(deleted, 1), rowOf(kept, 1)]);
+
+    await startPublishQueue({ database });
+
+    expect(await database.publishQueue.get(deleted.id)).toBeUndefined();
+    expect(await database.publishQueue.get(kept.id)).toBeDefined();
+    expect(unsentHas(deleted.id)).toBe(false);
+    expect(eventStore.getEvent(deleted.id)).toBeUndefined();
+
+    setPublishAccount(me);
+    retryUnsentNow(deleted.id);
+    expect(sends.map((s) => s.event.id)).toEqual([kept.id]);
   });
 });
 

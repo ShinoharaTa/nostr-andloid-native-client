@@ -1,9 +1,10 @@
 import { normalizeURL } from "applesauce-core/helpers/url";
 import type { AuthSigner } from "applesauce-relay/types";
 import { makeAuthEvent } from "nostr-tools/nip42";
-import { finalizeEvent } from "nostr-tools/pure";
+import { finalizeEvent, type NostrEvent } from "nostr-tools/pure";
 import { BehaviorSubject, type Subscription } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePasskeyLock } from "../signer/passkeyVault";
 import { currentSigner, useSession } from "../signer/session";
 import { createTestSigner } from "../test/fakeSigner";
 import { ScriptedWebSocket } from "../test/scriptedWebSocket";
@@ -62,11 +63,16 @@ it("ポリシーは nostrism.nip42AuthPolicy に保存する", () => {
 class FakeAuthRelay implements AuthRelay {
   readonly challenge$ = new BehaviorSubject<string | null>(null);
   readonly connected$ = new BehaviorSubject(true);
+  /** 成立した認証（applesauce-relay の Relay と同じく、応答と送った kind:22242 を持つ） */
+  readonly authenticationResponse$ = new BehaviorSubject<{ ok: boolean; from: string } | null>(null);
+  readonly authentication$ = new BehaviorSubject<NostrEvent | null>(null);
   readonly authenticate = vi.fn(async (signer: AuthSigner) => {
     const challenge = this.challenge$.value;
     if (!challenge) throw new Error("no challenge");
-    await signer.signEvent(makeAuthEvent(this.url, challenge));
-    return { ok: true, from: this.url };
+    this.authentication$.next(await signer.signEvent(makeAuthEvent(this.url, challenge)));
+    const response = { ok: true, from: this.url };
+    this.authenticationResponse$.next(response);
+    return response;
   });
 
   constructor(readonly url: string) {}
@@ -103,6 +109,7 @@ describe("AUTH への応答", () => {
     stop?.();
     stop = undefined;
     useSession.setState({ status: "loading", method: null, pubkey: null });
+    usePasskeyLock.setState({ state: "none" });
     vi.mocked(currentSigner).mockReset();
     localStorage.clear();
     useAuthPolicy.setState({ policy: "dm" });
@@ -190,6 +197,60 @@ describe("AUTH への応答", () => {
     relay.challenge$.next("c1");
     await flush();
     expect(failing).toHaveBeenCalledTimes(1);
+  });
+
+  it("[#1118] パスキーが未解錠のあいだは応答せず、解錠したら同じチャレンジに応答する", async () => {
+    // 起動時の未解錠: セッションは in のまま、署名者だけ無い
+    vi.mocked(currentSigner).mockReturnValue(null);
+    usePasskeyLock.setState({ state: "locked" });
+    const relay = new FakeAuthRelay("wss://locked.example/");
+    watch(relay);
+    relay.challenge$.next("c1");
+    await flush();
+    expect(relay.authenticate).not.toHaveBeenCalled();
+    // 裏の処理として呼ぶ（リレーごとに「パスキーで解錠してください」を積まない）
+    expect(vi.mocked(currentSigner).mock.calls.every(([opts]) => opts?.background === true)).toBe(true);
+
+    vi.mocked(currentSigner).mockReturnValue(signer);
+    usePasskeyLock.setState({ state: "unlocked" });
+    await flush();
+    expect(relay.authenticate).toHaveBeenCalledTimes(1);
+    expect(signEvent).toHaveBeenCalledTimes(1);
+
+    // 保護の解除（同じアカウントのまま鍵の置き場が変わる）では署名し直さない
+    usePasskeyLock.setState({ state: "none" });
+    await flush();
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    usePasskeyLock.setState({ state: "none" });
+  });
+
+  it("[#1118] 同じ接続のままアカウントを替えたら、前の認証を忘れて新しい署名者で同じチャレンジに応答し直す", async () => {
+    const relay = new FakeAuthRelay("wss://switch.example/");
+    watch(relay);
+    relay.challenge$.next("c1");
+    await flush();
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    expect(relay.authenticationResponse$.value?.ok).toBe(true);
+    expect(relay.authentication$.value?.pubkey).toBe(pubkey);
+
+    // ログアウト: 接続に残った前のアカウントの認証を忘れる（成立した扱いをやめる）
+    vi.mocked(currentSigner).mockReturnValue(null);
+    useSession.setState({ status: "out", method: null, pubkey: null });
+    await flush();
+    expect(relay.authenticationResponse$.value).toBeNull();
+    expect(relay.authentication$.value).toBeNull();
+
+    // 別のアカウントでログイン: 接続は生きたまま（チャレンジは同じ）でも新しい署名者で応答する
+    const next = createTestSigner();
+    const nextSign = vi.fn(next.signer.signEvent);
+    vi.mocked(currentSigner).mockReturnValue({ ...next.signer, signEvent: nextSign });
+    useSession.setState({ status: "in", method: "local", pubkey: next.pubkey });
+    await flush();
+    expect(nextSign).toHaveBeenCalledTimes(1);
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    expect(relay.authenticate).toHaveBeenCalledTimes(2);
+    expect(relay.authenticationResponse$.value?.ok).toBe(true);
+    expect(relay.authentication$.value?.pubkey).toBe(next.pubkey);
   });
 
   it("dm では自分のリレーと自分の kind:10050 のリレーだけに応答する（kind:10050 が届いたら判定し直す）", async () => {
@@ -298,5 +359,53 @@ describe("AUTH 成立後の張り直し（applesauce-relay の実物 + 偽の We
       { id: req.id, filters },
     ]);
     expect(pool.relay(url).authenticated).toBe(true);
+  });
+
+  it("[#1118] 同じ接続のままアカウントを替えたら認証していない状態に戻り、新しいアカウントの AUTH が成立したら購読を張り直す", async () => {
+    const url = "wss://auth-switch.example/";
+    const a = createTestSigner();
+    const b = createTestSigner();
+    vi.mocked(currentSigner).mockReturnValue(a.signer);
+    useSession.setState({ status: "in", method: "local", pubkey: a.pubkey });
+    setAuthPolicy("always");
+    stop = watchRelayAuth(pool);
+    subscriptions.push(subscribeTo([url], [{ kinds: [1], limit: 5 }]).subscribe());
+
+    const socket = ScriptedWebSocket.latest(url);
+    if (!socket) throw new Error("no socket");
+    socket.accept();
+    const sentAuths = () => socket.sent.filter((m) => m[0] === "AUTH").map((m) => m[1] as NostrEvent);
+    socket.push(["AUTH", "challenge-1"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentAuths().map((e) => e.pubkey)).toEqual([a.pubkey]);
+    socket.push(["OK", sentAuths()[0].id, true, ""]);
+    await vi.advanceTimersByTimeAsync(0);
+    const relay = pool.relay(url);
+    expect(relay.authenticatedAs).toBe(a.pubkey);
+    const reqs = socket.reqs().length;
+
+    // ログアウト: 接続は生きたまま。前のアカウントで認証済みの扱いをやめる（新しい AUTH は送らない）
+    vi.mocked(currentSigner).mockReturnValue(null);
+    useSession.setState({ status: "out", method: null, pubkey: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relay.authenticated).toBe(false);
+    expect(relay.authenticatedAs).toBeNull();
+    expect(sentAuths()).toHaveLength(1);
+
+    // 別のアカウントでログイン: 同じチャレンジへ新しい署名者で応答し直す
+    vi.mocked(currentSigner).mockReturnValue(b.signer);
+    useSession.setState({ status: "in", method: "local", pubkey: b.pubkey });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentAuths().map((e) => e.pubkey)).toEqual([a.pubkey, b.pubkey]);
+    expect(sentAuths()[1].tags).toEqual([
+      ["relay", url],
+      ["challenge", "challenge-1"],
+    ]);
+    expect(relay.authenticated).toBe(false);
+    socket.push(["OK", sentAuths()[1].id, true, ""]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relay.authenticatedAs).toBe(b.pubkey);
+    // 成立した瞬間として流れるので、張ったままの購読を張り直す（pool.ts の liveReq）
+    expect(socket.reqs()).toHaveLength(reqs + 1);
   });
 });

@@ -330,6 +330,28 @@ describe("選択中の投稿への操作", () => {
     expect(reactWithDefault).toHaveBeenCalledWith(FOLLOWING[1]);
   });
 
+  it("[#1141] f / b を押しっぱなしにしても、リアクション・ブックマークは最初の 1 回だけ（j の押しっぱなしは進み続ける）", () => {
+    useSession.setState({ status: "in", method: "local", pubkey: getPublicKey(KEY) });
+    renderDeck();
+    press("j");
+    press("f");
+    // キーリピートの keydown（repeat: true）。付与と取り消し（kind:7 と kind:5）を交互に発行しない
+    for (let i = 0; i < 5; i++) expect(press("f", { repeat: true })).toBe(false);
+    expect(reactWithDefault).toHaveBeenCalledTimes(1);
+
+    press("b");
+    for (let i = 0; i < 5; i++) press("b", { repeat: true });
+    expect(vi.mocked(toggleBookmark)).toHaveBeenCalledTimes(1);
+
+    press("n", { repeat: true });
+    expect(useCompose.getState().request).toBeNull();
+
+    expect(selectedRow("c_following")).toBe(0);
+    press("j", { repeat: true });
+    press("j", { repeat: true });
+    expect(selectedRow("c_following")).toBe(2);
+  });
+
   it("b で選択中の投稿のブックマークをトグルする（押した時点の状態に合わせて向きを決める）", () => {
     useSession.setState({ status: "in", method: "local", pubkey: getPublicKey(KEY) });
     renderDeck();

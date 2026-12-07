@@ -1,9 +1,10 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, throwError } from "rxjs";
+import { Observable, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requestOnce } from "../../nostr/pool";
 import { PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
+import { allAnswered } from "../../test/requestOnce";
 import {
   buildPinnedHashtagsTemplate,
   normalizeHashtag,
@@ -48,14 +49,14 @@ function pinnedEvent(tags: string[][], createdAt: number, content = ""): NostrEv
 
 /** 取り直しで latest が届く（リレーは応答する） */
 function refetchReturns(latest: NostrEvent | null) {
-  vi.mocked(requestOnce).mockImplementation(() =>
+  vi.mocked(requestOnce).mockImplementation((...args) =>
     latest
       ? new Observable<NostrEvent>((subscriber) => {
           addVerified(latest, "wss://relay.example");
           subscriber.next(latest);
           subscriber.complete();
         })
-      : EMPTY,
+      : allAnswered(...args),
   );
 }
 

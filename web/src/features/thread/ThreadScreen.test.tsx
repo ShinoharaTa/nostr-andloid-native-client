@@ -12,6 +12,7 @@ import { useEventByAddress } from "../../nostr/loaders";
 import { subscribeTo } from "../../nostr/pool";
 import { eventStore } from "../../nostr/store";
 import { renderWithRouter } from "../../test/renderWithRouter";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import cardStyles from "./CommentRootCard.module.css";
 import reactorStyles from "./ReactorRow.module.css";
 import { ThreadScreen } from "./ThreadScreen";
@@ -88,35 +89,26 @@ function conversation(focusTags: string[][] = []) {
   return { root, focus, reply };
 }
 
-/** target への Zap 受領（kind:9735）。金額は Zap リクエストの amount（msat） */
+/** target への Zap 受領（kind:9735）。署名の通った Zap リクエストつき、金額は bolt11 */
 function storedZap(
   target: NostrEvent,
   {
-    sender,
+    senderKey = generateSecretKey(),
     sats,
     comment = "",
     createdAt = 2_000,
-  }: { sender: string; sats: number; comment?: string; createdAt?: number },
+  }: { senderKey?: Uint8Array; sats: number; comment?: string; createdAt?: number },
 ): NostrEvent {
-  const request = {
-    kind: 9734,
-    pubkey: sender,
-    content: comment,
-    tags: [
-      ["amount", String(sats * 1000)],
-      ["e", target.id],
-    ],
-  };
-  return stored(
-    9735,
-    [
-      ["e", target.id],
-      ["p", target.pubkey],
-      ["P", sender],
-      ["description", JSON.stringify(request)],
-    ],
-    { createdAt },
-  );
+  const receipt = signedZapReceipt({
+    senderKey,
+    recipient: target.pubkey,
+    noteId: target.id,
+    sats,
+    comment,
+    createdAt,
+  });
+  eventStore.add(receipt);
+  return receipt;
 }
 
 /** ReactorRow の行（DOM の順） */
@@ -348,10 +340,10 @@ it("naddr が解決すれば記事リーダーになる（#534）", () => {
 
 it("起点への Zap 受領を購読し、⚡ 行に合計 sats と Zap した人（重複なし）を出す", () => {
   const { focus } = conversation();
-  const [alice, bob] = [getPublicKey(generateSecretKey()), getPublicKey(generateSecretKey())];
-  storedZap(focus, { sender: alice, sats: 100, createdAt: 2_000 });
-  storedZap(focus, { sender: bob, sats: 1_000, createdAt: 2_001 });
-  storedZap(focus, { sender: alice, sats: 21, createdAt: 2_002 });
+  const [alice, bob] = [generateSecretKey(), generateSecretKey()];
+  storedZap(focus, { senderKey: alice, sats: 100, createdAt: 2_000 });
+  storedZap(focus, { senderKey: bob, sats: 1_000, createdAt: 2_001 });
+  storedZap(focus, { senderKey: alice, sats: 21, createdAt: 2_002 });
 
   const { container } = render(<ThreadScreen onBack={() => {}} pointer={{ id: focus.id }} />);
 
@@ -367,7 +359,7 @@ it("起点への Zap 受領を購読し、⚡ 行に合計 sats と Zap した�
 it("Zap だけの起点でも ⚡ 行を出す（集計の 1 行目は出さない）", () => {
   const root = stored(1, [], { content: "ルートの投稿" });
   const focus = stored(1, [["e", root.id, "", "root"]], { content: "起点の投稿", createdAt: 1_001 });
-  storedZap(focus, { sender: getPublicKey(generateSecretKey()), sats: 21 });
+  storedZap(focus, { sats: 21 });
 
   const { container } = render(<ThreadScreen onBack={() => {}} pointer={{ id: focus.id }} />);
 
@@ -380,11 +372,10 @@ it("コメント付き Zap だけを返信の後に新しい順で行にする�
   const { focus, reply } = conversation();
   const alice = generateSecretKey();
   stored(0, [], { key: alice, content: JSON.stringify({ name: "アリス" }) });
-  const aliceHex = getPublicKey(alice);
-  storedZap(focus, { sender: aliceHex, sats: 100, comment: "ありがとう", createdAt: 2_000 });
-  storedZap(focus, { sender: getPublicKey(generateSecretKey()), sats: 5, createdAt: 2_001 });
-  storedZap(focus, { sender: getPublicKey(generateSecretKey()), sats: 7, comment: "  ", createdAt: 2_002 });
-  storedZap(focus, { sender: aliceHex, sats: 1_000, comment: "すごい", createdAt: 2_003 });
+  storedZap(focus, { senderKey: alice, sats: 100, comment: "ありがとう", createdAt: 2_000 });
+  storedZap(focus, { sats: 5, createdAt: 2_001 });
+  storedZap(focus, { sats: 7, comment: "  ", createdAt: 2_002 });
+  storedZap(focus, { senderKey: alice, sats: 1_000, comment: "すごい", createdAt: 2_003 });
 
   const { container } = render(<ThreadScreen onBack={() => {}} pointer={{ id: focus.id }} />);
 

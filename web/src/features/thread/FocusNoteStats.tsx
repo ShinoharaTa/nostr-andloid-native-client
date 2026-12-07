@@ -53,8 +53,8 @@ export function FocusNoteStats({
     }),
     [events, noteId],
   );
-  // Zap した人（重複なし・新しい順。送り主の分からない receipt は合計にだけ入る）
-  const zappers = useMemo(() => [...new Set(zaps.zaps.flatMap((z) => (z.sender ? [z.sender] : [])))], [zaps]);
+  // Zap した人（重複なし・新しい順。[#1128] 送り主を確かめられない receipt は、合計にも一覧にも入っていない）
+  const zappers = useMemo(() => [...new Set(zaps.zaps.map((z) => z.sender))], [zaps]);
 
   const isHighlighted = (g: ReactionGroup) =>
     highlight !== null &&

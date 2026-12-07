@@ -159,13 +159,14 @@ export function authorOutbox$(
  * ログインしたら、まずこのアカウントのリレー表を読み込み（無ければ nostrism.relays から引き継ぐ・既定で作る）、
  * インデクサと既定リレーへ 1 度取りに行って、手元の最新版（DB から戻した分・後から届いた分・設定で発行した分）
  * を反映する。取れなければ今の表のまま。#585: NIP-65 は手動追加より常に優先する（nostrism.relays があっても無視しない）。
+ * [#1110] 新しい版に無い NIP-65 の行は外し、反映済みの版より古い版は無視する（applyOwnRelayList）。
  */
 export function followOwnRelayList(me: string): Subscription {
   loadRelayTable(me);
   const subscription = new Subscription();
   subscription.add(
     eventStore.timeline({ kinds: [10002], authors: [me] }).subscribe(([latest]) => {
-      if (latest) applyOwnRelayList(me, relayPrefsFromEvent(latest));
+      if (latest) applyOwnRelayList(me, relayPrefsFromEvent(latest), latest.created_at);
     }),
   );
   subscription.add(

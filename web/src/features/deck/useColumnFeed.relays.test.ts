@@ -29,10 +29,14 @@ beforeEach(() => {
   me = getPublicKey(generateSecretKey());
   useSession.setState({ status: "in", method: "nip07", pubkey: me });
   loadRelayTable(me);
-  applyOwnRelayList(me, [
-    { url: A, read: true, write: true },
-    { url: B, read: true, write: false },
-  ]);
+  applyOwnRelayList(
+    me,
+    [
+      { url: A, read: true, write: true },
+      { url: B, read: true, write: false },
+    ],
+    1_000,
+  );
 });
 
 afterEach(() => {
@@ -62,10 +66,14 @@ it("Write だけの切り替え・同じ内容の kind:10002 では張り直さ�
   act(() => setRelayReadWrite(B, true, true));
   // 同じ内容の kind:10002 がもう一度届いた
   act(() =>
-    applyOwnRelayList(me, [
-      { url: A, read: true, write: true },
-      { url: B, read: true, write: true },
-    ]),
+    applyOwnRelayList(
+      me,
+      [
+        { url: A, read: true, write: true },
+        { url: B, read: true, write: true },
+      ],
+      1_000,
+    ),
   );
   expect(result.current.relays).toBe(relays);
   // CLOSE も REQ も送っていない

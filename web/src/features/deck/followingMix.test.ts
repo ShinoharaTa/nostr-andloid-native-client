@@ -252,6 +252,38 @@ describe("mixFollowingFeed", () => {
       note.id,
     ]);
   });
+
+  it("[#1135] 自分の投稿でないものへのリアクション（最後の p が他人・手元の対象の作者が他人）は混ぜない", () => {
+    const REPLY = "9".repeat(64);
+    const mine = toMe(7, STRANGER, 1_300);
+    // 自分あての返信（FOLLOW → 私）に STRANGER が付けたリアクション。対象の p タグを写すので p に私がいる
+    const lastIsOther = ev({
+      kind: 7,
+      created_at: 1_200,
+      content: "+",
+      tags: [
+        ["e", REPLY],
+        ["p", ME],
+        ["p", FOLLOW],
+      ],
+    });
+    // 作者の p を最後に置かないクライアント（最後の p は私）。対象が手元にあれば作者で分かる
+    const lastIsMe = ev({
+      kind: 7,
+      created_at: 1_100,
+      content: "+",
+      tags: [
+        ["e", REPLY],
+        ["p", FOLLOW],
+        ["p", ME],
+      ],
+    });
+    const notifications = [mine, lastIsOther, lastIsMe];
+    expect(mix({ notifications }).map((r) => r.id)).toEqual([mine.id, lastIsMe.id]);
+    const reply = ev({ id: REPLY, pubkey: FOLLOW });
+    const targetOf = (id: string) => (id === REPLY ? reply : undefined);
+    expect(mix({ notifications, targetOf }).map((r) => r.id)).toEqual([mine.id]);
+  });
 });
 
 /** [#1025] Yo（nostr-yo） */

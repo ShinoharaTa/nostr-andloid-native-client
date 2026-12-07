@@ -1,4 +1,5 @@
 import { getPublicKey } from "nostr-tools/pure";
+import { create } from "zustand";
 import type { VaultRow } from "../db/schema";
 import { unixNow } from "../lib/time";
 import { getKeyVault, type KeyVault, type KeyVaultDb, openVaultDatabase, VaultError } from "./webKeyVault";
@@ -80,6 +81,12 @@ export async function isPasskeySupported(
   }
 }
 
+/**
+ * [#1118] 保護と解錠の状態。none = 保護していない（まだ確かめていない場合を含む）、locked = 保護中で未解錠
+ * （署名・復号はできない）、unlocked = 保護中で解錠済み
+ */
+export type PasskeyLockState = "none" | "locked" | "unlocked";
+
 /** パスキー保護の保管（ネイティブの NosskeyProvider に対応）。 */
 export interface PasskeyVault {
   /** 保護中の行の公開鍵。無い/形が違うなら null（isProtected() もここで更新する） */
@@ -88,6 +95,11 @@ export interface PasskeyVault {
   isProtected(): boolean;
   /** 解錠済み（メモリに秘密鍵を持っているか）（同期） */
   isUnlocked(): boolean;
+  /**
+   * [#1118] 保護・解錠の状態（isProtected / isUnlocked を 1 つにしたもの）が変わるたびに呼ぶ。
+   * 呼ばれた時点で isProtected() / isUnlocked() は新しい値を返す。戻り値で購読をやめる
+   */
+  subscribe(listener: () => void): () => void;
   /**
    * 今ログイン中のローカル鍵("local" 行)をパスキーで保護する。
    * 保存した行を読み戻し、同じ PRF 出力で復号して元の nsec と一致することを確かめてから "local" 行を消す。
@@ -140,6 +152,19 @@ export function createPasskeyVault(opts: {
   function setUnlocked(key: Uint8Array<ArrayBuffer> | null) {
     unlockedKey?.fill(0);
     unlockedKey = key;
+  }
+
+  // [#1118] 状態の変化を知らせる。保護と解錠を続けて書き換える操作（登録・解錠・解除）では、両方を
+  // 書き終えてから 1 回だけ呼ぶ（途中の「保護中だが未解錠」を見せない）
+  const listeners = new Set<() => void>();
+  const lockState = (): PasskeyLockState =>
+    protectedPubkey === null ? "none" : unlockedKey === null ? "locked" : "unlocked";
+  let notified: PasskeyLockState = "none";
+  function commit() {
+    const next = lockState();
+    if (next === notified) return;
+    notified = next;
+    for (const listener of [...listeners]) listener();
   }
 
   async function openDb(): Promise<KeyVaultDb | null> {
@@ -205,6 +230,7 @@ export function createPasskeyVault(opts: {
     const row = await readRow(db);
     if (!row || !isPasskeyVaultRow(row)) {
       protectedPubkey = null;
+      commit();
       return null;
     }
     const prf = await getPrf(creds, b64urlDecode(row.credentialId));
@@ -222,26 +248,36 @@ export function createPasskeyVault(opts: {
     }
     setUnlocked(plain as Uint8Array<ArrayBuffer>);
     protectedPubkey = row.pubkey;
+    commit();
     return row.pubkey;
   }
 
   const vault: PasskeyVault = {
     isProtected: () => protectedPubkey !== null,
     isUnlocked: () => unlockedKey !== null,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
 
     storedPubkey: () =>
       serial(async () => {
         const db = await openDb();
         if (!db) {
           protectedPubkey = null;
+          commit();
           return null;
         }
         const row = await readRow(db);
         if (!row || !isPasskeyVaultRow(row)) {
           protectedPubkey = null;
+          commit();
           return null;
         }
         protectedPubkey = row.pubkey;
+        commit();
         return row.pubkey;
       }),
 
@@ -327,6 +363,7 @@ export function createPasskeyVault(opts: {
             await localVault.clear();
             protectedPubkey = pubkey;
             setUnlocked(secretKey.slice() as Uint8Array<ArrayBuffer>);
+            commit();
             return pubkey;
           })
           .catch(() => null);
@@ -362,6 +399,7 @@ export function createPasskeyVault(opts: {
         if (db) await remove(db);
         protectedPubkey = null;
         setUnlocked(null);
+        commit();
         return true;
       }),
 
@@ -384,6 +422,7 @@ export function createPasskeyVault(opts: {
         if (db) await remove(db);
         protectedPubkey = null;
         setUnlocked(null);
+        commit();
       }),
   };
   return vault;
@@ -433,6 +472,27 @@ function b64urlDecode(s: string): Uint8Array<ArrayBuffer> {
 
 let active: PasskeyVault = createPasskeyVault({ database: openVaultDatabase });
 
+/**
+ * [#1118] アプリの保管（getPasskeyVault()）の保護・解錠の状態の写し。解錠・登録・解除・消去のたびに変わるので、
+ * 署名者に頼る処理（DM・ミュートリストの非公開部分・AUTH）はこれを見てやり直す（signer/session.ts の onSignerChange）。
+ * 書き換えるのは下の follow だけ
+ */
+export const usePasskeyLock = create<{ state: PasskeyLockState }>()(() => ({ state: "none" }));
+
+function follow(vault: PasskeyVault): () => void {
+  const sync = () => {
+    const state: PasskeyLockState = !vault.isProtected()
+      ? "none"
+      : vault.isUnlocked()
+        ? "unlocked"
+        : "locked";
+    if (usePasskeyLock.getState().state !== state) usePasskeyLock.setState({ state });
+  };
+  sync();
+  return vault.subscribe(sync);
+}
+let unfollow = follow(active);
+
 /** アプリのパスキー保護の保管 */
 export function getPasskeyVault(): PasskeyVault {
   return active;
@@ -440,5 +500,7 @@ export function getPasskeyVault(): PasskeyVault {
 
 /** テスト専用: 保管を差し替える */
 export function setPasskeyVaultForTest(vault: PasskeyVault): void {
+  unfollow();
   active = vault;
+  unfollow = follow(vault);
 }

@@ -3,11 +3,12 @@ import { type EventPointer, getEventPointerFromETag } from "applesauce-core/help
 import { use$ } from "applesauce-react/hooks/use-$";
 import type { NostrEvent } from "nostr-tools/pure";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { combineLatest, map, Subscription, startWith } from "rxjs";
+import { auditTime, combineLatest, filter, map, Subscription, startWith } from "rxjs";
 import { useT } from "../../i18n";
 import {
   type Ctx,
   followsFilterFor,
+  isSearchColumn,
   LOADING_TIMEOUT_MS,
   mixViewsFor,
   OLDER_TIMEOUT_MS,
@@ -61,7 +62,7 @@ export type ColumnFeed = {
   loadingOlder: boolean;
   /**
    * 続きを取りに行く。リレーごとに遡るカラム（#955 pagedFilterFor）は、下限の近くのリレーへそれぞれの境界から。
-   * それ以外は、いま出ている最古より古いものを 1 回だけ
+   * それ以外は、いま出ている最古より古いものを 1 回だけ（[#1136] 検索カラムは、このカラムの REQ で受けた最古から）
    */
   loadOlder(): void;
   /** REQ を張り直す */
@@ -86,6 +87,9 @@ function partOf(source: string): { relay: string; part: number } {
     : { relay: source.slice(0, at), part: Number(source.slice(at + 1)) };
 }
 
+/** [#1092] 届いたリレーが増えたときの絞り直しをまとめる間隔（同じ投稿が複数のリレーから続けて届く） */
+const SEEN_RECHECK_MS = 150;
+
 const resolveEvent = (id: string) => eventStore.getEvent(id);
 
 /** リアクションの対象（最後の e タグ。NIP-25）。読めなければ null */
@@ -95,6 +99,9 @@ function reactionTargetOf(reaction: NostrEvent): EventPointer | null {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
+
+/** [#1136] 検索カラムが、自分の REQ（plan）で受け取った最古の時刻（まだ何も受けていなければ null） */
+type OwnReceived = { plan: RequestPlan; oldest: number | null };
 
 /**
  * 1 カラムの購読と表示。カラムの REQ を張ったままにし（アンマウントで CLOSE）、EventStore から条件に合う投稿を読む。
@@ -126,7 +133,7 @@ export function useColumnFeed(
   const live = options.live !== false;
   const resumable = options.live !== undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: spec と follows は中身のキー（id・filterKey・followKey）で比べる
-  const { plan, view, paged, pagedParts, followsReq } = useMemo(() => {
+  const { plan, view, paged, pagedParts, followsReq, ownFloor } = useMemo(() => {
     const ctx: Ctx = { me, follows, relays };
     const plan = requestFor(spec, ctx);
     const paged = paging ? pagedFilterFor(spec, plan) : null;
@@ -137,6 +144,8 @@ export function useColumnFeed(
       // [#1114] authors が多い（フォローが 500 人を超える）ときは、500 人ずつの別の REQ にして、それぞれ数える
       pagedParts: paged ? splitAuthors(paged) : NO_FILTERS,
       followsReq: followsFilterFor(spec, ctx),
+      // [#1136] 検索カラムは、このカラムの REQ で受け取った最古の時刻を下限と遡りの起点にする（遡らない一覧は掛けない）
+      ownFloor: paging && isSearchColumn(spec),
     };
   }, [spec.id, filterKey, me, followKey, relays, paging]);
 
@@ -150,6 +159,18 @@ export function useColumnFeed(
   // [#1114] REQ ごと・リレーごとの最終受信。止めたカラム（options.live）を動かし直すときに since 差分で張り直すために持ち越す。
   // REQ の中身が変わった・refresh() したら捨てる（全量を取り直す）
   const resume = useRef<{ key: readonly unknown[]; received: Map<string, Map<string, number>> } | null>(null);
+  // [#1136] 検索カラム（ownFloor）が、このカラムの REQ（検索リレーへの購読と、遡りの要求）で受け取った最古の時刻。
+  // 表示は「ストアの kind:1 全部のうち語に当たるもの」なので、ほかの経路（別のカラム・スレッド・引用元の取得）で
+  // 入った古い投稿も当たる。それを並べると、遡りがその投稿の時刻から始まり、間の検索結果を取りに行かない。
+  // これより古い投稿は並べず（floor に入れる）、遡りはここを until にする。まだ何も受けていなければ null（下限なし）。
+  // REQ（plan）が変わったら数え直す。refresh() の張り直しでは引き継ぐ
+  const received = useRef<OwnReceived | null>(null);
+  const noteReceived = useCallback((own: OwnReceived, createdAt: number) => {
+    if (own.oldest !== null && own.oldest <= createdAt) return;
+    own.oldest = createdAt;
+    // REQ が変わって数え直した後に届いた前の REQ の返事で、下限を動かさない
+    if (received.current === own) setFloor(createdAt);
+  }, []);
 
   const [epoch, setEpoch] = useState(0);
   const [loading, setLoading] = useState(plan !== null && live);
@@ -162,7 +183,9 @@ export function useColumnFeed(
     if (coverage.current?.plan !== plan)
       coverage.current = { plan, coverage: new TimelineCoverage(paged?.limit ?? 0) };
     const counted = coverage.current.coverage;
-    setFloor(counted.floor());
+    if (received.current?.plan !== plan) received.current = { plan, oldest: null };
+    const own = ownFloor ? received.current : null;
+    setFloor(own ? own.oldest : counted.floor());
     // [#1114] 離れているカラムは REQ を張らない（数えた取得範囲と手元の投稿はそのまま。近づいたら下で張り直す）
     if (!live) {
       setLoading(false);
@@ -171,14 +194,14 @@ export function useColumnFeed(
     const resumeKey = [plan, followsReq, outboxKey, epoch];
     if (resume.current === null || resume.current.key.some((v, i) => v !== resumeKey[i]))
       resume.current = { key: resumeKey, received: new Map() };
-    const { received } = resume.current;
+    const resumed = resume.current.received;
     /** この REQ の受信記録（持ち越すカラムだけ渡す。それ以外は今までどおり購読ごとに持つ） */
     const receivedOf = (req: string): [] | [Map<string, number>] => {
       if (!resumable) return [];
-      let map = received.get(req);
+      let map = resumed.get(req);
       if (!map) {
         map = new Map();
-        received.set(req, map);
+        resumed.set(req, map);
       }
       return [map];
     };
@@ -204,10 +227,22 @@ export function useColumnFeed(
         }),
       );
     });
-    // [#1114] authors の多いフィルタ（ステータス）は 500 人ずつの別の REQ にする
-    requestGroups(rest).forEach((filters, i) => {
-      subs.add(subscribeTo(plan.relays, filters, ...receivedOf(`rest${i}`)).subscribe(done));
-    });
+    if (own !== null) {
+      // [#1136] 検索カラムは、受け取った投稿の時刻も見る（[#1115] OPEN = REQ を送っただけ、では読み込みを終えない）
+      if (rest.length > 0) {
+        subs.add(
+          subscribeProgress(plan.relays, rest, ...receivedOf("rest0")).subscribe((progress) => {
+            if (progress.type === "EVENT") noteReceived(own, progress.createdAt);
+            else if (progress.type === "EOSE") done();
+          }),
+        );
+      }
+    } else {
+      // [#1114] authors の多いフィルタ（ステータス）は 500 人ずつの別の REQ にする
+      requestGroups(rest).forEach((filters, i) => {
+        subs.add(subscribeTo(plan.relays, filters, ...receivedOf(`rest${i}`)).subscribe(done));
+      });
+    }
     // [#1037] フォロー中の人の投稿は、指定リレーに無くても届くよう読むリレーへも張る（取得範囲には数えない）
     if (followsReq !== null) {
       splitAuthors(followsReq).forEach((part, i) => {
@@ -225,16 +260,37 @@ export function useColumnFeed(
       clearTimeout(timer);
       subs.unsubscribe();
     };
-  }, [plan, paged, pagedParts, epoch, outboxKey, followsReq, relays, live, resumable]);
+  }, [
+    plan,
+    paged,
+    pagedParts,
+    epoch,
+    outboxKey,
+    followsReq,
+    relays,
+    live,
+    resumable,
+    ownFloor,
+    noteReceived,
+  ]);
 
   const events =
-    use$(
-      () =>
-        eventStore
-          .timeline(view.filters)
-          .pipe(map((list) => (view.predicate ? list.filter(view.predicate) : list))),
-      [view],
-    ) ?? NO_EVENTS;
+    use$(() => {
+      const list$ = eventStore.timeline(view.filters);
+      // [#1092] 届いたリレーで絞るカラムは、手元にある投稿が指定リレーからも届いたとき（update$）にも絞り直す。
+      // timeline は投稿が増減したときしか流れない
+      const source$ = view.bySeenRelay
+        ? combineLatest([
+            list$,
+            eventStore.update$.pipe(
+              filter((e) => e.kind === 1),
+              auditTime(SEEN_RECHECK_MS),
+              startWith(null),
+            ),
+          ]).pipe(map(([list]) => list))
+        : list$;
+      return source$.pipe(map((list) => (view.predicate ? list.filter(view.predicate) : list)));
+    }, [view]) ?? NO_EVENTS;
 
   // ミュート（#465）。表示する一覧だけから除く（過去読みの起点は除く前の最古）
   const matcher = useMuteMatcher();
@@ -284,7 +340,7 @@ export function useColumnFeed(
       if (state.pending === 0) setLoadingOlder(false);
     };
     /** until より古いものを全リレーへ 1 回だけ聞く（[#1114] authors の多いフィルタは 500 人ずつの別の REQ） */
-    const askOnce = (filters: readonly Filter[], until: number) => {
+    const askOnce = (filters: readonly Filter[], until: number, onEvent?: (event: NostrEvent) => void) => {
       for (const group of requestGroups(filters)) {
         begin();
         state.subs.add(
@@ -292,7 +348,7 @@ export function useColumnFeed(
             plan.relays,
             group.map((f) => ({ ...f, until })),
             OLDER_TIMEOUT_MS,
-          ).subscribe({ complete: finish, error: finish }),
+          ).subscribe({ next: onEvent, complete: finish, error: finish }),
         );
       }
     };
@@ -331,11 +387,15 @@ export function useColumnFeed(
       askOnce(rest, floorBefore);
       return;
     }
-    const oldest = events.at(-1)?.created_at;
+    // [#1136] 検索カラムの起点は、このカラムの REQ で受け取った最古の時刻（いま出ている最古ではない。ほかの経路で
+    // 入った古い投稿を起点にすると、間を取りに行かない）。まだ何も受けていなければ聞かない
+    const own = ownFloor && received.current?.plan === plan ? received.current : null;
+    const oldest = ownFloor ? (own?.oldest ?? undefined) : events.at(-1)?.created_at;
     if (oldest === undefined || oldest === state.oldest || state.pending > 0) return;
     state.oldest = oldest;
-    askOnce(plan.filters, oldest);
-  }, [events, plan, paged, pagedParts]);
+    // 遡りで受け取った分だけ下限を下げる（検索カラム）
+    askOnce(plan.filters, oldest, own !== null ? (event) => noteReceived(own, event.created_at) : undefined);
+  }, [events, plan, paged, pagedParts, ownFloor, noteReceived]);
 
   const refresh = useCallback(() => setEpoch((e) => e + 1), []);
 
@@ -418,6 +478,8 @@ function useFollowingRows(
         const pointer = reactionTargetOf(reaction);
         return pointer !== null && resolved.has(pointer.id);
       },
+      // [#1135] 自分宛てのリアクションの対象が手元にあれば、その作者が自分かを確かめる（通知カラムと同じ）
+      targetOf: resolveEvent,
     });
   }, [
     views,

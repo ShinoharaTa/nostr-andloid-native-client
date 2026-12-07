@@ -1,7 +1,9 @@
 import type { Filter } from "applesauce-core/helpers/filter";
+import { getSeenRelays } from "applesauce-core/helpers/relays";
 import type { NostrEvent } from "nostr-tools/pure";
-import { rootOf } from "../features/compose/tags";
+import { normalizeRelayUrl, rootOf } from "../features/compose/tags";
 import { isStatusVisible, STATUS_KIND, STATUS_MAX_AGE_SEC } from "../features/status/statusModel";
+import { isReactionTo } from "../features/thread/engagement";
 import type { ColumnKind, ColumnSpec, ReqFilter } from "./columns";
 import { matchesLang } from "./contentLang";
 import { unixNow } from "./time";
@@ -47,14 +49,28 @@ function hasChannelIfChat(e: NostrEvent): boolean {
 }
 
 export type RequestPlan = { relays: readonly string[]; filters: Filter[] } | null;
-export type ViewPlan = { filters: Filter[]; predicate?: (e: NostrEvent) => boolean };
+/**
+ * EventStore から読む条件。predicate は読んだ後の絞り込み。
+ * bySeenRelay: predicate が「届いたリレー」を見る（#1092）。届いたリレーはあとから増えるので、
+ * 読む側は EventStore の update$ でも絞り直す
+ */
+export type ViewPlan = { filters: Filter[]; predicate?: (e: NostrEvent) => boolean; bySeenRelay?: boolean };
 export type Ctx = { me: string | null; follows: readonly string[] | null; relays: readonly string[] };
 
-/** ReqFilter → NIP-01 のフィルタ（ネイティブの toProtocol） */
+/**
+ * [#1119] #t に入れるタグ（小文字）。t タグは小文字で付けるのが慣習で、表示（viewFor）も小文字で読む。
+ * 保存済みのカラム（直す前に大文字まじりで作ったもの・ネイティブから同期したもの）は filter に入力のままのタグを
+ * 持っているので、送る側で揃える（ネイティブは REQ をそのまま送り、表示だけ小文字で読む）
+ */
+function tagValues(hashtags: readonly string[]): string[] {
+  return [...new Set(hashtags.map((h) => h.toLowerCase()))];
+}
+
+/** ReqFilter → NIP-01 のフィルタ（ネイティブの toProtocol。#t は小文字にする #1119） */
 export function toProtocol(f: ReqFilter, limit: number): Filter {
   const filter: Filter = { kinds: f.kinds.length > 0 ? f.kinds : [1] };
   if (f.authors.length > 0) filter.authors = f.authors;
-  if (f.hashtags.length > 0) filter["#t"] = f.hashtags;
+  if (f.hashtags.length > 0) filter["#t"] = tagValues(f.hashtags);
   if (f.channelId !== null) filter["#e"] = [f.channelId];
   if (f.search !== null) filter.search = f.search;
   filter.limit = limit;
@@ -65,8 +81,20 @@ export function toProtocol(f: ReqFilter, limit: number): Filter {
 export function toSearchProtocols(f: ReqFilter, limit: number): Filter[] {
   return [
     ...f.words.map((w) => ({ kinds: [1], search: w, limit })),
-    ...(f.hashtags.length > 0 ? [{ kinds: [1], "#t": f.hashtags, limit }] : []),
+    ...(f.hashtags.length > 0 ? [{ kinds: [1], "#t": tagValues(f.hashtags), limit }] : []),
   ];
+}
+
+/**
+ * [#1136] 検索用のリレー（SEARCH_RELAYS）へ聞く検索カラムか（requestFor が SEARCH_RELAYS へ投げる条件と同じ）。
+ * 表示（viewFor）は「ストアの kind:1 全部のうち語に当たるもの」なので、ほかのカラム・スレッド・引用元・
+ * プロフィールの取得で入った投稿にも当たる。読む側（useColumnFeed）は、このカラムの REQ で受け取った最古の
+ * 時刻を下限と遡りの起点にする
+ */
+export function isSearchColumn(spec: ColumnSpec): boolean {
+  if (spec.kind !== "GLOBAL") return false;
+  const f = spec.filter;
+  return f.words.length > 0 || (f.search !== null && f.search.trim() !== "");
 }
 
 function followAuthors(follows: readonly string[], me: string | null): string[] {
@@ -88,9 +116,17 @@ function mixFilters(me: string | null): Filter[] {
   return me ? [notificationsFilter(me), myReactionsFilter(me)] : [];
 }
 
-/** 通知の表示（自分の発行は除く） */
+/**
+ * 通知の表示（自分の発行は除く）。
+ * [#1135] kind:7 は「p に自分がいる」だけでなく、最後の p が自分のもの（= 自分の投稿へのリアクション。NIP-25）だけ。
+ * 対象の p タグを写すクライアントでは、自分あての返信に他人が付けたリアクションにも自分の p が付く。
+ * 手元の対象の作者での確かめは、一覧を組むとき（notificationsFrom の targetOf）に行う
+ */
 function notificationsView(me: string): ViewPlan {
-  return { filters: [{ kinds: NOTIF_REQ_KINDS, "#p": [me] }], predicate: (e) => e.pubkey !== me };
+  return {
+    filters: [{ kinds: NOTIF_REQ_KINDS, "#p": [me] }],
+    predicate: (e) => e.pubkey !== me && (e.kind !== 7 || isReactionTo(e, me)),
+  };
 }
 
 function myReactionsView(me: string): ViewPlan {
@@ -225,6 +261,24 @@ export function pagedFilterFor(spec: ColumnSpec, plan: RequestPlan): Filter | nu
   return plan.filters.length === 1 ? plan.filters[0] : null;
 }
 
+/**
+ * [#1092] リレーを指定したグローバルが並べてよい投稿か（指定したリレーのどれかから届いた投稿だけ）。
+ * リレーを指定していないカラム・語句で探すカラム（検索用のリレーへ投げる）は null（届いたリレーで絞らない）。
+ * REQ（requestFor）が f.relays へ投げる条件と同じ。URL は末尾の / をそろえて比べる
+ */
+export function seenOnColumnRelays(spec: ColumnSpec): ((e: NostrEvent) => boolean) | null {
+  const f = spec.filter;
+  if (spec.kind !== "GLOBAL" || f.relays.length === 0) return null;
+  if (f.words.length > 0 || (f.search !== null && f.search.trim() !== "")) return null;
+  const relays = new Set(f.relays.map(normalizeRelayUrl));
+  return (e) => {
+    const seen = getSeenRelays(e);
+    if (!seen) return false;
+    for (const relay of seen) if (relays.has(normalizeRelayUrl(relay))) return true;
+    return false;
+  };
+}
+
 /** EventStore から読む条件（limit なし・kind:5 は含めない）。predicate は読んだ後の絞り込み */
 export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
   const f = spec.filter;
@@ -253,13 +307,14 @@ export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
       };
     }
     case "HASHTAG":
-      // 表示は先頭のタグを小文字にして t タグで読む（ネイティブ feedByHashtag。REQ はタグをそのまま送る）
+      // 表示は先頭のタグを小文字にして t タグで読む（ネイティブ feedByHashtag。REQ も小文字で送る #1119）
       if (f.hashtags.length > 0) return { filters: [{ kinds: [1], "#t": [f.hashtags[0].toLowerCase()] }] };
       break;
   }
   if (spec.kind === "GLOBAL" && f.words.length > 0) {
     const words = f.words.map((w) => w.toLowerCase());
-    const hashtags = new Set(f.hashtags);
+    // [#1119] REQ（toSearchProtocols）と同じ小文字のタグで照合する
+    const hashtags = new Set(tagValues(f.hashtags));
     return {
       filters: [{ kinds: [1] }],
       predicate: (e) => {
@@ -270,15 +325,22 @@ export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
       },
     };
   }
+  // [#1092] リレーを指定したグローバルは、指定したリレーから届いた投稿だけを並べる
+  // （ほかのカラムが別のリレーから受け取った投稿を混ぜない）
+  const fromColumnRelays = seenOnColumnRelays(spec);
   // [#1037] 言語で絞るグローバル（「日本語」）: かなを含む投稿と、フォロー中の人の投稿（かなが無くても出す）。
-  // 母集合はストアの kind:1 全部（どのリレーから届いたかは見ない。ほかのグローバルと同じ）
+  // かなを含む投稿は指定したリレーから届いたものだけ。フォロー中の人の投稿は、指定リレーに無くても届くよう
+  // 読むリレーへも張っている（followsFilterFor）ので、どのリレーから届いても出す
   if (spec.kind === "GLOBAL" && f.lang !== null && f.search === null) {
     const lang = f.lang;
     const follows = f.withFollows ? new Set(ctx.follows ?? []) : null;
     const { limit: _l, search: _s, ...filter } = toProtocol(f, 0);
     return {
       filters: [filter],
-      predicate: (e) => matchesLang(lang, e.content) || (follows?.has(e.pubkey) ?? false),
+      predicate: (e) =>
+        (matchesLang(lang, e.content) && (fromColumnRelays?.(e) ?? true)) ||
+        (follows?.has(e.pubkey) ?? false),
+      ...(fromColumnRelays ? { bySeenRelay: true } : {}),
     };
   }
   // EventStore のメモリ DB は search 付きのフィルタに常に空を返す（matchFilters は無視する）ので外し、
@@ -288,6 +350,7 @@ export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
   if (search !== null && search.trim() !== "") {
     return { filters: [filter], predicate: (e) => matchesSearch(e, search) };
   }
+  if (fromColumnRelays) return { filters: [filter], predicate: fromColumnRelays, bySeenRelay: true };
   return { filters: [filter] };
 }
 
