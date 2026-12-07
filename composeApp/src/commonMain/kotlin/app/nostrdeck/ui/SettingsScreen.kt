@@ -2073,11 +2073,8 @@ internal fun LogoutConfirmDialog(onDismiss: () -> Unit) {
         confirmLabel = stringResource(Res.string.logout), destructive = true,
         onConfirm = {
             onDismiss()
-            // 外部の永続セッションを全て破棄してから未ログインへ（次回起動もゲートになる）。
-            ExternalSignerHost.provider?.logout()
-            Nip46Manager.disconnect()
-            NosskeyHost.provider?.logout()
-            SignerProvider.logout()
+            // 外部の永続セッションとウォレットの接続を全て破棄してから未ログインへ（次回起動もゲートになる）。
+            app.nostrdeck.signer.SessionLogout.run()
         },
         onDismiss = onDismiss,
     )
