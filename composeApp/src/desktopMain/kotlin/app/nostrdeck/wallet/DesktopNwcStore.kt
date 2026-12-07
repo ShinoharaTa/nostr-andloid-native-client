@@ -14,10 +14,12 @@ class DesktopNwcStore(
     private val appDir: File,
     private val service: String = "net.shino3.nostrism.nwc",
     private val account: String = "nwc-uri",
+    /** macOS 以外で使う平文ファイルの名前（[appDir] の下）。 */
+    fallbackName: String = "nwc.uri",
 ) : NwcStore {
 
     private val isMac = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
-    private val fallback = File(appDir, "nwc.uri")
+    private val fallback = File(appDir, fallbackName)
 
     override fun save(uri: String) {
         if (!isMac) { fallback.parentFile?.mkdirs(); fallback.writeText(uri); return }
