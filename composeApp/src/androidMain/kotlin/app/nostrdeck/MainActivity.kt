@@ -54,6 +54,9 @@ import okio.Path.Companion.toPath
 /** [#150] 既定リレー。端末の言語で切替（日本語なら日本リレーを含む）。初回シードのみに使う。 */
 private val DEFAULT_RELAYS = app.nostrdeck.data.defaultRelaysFor(java.util.Locale.getDefault().language)
 
+/** 共有シートから 1 回で受け取る画像の枚数の上限。 */
+private const val SHARED_IMAGE_MAX = 20
+
 class MainActivity : ComponentActivity() {
 
     // [#78] 未捕捉例外でアプリごと落とさない防御の底。リレーIO等の非同期例外はログに留める
@@ -187,16 +190,16 @@ class MainActivity : ComponentActivity() {
                     }
                     // [#201] 画像1枚（EXTRA_STREAM の単一 Uri）。受信側には読取権限が付与済み。
                     type.startsWith("image/") -> {
-                        val uri = intent.streamUri()
-                        if (uri != null) ExternalIntents.post(ExternalIntent.ShareImage(listOf(uri.toString())))
+                        val uris = listOfNotNull(intent.streamUri()).sharedImageUris()
+                        if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris))
                     }
                 }
             }
             // [#201] 共有ターゲット（複数）: EXTRA_STREAM の Uri 一覧を添付付きコンポーザーへ。
             Intent.ACTION_SEND_MULTIPLE -> {
                 if (intent.type?.startsWith("image/") != true) return
-                val uris = intent.streamUris()
-                if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris.map { it.toString() }))
+                val uris = intent.streamUris().sharedImageUris()
+                if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris))
             }
             // [#101] nostr: ディープリンク（nostr:npub1… / nostr://npub1… の両形式を許容）。
             Intent.ACTION_VIEW -> {
@@ -233,6 +236,12 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         else getParcelableExtra(Intent.EXTRA_STREAM)
 
+    /** 共有で受け取る URI は、ほかのアプリの content URI だけ（[app.nostrdeck.ui.SharedImageInput]）。枚数にも上限を付ける。 */
+    private fun List<Uri>.sharedImageUris(): List<String> =
+        map { it.toString() }
+            .filter { app.nostrdeck.ui.SharedImageInput.acceptableUri(it, packageName) }
+            .take(SHARED_IMAGE_MAX)
+
     @Suppress("DEPRECATION")
     private fun Intent.streamUris(): List<Uri> =
         (if (Build.VERSION.SDK_INT >= 33) getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -252,6 +261,8 @@ class MainActivity : ComponentActivity() {
         // [#358] バックグラウンド5分で全リレー接続を一時停止（モバイル通信量対策）。
         // onStart の onForeground() が対で再開する。
         if (::repository.isInitialized) repository.onBackground()
+        // [#1140] 再生中の動画を止める（裏で再生と通信を続けない）。onStart では再開しない（戻ったら、もう一度押す）。
+        app.nostrdeck.ui.ExoPlayerPool.pauseAll()
     }
 
     override fun onDestroy() {
@@ -299,6 +310,10 @@ internal object ProxyFallbackInterceptor : Interceptor {
         val data = chain.request.data
         // プロキシを通さない URL（拒否されたと学習済みのホスト等）。元のサイズのまま取ることになる。
         if (data is String && ImageProxy.originOf(data) == null) {
+            // 配信元へ直接つなぐ読み込み。公開の https のホストだけ（URL は他人が書いたもの。内部のアドレスへ取りに行かない）。
+            if ((data.startsWith("http://", ignoreCase = true) || data.startsWith("https://", ignoreCase = true)) &&
+                !ImageProxy.directAllowed(data)
+            ) return ErrorResult(null, chain.request, ImageSkipped("not a public https url"))
             oversizedForSmallTarget(chain, data)?.let { return it }
             return chain.proceed()
         }
@@ -316,6 +331,9 @@ internal object ProxyFallbackInterceptor : Interceptor {
     /** リクエストがプロキシ URL なら元 URL で取り直す。プロキシ URL でなければ null。 */
     private suspend fun retryWithOrigin(chain: Interceptor.Chain, cause: Throwable?): ImageResult? {
         val origin = ImageProxy.originOf(chain.request.data) ?: return null
+        // 元 URL で取り直すのは、公開の https のホストだけ。プロキシで取れない URL（内部のアドレスなど）を書くだけで、
+        // 表示した人の端末から直接取りに行かせられないようにする。
+        if (!ImageProxy.directAllowed(origin)) return null
         // ポリシー拒否(400/403)のホストだけ学習して以後プロキシを回避する。
         if (isPolicyBlock(cause)) ImageProxy.markProxyBlocked(origin)
         oversizedForSmallTarget(chain, origin)?.let { return it }

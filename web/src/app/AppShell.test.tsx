@@ -560,7 +560,7 @@ describe("共有（/share。#541）", () => {
 
   it("書きかけの下書きは消さず、空行を挟んで後ろへ足す", async () => {
     installDialogPolyfill();
-    saveDraft("書きかけ");
+    saveDraft(PUBKEY, "書きかけ");
     const router = renderAt(["/share?url=https://x"]);
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("書きかけ\n\nhttps://x");

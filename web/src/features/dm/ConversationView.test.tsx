@@ -9,6 +9,7 @@ import { eventStore } from "../../nostr/store";
 import { currentSigner } from "../../signer/session";
 import { OTHER_PUBKEY, PUBKEY } from "../../test/fakeNostr";
 import { createTestSigner } from "../../test/fakeSigner";
+import { stubImageProcessing } from "../../test/imageProcessing";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { useToast } from "../../ui/toast";
 import { ConversationView } from "./ConversationView";
@@ -307,8 +308,11 @@ describe("添付（画像・動画。#535）", () => {
   const UPLOADED_URL = "https://media.example/abc.webp";
   const originalCreate = URL.createObjectURL;
   const originalRevoke = URL.revokeObjectURL;
+  let imageProcessing: { restore(): void };
 
   beforeEach(() => {
+    // [#1106] 再エンコードできる環境を装う（jsdom のままだと加工できず、添付が外れる）
+    imageProcessing = stubImageProcessing();
     let n = 0;
     // jsdom には blob: URL が無い
     URL.createObjectURL = () => {
@@ -336,6 +340,7 @@ describe("添付（画像・動画。#535）", () => {
     URL.createObjectURL = originalCreate;
     URL.revokeObjectURL = originalRevoke;
     vi.unstubAllGlobals();
+    imageProcessing.restore();
   });
 
   function png(name = "a.png"): File {
@@ -362,6 +367,25 @@ describe("添付（画像・動画。#535）", () => {
     await userEvent.click(screen.getByRole("button", { name: "添付を外す" }));
     expect(screen.queryByRole("img", { name: "添付画像" })).toBeNull();
     expect(sendButton()).toBeDisabled();
+  });
+
+  it("[#1106] 再エンコードできない画像は添付から外し、文言を出す（元のファイルを上げない）", async () => {
+    globalThis.createImageBitmap = (async () => {
+      throw new DOMException("decode", "InvalidStateError");
+    }) as unknown as typeof createImageBitmap;
+    renderWithRouter(<ConversationView peer={PEER} />);
+
+    await userEvent.upload(
+      fileInput("image/*,video/*"),
+      new File(["exif"], "photo.heic", { type: "image/heic" }),
+    );
+
+    await waitFor(() =>
+      expect(toasts()).toEqual(["この画像は位置情報などを取り除けないため添付できません。"]),
+    );
+    expect(screen.queryByRole("img", { name: "添付画像" })).toBeNull();
+    expect(sendButton()).toBeDisabled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("送信でアップロードし、本文の末尾に URL を改行でつないで送る", async () => {

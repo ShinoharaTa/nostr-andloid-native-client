@@ -4,7 +4,7 @@ import { useRelays } from "../nostr/pool";
 import type { Signer } from "../nostr/signer";
 import { currentSigner } from "../signer/session";
 import { createTestSigner } from "../test/fakeSigner";
-import { fetchLnurlPay, lnurlEncode, lud16ToUrl, requestZapInvoice } from "./lnurl";
+import { fetchLnurlPay, lnurlEncode, lud16ToUrl, requestZapInvoice, type ZapInvoiceFailure } from "./lnurl";
 
 // 署名者はテスト用の鍵（拡張・保管庫を使わない）
 vi.mock("../signer/session", async (importOriginal) => {
@@ -238,6 +238,62 @@ describe("requestZapInvoice", () => {
     await expect(
       requestZapInvoice({ recipient: RECIPIENT, lud16: LUD16, amountSats: 21, comment: "" }),
     ).resolves.toBeNull();
+  });
+
+  describe("[#1099] 請求書の額を、頼んだ額と照らす", () => {
+    const ask = (amountSats: number, onFailure?: (f: ZapInvoiceFailure) => void) =>
+      requestZapInvoice({ recipient: RECIPIENT, lud16: LUD16, amountSats, comment: "" }, onFailure);
+
+    it("頼んだ額と同じ請求書は通す", async () => {
+      stubLnurl(NOSTR_META, { pr: "lnbc210n1ptest" });
+      await expect(ask(21)).resolves.toBe("lnbc210n1ptest");
+      stubLnurl(NOSTR_META, { pr: "lnbc1m1ptest" });
+      await expect(ask(100_000)).resolves.toBe("lnbc1m1ptest");
+    });
+
+    it("額の大きい請求書を返すサーバは失敗（null）。理由は amount_mismatch", async () => {
+      stubLnurl(NOSTR_META, { pr: "lnbc1m1ptest" });
+      const onFailure = vi.fn();
+      await expect(ask(21, onFailure)).resolves.toBeNull();
+      expect(onFailure).toHaveBeenCalledWith({ reason: "amount_mismatch" });
+    });
+
+    it("1 sat に満たない差・小さい額・額なし・読めない請求書も失敗（null）", async () => {
+      for (const pr of ["lnbc210010p1ptest", "lnbc200n1ptest", "lnbc1ptest", "lnbc210n", "garbage"]) {
+        stubLnurl(NOSTR_META, { pr });
+        const onFailure = vi.fn();
+        await expect(ask(21, onFailure)).resolves.toBeNull();
+        expect(onFailure).toHaveBeenCalledWith({ reason: "amount_mismatch" });
+      }
+    });
+
+    it("minSendable / maxSendable の外の額は、callback を呼ばずに失敗（null）", async () => {
+      const meta = { ...NOSTR_META, minSendable: 21_500, maxSendable: 1_000_999 };
+      const fetchMock = stubLnurl(meta);
+      const onFailure = vi.fn();
+      // 21 sats = 21000 msat は minSendable（21500 msat）に届かない
+      await expect(ask(21, onFailure)).resolves.toBeNull();
+      await expect(ask(1001, onFailure)).resolves.toBeNull();
+      expect(onFailure).toHaveBeenCalledTimes(2);
+      expect(onFailure).toHaveBeenCalledWith({ reason: "out_of_range", minSats: 22, maxSats: 1000 });
+      // メタの取得だけ（callback へは行かない）
+      expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual([META_URL, META_URL]);
+    });
+
+    it("範囲の端の額は通す", async () => {
+      const meta = { ...NOSTR_META, minSendable: 21_000, maxSendable: 21_000 };
+      stubLnurl(meta, { pr: "lnbc210n1ptest" });
+      await expect(ask(21)).resolves.toBe("lnbc210n1ptest");
+    });
+
+    it("pr が無い・メタが取れない失敗の理由は unavailable", async () => {
+      const onFailure = vi.fn();
+      stubLnurl(NOSTR_META, { status: "ERROR", reason: "Invalid amount" });
+      await expect(ask(21, onFailure)).resolves.toBeNull();
+      stubLnurl({ tag: "withdrawRequest" });
+      await expect(ask(21, onFailure)).resolves.toBeNull();
+      expect(onFailure.mock.calls).toEqual([[{ reason: "unavailable" }], [{ reason: "unavailable" }]]);
+    });
   });
 
   it("メタが取れない・署名者がいないときは失敗（null）", async () => {

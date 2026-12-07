@@ -26,8 +26,11 @@ export type Attachment = {
   edit: ImageEdit;
   /** 編集した画像のプレビューの blob: URL（編集していなければ無い。外す・閉じるときに revokeObjectURL） */
   edited?: string;
-  /** 圧縮の結果。選んだ時点で始める（アップロードは送信時）。失敗しても元のファイルで resolve する */
-  processed: Promise<ProcessedMedia>;
+  /**
+   * 圧縮の結果。選んだ時点で始める（アップロードは送信時）。reject はしない。
+   * [#1106] 再エンコードできなかった画像は null（元のファイルは上げない。watchUnprocessable で添付から外す）
+   */
+  processed: Promise<ProcessedMedia | null>;
 };
 
 let seq = 0;
@@ -58,6 +61,36 @@ export function reprocessImages(
   );
 }
 
+/** [#1106] 「添付できない」と知らせた添付の id（作り直しを重ねても 1 回だけ知らせる） */
+const rejectedIds = new Set<string>();
+
+/** [#1106] 添付の id → いま見ている（いちばん新しい）processed。作り直す前の結果があとから届いても使わない */
+const watchedProcessed = new Map<string, Attachment["processed"]>();
+
+/**
+ * [#1106] 再エンコードできなかった画像（processed が null）を呼び出し側へ知らせる。添付を作った・作り直した
+ * （createAttachment / reprocessImages / editAttachment）ときに、その添付を渡して呼ぶ。呼び出し側は onReject で
+ * 添付を外し、位置情報などを取り除けないので添付できないことを知らせる。同じ添付は 1 回だけ。
+ * 作り直したあと（解像度を変えた・向きを変えた）に、作り直す前の結果が遅れて null で届いても、添付は外さない。
+ */
+export function watchUnprocessable(
+  list: readonly Attachment[],
+  onReject: (attachment: Attachment) => void,
+): void {
+  for (const attachment of list) {
+    if (attachment.kind !== "image") continue;
+    watchedProcessed.set(attachment.id, attachment.processed);
+    void attachment.processed.then((processed) => {
+      // 作り直す前の結果（あとから別の processed を見始めている）は使わない
+      if (watchedProcessed.get(attachment.id) !== attachment.processed) return;
+      watchedProcessed.delete(attachment.id);
+      if (processed !== null || rejectedIds.has(attachment.id)) return;
+      rejectedIds.add(attachment.id);
+      onReject(attachment);
+    });
+  }
+}
+
 /** 画面に出す URL（編集していれば編集後のプレビュー） */
 export function shownUrl(a: Attachment): string {
   return a.edited ?? a.preview;
@@ -66,7 +99,7 @@ export function shownUrl(a: Attachment): string {
 /** 向きを編集できる添付か（画像で、ブラウザが読めて、GIF・アニメーション WebP ではない） */
 export async function isEditable(a: Attachment): Promise<boolean> {
   if (a.kind !== "image" || (await keepOriginal(a.file))) return false;
-  return (await a.processed).dim !== undefined;
+  return (await a.processed)?.dim !== undefined;
 }
 
 /** 向きを変えて、その添付だけ作り直す（解像度を変えたときと同じ流れ） */
@@ -111,6 +144,7 @@ export class UploadFailedError extends Error {
  * 1 件終わるたび（失敗も含む）に onProgress(完了数)。全部終わってから 1 件でも失敗していれば UploadFailedError
  * （メディアの欠けた投稿を出さない）。signal で中止されたら AbortError。
  * [#895] onPercentage は NIP-96 の遅延処理の進み具合（uploadMedia の onProgress をそのまま渡す）。
+ * [#1106] 再エンコードできなかった画像（processed が null）は上げずに失敗として数える（元のファイルを上げない）。
  */
 export async function uploadAttachments(
   list: readonly Attachment[],
@@ -132,8 +166,10 @@ export async function uploadAttachments(
       const attachment = list[i];
       const local = await attachment.processed;
       opts.signal?.throwIfAborted();
-      const result = await uploadMedia(local, opts.servers, opts.signer, opts.signal, opts.onPercentage);
-      if (result) results[i] = toPostMedia(attachment.kind, result, local);
+      if (local !== null) {
+        const result = await uploadMedia(local, opts.servers, opts.signer, opts.signal, opts.onPercentage);
+        if (result) results[i] = toPostMedia(attachment.kind, result, local);
+      }
       done += 1;
       opts.onProgress?.(done);
     }

@@ -75,7 +75,7 @@ it("自分の未送信に「未送信」。「再送」で retryUnsentNow、「�
   await user.click(screen.getByRole("button", { name: "未送信" }));
   await user.click(screen.getByRole("menuitem", { name: "下書きに戻す" }));
   expect(discardUnsent).toHaveBeenCalledWith(event.id);
-  expect(loadDraft()).toBe("未送信の本文");
+  expect(loadDraft(getPublicKey(meKey))).toBe("未送信の本文");
   expect(screen.getByRole("status")).toHaveTextContent("下書きに戻しました");
 });
 

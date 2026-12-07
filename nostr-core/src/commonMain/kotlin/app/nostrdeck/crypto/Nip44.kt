@@ -46,14 +46,22 @@ object Nip44 {
 
     fun decrypt(conversationKey: ByteArray, payload: String): String {
         val data = Base64.decode(payload)
-        require(data.size >= 99 && data[0].toInt() == 2) { "invalid NIP-44 payload" }
+        require(data.size in 99..65_603 && data[0].toInt() == 2) { "invalid NIP-44 payload" }
         val nonce = data.copyOfRange(1, 33)
         val ciphertext = data.copyOfRange(33, data.size - 32)
         val mac = data.copyOfRange(data.size - 32, data.size)
         val (chachaKey, chachaNonce, hmacKey) = messageKeys(conversationKey, nonce)
         val expected = hmacSha256(hmacKey, nonce + ciphertext)
-        require(expected.contentEquals(mac)) { "invalid MAC" }
+        require(constantTimeEquals(expected, mac)) { "invalid MAC" }
         return unpad(ChaCha20.xor(chachaKey, chachaNonce, ciphertext))
+    }
+
+    /** 一致するかどうかで比べる時間が変わらない比較。 */
+    private fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
+        if (a.size != b.size) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].toInt() xor b[i].toInt())
+        return diff == 0
     }
 
     /** HKDF-expand(prk=convKey, info=nonce, L=76) → chacha_key(32) / chacha_nonce(12) / hmac_key(32)。 */

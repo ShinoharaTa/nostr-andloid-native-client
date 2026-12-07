@@ -9,7 +9,7 @@ import { useSession } from "../../signer/session";
 import { type RelayHintLookup, storeRelayHints } from "../compose/relayHints";
 import { fillRelayHints } from "../compose/tags";
 import { notifyDeveloper, reportNoticeText } from "../mute/developerNotice";
-import { normalizeReaction } from "../thread/engagement";
+import { lastETagValue, normalizeReaction } from "../thread/engagement";
 import { recordUsedEmoji, useDefaultReaction } from "./reactionPrefs";
 
 /**
@@ -60,12 +60,17 @@ export async function publishReaction(
   recordUsedEmoji(content, imageUrl);
 }
 
-/** ストアにある自分の kind:7 のうち、targetId への content と同じもの（照合は reactionKey） */
+/**
+ * ストアにある自分の kind:7 のうち、targetId への content と同じもの（照合は reactionKey）。
+ * [#1134] 対象は最後の e タグ（NIP-25。数え方 reactionCounts.ts・ふぁぼ欄と同じ）。対象の e / p タグを写してから
+ * 末尾に対象を足すクライアントのリアクションは、スレッドの根の id も e タグに持つ。どれかの e タグで引くと、
+ * 根の ♡ を押したときに、その中の返信へのリアクションを取り消してしまう
+ */
 export function findMyReaction(targetId: string, me: string, content: string): NostrEvent | undefined {
   const key = reactionKey(content);
   return eventStore
     .getByFilters({ kinds: [7], authors: [me], "#e": [targetId] })
-    .find((e) => reactionKey(e.content) === key);
+    .find((e) => lastETagValue(e) === targetId && reactionKey(e.content) === key);
 }
 
 /** ♡ ボタン: 既定リアクションが付いていれば取り消し（kind:5）、無ければ送る */
@@ -183,7 +188,11 @@ function eTagValues(event: NostrEvent): Set<string> {
   return ids;
 }
 
-/** 自分の kind:7 を対象 id（どれかの e タグ）ごとにまとめたもの。me ごとに 1 つを共有する */
+/**
+ * 自分の kind:7 を対象 id ごとにまとめたもの。me ごとに 1 つを共有する。
+ * [#1134] 対象は最後の e タグ（findMyReaction と同じ。どれかの e タグでまとめると、スレッドの中の返信に
+ * リアクションしただけで、根の ♡ まで点灯する）
+ */
 export function myReactionIndex$(me: string): Observable<ReadonlyMap<string, NostrEvent[]>> {
   let index$ = reactionIndexes.get(me);
   if (!index$) {
@@ -191,11 +200,11 @@ export function myReactionIndex$(me: string): Observable<ReadonlyMap<string, Nos
       map((events) => {
         const index = new Map<string, NostrEvent[]>();
         for (const event of events) {
-          for (const id of eTagValues(event)) {
-            const list = index.get(id);
-            if (list) list.push(event);
-            else index.set(id, [event]);
-          }
+          const id = lastETagValue(event);
+          if (id === null) continue;
+          const list = index.get(id);
+          if (list) list.push(event);
+          else index.set(id, [event]);
         }
         return index;
       }),

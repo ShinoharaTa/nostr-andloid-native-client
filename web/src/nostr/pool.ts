@@ -1,23 +1,32 @@
 import type { Filter } from "applesauce-core/helpers/filter";
 import { normalizeURL } from "applesauce-core/helpers/url";
 import { use$ } from "applesauce-react/hooks/use-$";
+import { RelayGroup } from "applesauce-relay/group";
 import { RelayPool } from "applesauce-relay/pool";
 import type { Relay } from "applesauce-relay/relay";
-import type { GroupReqMessage, PoolRelayInput } from "applesauce-relay/types";
+import type { GroupReqMessage, PoolRelayInput, RelayReqMessage } from "applesauce-relay/types";
 import type { NostrEvent } from "nostr-tools/pure";
 import {
   BehaviorSubject,
   combineLatest,
   defer,
   distinctUntilChanged,
+  EMPTY,
   filter,
+  finalize,
+  type MonoTypeOperatorFunction,
   map,
   merge,
+  mergeMap,
   NEVER,
   Observable,
   of,
+  repeat,
+  Subject,
+  Subscription,
   skip,
   switchMap,
+  take,
   takeWhile,
   tap,
   timer,
@@ -131,9 +140,31 @@ export function useReadRelays(): readonly string[] {
   return useRelays((s) => s.read);
 }
 
+/** 中身（並びも）が同じか */
+function sameUrls(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((url, i) => url === b[i]);
+}
+
+/**
+ * [#1114] 接続先（useRelays）を入れ替える。read / write の中身が今と同じなら、今の配列をそのまま使う。
+ * 配列を作り直すと、中身が同じでも（Write だけ切り替えた・同じ内容の kind:10002 が届いた）useReadRelays() を
+ * 依存に持つ購読（カラム・スレッド・プロフィールなど）がすべて CLOSE → REQ になり、カラムは取得範囲も数え直す
+ */
+function setRelays(next: RelaySet): void {
+  const prev = useRelays.getState();
+  useRelays.setState(
+    {
+      read: sameUrls(prev.read, next.read) ? prev.read : next.read,
+      write: sameUrls(prev.write, next.write) ? prev.write : next.write,
+      source: next.source,
+    },
+    true,
+  );
+}
+
 /** 起動時の集合（nostrism.relays か既定）へ戻す（ログアウト・アカウントの切り替え） */
 export function resetRelays(): void {
-  useRelays.setState(initialRelaySet(readSavedRelays(), browserLanguage()), true);
+  setRelays(initialRelaySet(readSavedRelays(), browserLanguage()));
 }
 
 // ---- 自分のリレー表（NIP-65 / 手動 / 既定）: Settings から編集する明示的な置き場（#585） ----
@@ -187,6 +218,36 @@ function writeRelayTable(me: string, rows: readonly RelayRow[]): void {
   }
 }
 
+/** [#1110] リレー表に反映済みの自分の kind:10002 の created_at（アカウントごと）。無ければ 0 */
+const RELAY_LIST_AT_PREFIX = "nostrism.relays.listAt.";
+
+function readRelayListAt(me: string): number {
+  try {
+    const at = Number(localStorage.getItem(`${RELAY_LIST_AT_PREFIX}${me}`));
+    return Number.isSafeInteger(at) && at > 0 ? at : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeRelayListAt(me: string, at: number): void {
+  try {
+    localStorage.setItem(`${RELAY_LIST_AT_PREFIX}${me}`, String(at));
+  } catch {
+    // 容量超過・プライベートモード等はメモリ上の状態だけで続ける
+  }
+}
+
+/** 言語別の既定リレーの行（source: "default"） */
+function defaultRelayRows(): RelayRow[] {
+  return defaultRelays().map((url) => ({
+    url: normalizeURL(url),
+    read: true,
+    write: true,
+    source: "default" as const,
+  }));
+}
+
 /**
  * 初めてこのアカウントのリレー表を作るときの初期値。旧版の全端末共通の保存値（nostrism.relays）があれば
  * アカウントの手動リレーへ 1 度だけ引き継ぎ（#585 挙動1.8。壊さず移行）、無ければ言語別の既定（source: "default"）。
@@ -203,16 +264,12 @@ function seedRelayRows(): RelayRow[] {
       source: "manual" as const,
     }));
   }
-  return defaultRelays().map((url) => ({
-    url: normalizeURL(url),
-    read: true,
-    write: true,
-    source: "default" as const,
-  }));
+  return defaultRelayRows();
 }
 
-type RelayTableState = { me: string | null; rows: RelayRow[] };
-const useRelayTable = create<RelayTableState>()(() => ({ me: null, rows: [] }));
+/** listAt = 反映済みの自分の kind:10002 の created_at（[#1110] これより古い版では表を巻き戻さない） */
+type RelayTableState = { me: string | null; rows: RelayRow[]; listAt: number };
+const useRelayTable = create<RelayTableState>()(() => ({ me: null, rows: [], listAt: 0 }));
 
 function relaySetOfRows(rows: readonly RelayRow[]): RelaySet {
   return {
@@ -229,7 +286,7 @@ function relaySetOfRows(rows: readonly RelayRow[]): RelaySet {
 // リレー表が変わるたびに接続先（useRelays）へ反映する。ログアウト（me: null）は unloadRelayTable が
 // resetRelays で直接戻すので、ここでは触らない
 useRelayTable.subscribe((state) => {
-  if (state.me !== null) useRelays.setState(relaySetOfRows(state.rows), true);
+  if (state.me !== null) setRelays(relaySetOfRows(state.rows));
 });
 
 /** ログインしたアカウントのリレー表を読み込む（保存値が無ければ移行 or 既定で作る）。#585 */
@@ -237,12 +294,12 @@ export function loadRelayTable(me: string): void {
   const stored = readRelayTable(me);
   const rows = stored ?? seedRelayRows();
   if (stored === null) writeRelayTable(me, rows);
-  useRelayTable.setState({ me, rows });
+  useRelayTable.setState({ me, rows, listAt: readRelayListAt(me) });
 }
 
 /** ログアウト時。保存値は残す（次ログインでまた読み込む）。接続先は起動時の集合へ戻す */
 export function unloadRelayTable(): void {
-  useRelayTable.setState({ me: null, rows: [] });
+  useRelayTable.setState({ me: null, rows: [], listAt: 0 });
   resetRelays();
 }
 
@@ -296,18 +353,30 @@ export function setRelayReadWrite(url: string, read: boolean, write: boolean): v
 /**
  * 自分の kind:10002 を受信・発行したときに反映する（ネイティブ applyRelayList）。同じ url は NIP-65 が勝つ。
  * read できるリレーが 1 つでもあれば、既定(default)のうち今回の一覧に無いものを外す（手動追加は残す。#585）。
+ * [#1110] 前の版にあって今回の一覧に無い NIP-65 の行（source: "nip65"）は外す。残すと、ほかの端末で外した
+ * リレーを読み書きし続け、設定の「保存」（表の全行から kind:10002 を作る）で復活する。手動追加(manual)は残す。
+ * 外した結果、読めるリレーが 1 つも無くなる版（空・write だけの一覧）では、既定を戻す（どこからも読めなくしない）。
+ * createdAt はその kind:10002 の created_at。反映済みの版より古い版（DB から戻した版・遅れているリレーが
+ * 返した版）は無視する（次の起動でも効くよう、反映済みの created_at はアカウントごとに保存する）。
  */
-export function applyOwnRelayList(me: string, prefs: readonly RelayPrefLike[]): void {
+export function applyOwnRelayList(me: string, prefs: readonly RelayPrefLike[], createdAt: number): void {
   ensureRelayTableFor(me);
+  if (createdAt < useRelayTable.getState().listAt) return;
   mutateRelayTable((rows) => {
-    let next = rows;
+    const listed = new Set(prefs.map((p) => p.url));
+    let next = rows.filter((r) => r.source !== "nip65" || listed.has(r.url));
     for (const p of prefs) next = upsertRow(next, { ...p, source: "nip65" });
     if (prefs.some((p) => p.read)) {
-      const keep = new Set(prefs.map((p) => p.url));
-      next = next.filter((r) => r.source !== "default" || keep.has(r.url));
+      next = next.filter((r) => r.source !== "default" || listed.has(r.url));
+    } else if (!next.some((r) => r.read)) {
+      for (const row of defaultRelayRows()) {
+        if (!next.some((r) => r.url === row.url)) next = [...next, row];
+      }
     }
     return next;
   });
+  useRelayTable.setState({ listAt: createdAt });
+  writeRelayListAt(me, createdAt);
 }
 
 /** 購読・取得に使うリレーの変化（購読した時点の値から流す） */
@@ -319,8 +388,46 @@ export const readRelays$: Observable<string[]> = new Observable<readonly string[
   map((read) => [...read]),
 );
 
-/** アプリで 1 つのリレープール。再接続のバックオフと再購読は applesauce に任せる */
+/** アプリで 1 つのリレープール。再接続と再購読は applesauce に任せ、待ちの長さだけこちらで決める（下の reconnectWaitMs） */
 export const pool = new RelayPool();
+
+// ---- 再接続の待ち（#1115） ----
+
+/** 再接続・張り直しの待ちの上限（ネイティブ RECONNECT_BACKOFF_MAX_MS と同じ 30 秒） */
+export const RECONNECT_MAX_MS = 30_000;
+
+/** 待ちを打ち切る合図（回線が戻った・タブが表に戻った。wakeRelays） */
+const wake$ = new Subject<void>();
+
+/** ms 待つ。その前に wakeRelays() が呼ばれたら、そこで待ちを終える */
+function waitOrWake(ms: number): Observable<0> {
+  return merge(timer(ms), wake$).pipe(
+    take(1),
+    map(() => 0 as const),
+  );
+}
+
+/**
+ * [#1115] リレーへつなぎ直すまでの待ち（applesauce-relay の Relay.reconnectTimer の差し替え）。
+ * 既定は 1.5^失敗回数 秒で上限が 300 秒なので、長くオフラインだったあとは回線が戻っても最大 5 分つながらない。
+ * 同じ伸ばし方のまま 30 秒で頭打ちにし、wakeRelays() で打ち切れるようにする
+ */
+export function reconnectWaitMs(tries: number): number {
+  return Math.min(1.5 ** tries * 1000, RECONNECT_MAX_MS);
+}
+
+// リレーはプールが作った直後（使う前）に add$ へ流れる
+pool.add$.subscribe((relay) => {
+  relay.reconnectTimer = (_error, tries) => waitOrWake(reconnectWaitMs(tries));
+});
+
+/**
+ * [#1115] つなぎ直しを待っているリレー・購読を、待たずにすぐ試す（回線が戻った `online`・タブが表に戻ったとき。
+ * backgroundPause.ts）。つながっているリレーには何もしない
+ */
+export function wakeRelays(): void {
+  wake$.next();
+}
 
 /**
  * いま WebSocket が開いている全リレーの URL（read/write 問わず。検索リレーや一時接続も含む）。
@@ -348,11 +455,11 @@ export function needsAuthForPublish(url: string): boolean {
 
 /**
  * 購読の再接続設定。applesauce の既定は 3 回で諦めるため、回線が戻るまで繰り返す
- * （間隔は 1 秒ずつ延ばし 30 秒で頭打ち。つながれば回数はリセット）。
+ * （間隔は 1 秒ずつ延ばし 30 秒で頭打ち。つながれば回数はリセット）。[#1115] wakeRelays() で待ちを打ち切る
  */
 const RECONNECT = {
   count: Number.POSITIVE_INFINITY,
-  delay: (_error: unknown, attempt: number) => timer(Math.min(attempt, 30) * 1000),
+  delay: (_error: unknown, attempt: number) => waitOrWake(Math.min(attempt * 1000, RECONNECT_MAX_MS)),
   resetOnSuccess: true,
 };
 
@@ -418,43 +525,138 @@ export function resumeRelays(): boolean {
   return true;
 }
 
+/** 1 つの購読の受信記録（リレーごと）。lastAt = 最終受信、settled = EOSE まで受けたことのあるリレー */
+type Received = { lastAt: Map<string, number>; settled: Set<string> };
+
+/** DM のフィルタか（kind:4 / 1059。AUTH の前は制限で届いていないことがある） */
+function hasDmKind(f: Filter): boolean {
+  return f.kinds?.includes(4) === true || f.kinds?.includes(1059) === true;
+}
+
 /**
- * リレーごとの REQ のフィルタ。購読し直すたび（applesauce の再接続・一時停止からの再開）に、そのリレーの
- * 最終受信から since を付け直す。AUTH が成立したら受信記録を捨てて since 無しで送り直す
- * （同じ id の REQ で置き換わる。制限で届いていなかった kind:1059 などを取り直す。ネイティブ resendSubscriptions）
+ * リレーごとの REQ のフィルタ。購読し直すたび（applesauce の再接続・一時停止からの再開・AUTH の前に
+ * auth-required で閉じられた後の張り直し）に、そのリレーの最終受信から since を付け直す。
+ *
+ * [#1115] since を付けるのは、そのリレーから EOSE まで受けた後だけ。最初の取得の途中（新しい順に届いている最中）で
+ * つなぎ直して since を付けると、まだ届いていない古い側を取りこぼす。
+ *
+ * [#1115] AUTH が成立したとき（REQ は閉じられずに開いたまま）に送り直すのは、次の 2 つだけ（同じ id の REQ で置き換わる）。
+ * 以前は成立のたびに、全部の購読を since 無しで取り直していた。
+ * - kind:4 / 1059 を含む REQ: DM のフィルタは since 無しで取り直す（AUTH の前は届いていないことがある。
+ *   ネイティブ resendSubscriptions）。同じ REQ のほかのフィルタは since を付けたまま
+ * - まだ受信記録の無い REQ（EOSE まで受けていない・1 件も届いていない）: 全量のまま送り直す
+ *   （AUTH の前は何も返さないリレーがある）
+ * EOSE まで受けて受信記録もある通常の REQ は、開いたままにして送り直さない
  */
-function resendFilters(relay: Relay, filters: Filter[], lastAt: Map<string, number>): Observable<Filter[]> {
+function resendFilters(relay: Relay, filters: Filter[], received: Received): Observable<Filter[]> {
+  const last = () => (received.settled.has(relay.url) ? received.lastAt.get(relay.url) : undefined);
   return merge(
-    defer(() => of(applySinceForResend(filters, lastAt.get(relay.url)))),
+    defer(() => of(applySinceForResend(filters, last()))),
     relay.authenticated$.pipe(
       distinctUntilChanged(),
       // 購読した時点の状態は数えない（成立した瞬間だけ）
       skip(1),
       filter((authenticated) => authenticated),
-      map(() => {
-        lastAt.delete(relay.url);
-        return filters;
+      mergeMap(() => {
+        const since = last();
+        if (since === undefined) return of(filters);
+        if (!filters.some(hasDmKind)) return EMPTY;
+        const diff = applySinceForResend(filters, since);
+        return of(filters.map((f, i) => (hasDmKind(f) ? f : diff[i])));
       }),
     ),
   );
 }
 
+/** [#1115] リレーが購読を黙って終えたとき、張り直すまでの最初の待ち（終えるたびに倍、RECONNECT_MAX_MS で頭打ち） */
+export const RESUBSCRIBE_DELAY_MS = 2_000;
+/** 張り直した購読がこれだけ続いたら、次に終えたときの待ちを最初に戻す */
+export const RESUBSCRIBE_STABLE_MS = 60_000;
+/** 接続はそのままで REQ だけを続けて閉じられたとき（接頭辞の無い CLOSED）に、張り直す回数の上限 */
+export const RESUBSCRIBE_CLOSED_MAX = 5;
+
 /**
- * 張ったままの REQ（subscribe / subscribeTo / subscribeUnstored の共通）。再接続・再開では since 差分で、
- * AUTH の成立後は since 無しで張り直す。一時停止中は閉じる。受信記録は購読ごと・リレーごと
+ * [#1115] リレーが購読を黙って終えたら、間を置いて張り直す。
+ * applesauce-relay の req() は、リレーが WebSocket を正常終了（Close フレーム。wasClean）で閉じたとき・接頭辞の無い
+ * CLOSED を返したときに、エラーにならず完了する（再接続の retry は走らない）。完了した購読は、そのリレーの分だけ
+ * 黙って止まる。購読をやめた・一時停止したときは、上流ごと止まるので張り直さない。
+ * すぐ閉じるリレーへ連打しないよう、続けて終えるたびに待ちを倍にする（wakeRelays() で打ち切る）。
+ * 接続が切れた場合は、再接続と同じく繰り返す。接続はそのままで REQ だけを閉じられた場合（リレーがその REQ を
+ * 受け付けない）は、続けて RESUBSCRIBE_CLOSED_MAX 回閉じられたら諦める（今までどおり、その購読はそのリレーでは止まる）
  */
-function liveReq(relays: PoolRelayInput, filters: Filter[]): Observable<GroupReqMessage> {
+function resubscribeOnComplete<T>(relay: Relay): MonoTypeOperatorFunction<T> {
+  return (source) =>
+    defer(() => {
+      let quick = 0;
+      let startedAt = 0;
+      return defer(() => {
+        startedAt = Date.now();
+        return source;
+      }).pipe(
+        repeat({
+          delay: () => {
+            // プールから外されたリレー（close 済み）は、張り直してもすぐ完了するだけなので止める
+            if (pool.relays.get(relay.url) !== relay) return EMPTY;
+            quick = Date.now() - startedAt >= RESUBSCRIBE_STABLE_MS ? 1 : quick + 1;
+            // WebSocket が閉じたのなら connected は false になっている。true のままなら REQ だけを閉じられた
+            if (relay.connected && quick > RESUBSCRIBE_CLOSED_MAX) return EMPTY;
+            return waitOrWake(Math.min(RESUBSCRIBE_DELAY_MS * 2 ** (quick - 1), RECONNECT_MAX_MS));
+          },
+        }),
+      );
+    });
+}
+
+/** プールの group() と同じリレーの集まりに、リレーごとの購読を自前で張る（完了したリレーを張り直すため。#1115） */
+class LiveGroup extends RelayGroup {
+  live(project: (relay: Relay) => Observable<RelayReqMessage>): Observable<GroupReqMessage> {
+    return this.internalSubscription(project);
+  }
+}
+
+function liveGroup(relays: PoolRelayInput): LiveGroup {
+  return new LiveGroup(
+    Array.isArray(relays)
+      ? relays.map((url) => pool.relay(url))
+      : relays.pipe(map((urls) => urls.map((url) => pool.relay(url)))),
+  );
+}
+
+/**
+ * 張ったままの REQ（subscribe / subscribeTo / subscribeUnstored の共通）。再接続・再開では since 差分で張り直す
+ * （AUTH の成立後は resendFilters）。リレーが黙って終えた購読も張り直す。一時停止中は閉じる。
+ * 受信記録は購読ごと・リレーごと
+ *
+ * [#1114] carried = 呼び出し側が持ち越す受信記録（リレーごとの最終受信）。同じ REQ を張り直すときに渡すと、
+ * 前の購読で EOSE まで受けたリレーには since 差分で送る（止めていたカラムを動かし直すとき）。
+ * EOSE まで受けていないリレーの記録は、購読をやめるときに捨てる（最初の取得の途中から差分にすると、残りを取りこぼす）
+ */
+function liveReq(
+  relays: PoolRelayInput,
+  filters: Filter[],
+  carried?: Map<string, number>,
+): Observable<GroupReqMessage> {
   return defer(() => {
-    const lastAt = new Map<string, number>();
+    // 持ち越した記録のあるリレーは、前の購読で EOSE まで受けている
+    const received: Received = { lastAt: carried ?? new Map(), settled: new Set(carried?.keys()) };
     return paused$.pipe(
       distinctUntilChanged(),
       switchMap((paused) =>
         paused
           ? NEVER
-          : pool.req(relays, (relay) => resendFilters(relay, filters, lastAt), { reconnect: RECONNECT }),
+          : liveGroup(relays).live((relay) =>
+              relay
+                .req(resendFilters(relay, filters, received), { reconnect: RECONNECT })
+                .pipe(resubscribeOnComplete(relay)),
+            ),
       ),
       tap((message) => {
-        if (message.type === "EVENT") recordReceived(lastAt, message.from, message.event.created_at);
+        if (message.type === "EVENT") recordReceived(received.lastAt, message.from, message.event.created_at);
+        else if (message.type === "EOSE") received.settled.add(message.from);
+      }),
+      finalize(() => {
+        if (carried === undefined) return;
+        for (const url of [...carried.keys()]) if (!received.settled.has(url)) carried.delete(url);
       }),
     );
   });
@@ -477,32 +679,48 @@ export function subscribe(filters: Filter | Filter[]): Observable<"EOSE"> {
 
 /**
  * 指定リレーへ REQ を張ったままにする（カラムごとの購読）。受けたイベントは EventStore へ入れる。
- * 戻り値はリレーごとの EOSE を流す（購読をやめると CLOSE を送る）。
+ * 戻り値はリレーごとの EOSE を流す（購読をやめると CLOSE を送る）。received は subscribeProgress と同じ（#1114）
  */
-export function subscribeTo(relays: readonly string[], filters: Filter[]): Observable<"EOSE"> {
-  return subscribeProgress(relays, filters).pipe(
+export function subscribeTo(
+  relays: readonly string[],
+  filters: Filter[],
+  received?: Map<string, number>,
+): Observable<"EOSE"> {
+  return subscribeProgress(relays, filters, received).pipe(
     filter((progress) => progress.type === "EOSE"),
     map(() => "EOSE" as const),
   );
 }
 
-/** リレーごとの受信と EOSE（カラムの取得範囲を数える。#955 lib/timelineCoverage.ts）。from は正規化した URL */
+/**
+ * リレーごとの受信と EOSE（カラムの取得範囲を数える。#955 lib/timelineCoverage.ts）。from は正規化した URL。
+ * [#1115] OPEN = そのリレーへ REQ を送った（最初の 1 回と、再接続・再開・AUTH 後の張り直しのたび）。
+ * 次の EOSE までが、その回の取得
+ */
 export type RelayProgress =
+  | { type: "OPEN"; from: string }
   | { type: "EVENT"; from: string; createdAt: number }
   | { type: "EOSE"; from: string };
 
-/** subscribeTo と同じ購読で、受信と EOSE をどのリレーからかと一緒に流す（#955） */
-export function subscribeProgress(relays: readonly string[], filters: Filter[]): Observable<RelayProgress> {
-  return liveReq([...relays], filters).pipe(
+/**
+ * subscribeTo と同じ購読で、REQ の送信・受信・EOSE をどのリレーからかと一緒に流す（#955）。
+ * [#1114] received を渡すと、そこへリレーごとの最終受信を書き、次に同じ REQ を張るときの since 差分に使う（liveReq）
+ */
+export function subscribeProgress(
+  relays: readonly string[],
+  filters: Filter[],
+  received?: Map<string, number>,
+): Observable<RelayProgress> {
+  return liveReq([...relays], filters, received).pipe(
     tap((message) => {
       if (message.type === "EVENT") addVerified(message.event, message.from);
     }),
-    filter((message) => message.type === "EVENT" || message.type === "EOSE"),
+    filter((message) => message.type === "OPEN" || message.type === "EVENT" || message.type === "EOSE"),
     map(
       (message): RelayProgress =>
         message.type === "EVENT"
           ? { type: "EVENT", from: message.from, createdAt: message.event.created_at }
-          : { type: "EOSE", from: message.from },
+          : { type: message.type, from: message.from },
     ),
   );
 }
@@ -522,13 +740,119 @@ export function subscribeUnstored(
   );
 }
 
-/** 1 回だけ取りに行く（EOSE か timeoutMs で終わる）。受けたイベントは EventStore へ入れる */
+// ---- 1 回だけ取りに行く（requestOnce）。応答 = EOSE を返したリレー（#1124） ----
+
+/** requestOnce で聞いたリレーと、そのうち EOSE を返したリレー（どちらも正規化した URL。#1124） */
+export type RelayReach = { asked: readonly string[]; answered: readonly string[] };
+
+/** requestOnce の「応答なし」: 待ち時間までにどのリレーも EOSE を返さなかった（#1124） */
+export class NoRelayResponseError extends Error {
+  constructor() {
+    super("no relay answered the request");
+    this.name = "NoRelayResponseError";
+  }
+}
+
+/** 最初の EOSE のあと、残りのリレーを待つ時間（applesauce の pool.request の既定と同じ） */
+const AFTER_FIRST_EOSE_MS = 5_000;
+
+/**
+ * requestOnce の接続の張り直し（applesauce の request の既定と同じ値）。張り直すたびに OPEN が流れて回数が
+ * 戻るので、実際には打ち切るまで張り直し続ける（＝接続の失敗では終わらない。終わりは自前のタイマーで決める）
+ */
+const REQUEST_RECONNECT = {
+  count: 3,
+  delay: (_error: unknown, attempt: number) => timer(attempt * 1000),
+  resetOnSuccess: true,
+};
+
+/**
+ * [#1124] requestOnce の中身。pool.req を直接読み、EOSE を返したリレーを数える。
+ * applesauce の pool.request は使わない: 時間切れ（最初のメッセージまで）が、REQ を送った時点で同期に流れる
+ * OPEN（ソケットがつながる前でも流れる）で解除されるので、どのリレーにもつながらないあいだは完了も失敗も
+ * 来ず（接続の失敗は張り直しが続くだけで、失敗として流れてこない）、全リレーが REQ を拒否（CLOSED）して
+ * 終わると 1 つも応答が無いまま完了していた。
+ */
+function onceEvents(
+  relays: readonly string[],
+  filters: Filter[],
+  timeoutMs: number,
+  onReach?: (reach: RelayReach) => void,
+): Observable<NostrEvent> {
+  return new Observable<NostrEvent>((subscriber) => {
+    const asked = [...new Set(relays.map((url) => normalizeURL(url)))];
+    /** EOSE を返したリレー */
+    const answered = new Set<string>();
+    /**
+     * REQ を送ったリレーの今の状態（OPEN = 送って待っている、ERROR = REQ を閉じられた）。張り直しの待ち・
+     * AUTH 待ちで REQ をまだ送れていないリレーは入らない
+     */
+    const states = new Map<string, "OPEN" | "EOSE" | "ERROR">();
+    const seen = new Set<string>();
+    const subscription = new Subscription();
+    const finish = () => {
+      if (subscription.closed) return;
+      // 先に購読をやめる（CLOSE を送る）。このあと届く分は数えない
+      subscription.unsubscribe();
+      onReach?.({ asked, answered: [...answered] });
+      if (answered.size === 0) subscriber.error(new NoRelayResponseError());
+      else subscriber.complete();
+    };
+    // OPEN は応答に数えない。EOSE が 1 つも無いまま待ち時間を過ぎたら「応答なし」
+    subscription.add(
+      timer(timeoutMs).subscribe(() => {
+        if (answered.size === 0) finish();
+      }),
+    );
+    subscription.add(
+      pool.req(asked, filters, { reconnect: REQUEST_RECONNECT }).subscribe({
+        next: (message) => {
+          if (message.type === "EVENT") {
+            if (seen.has(message.event.id)) return;
+            seen.add(message.event.id);
+            subscriber.next(message.event);
+            return;
+          }
+          if (message.type === "CLOSED") {
+            // 理由の接頭辞が無い CLOSED（エラー扱いにならない）。EOSE の前なら、応答なしで終わったリレー
+            if (states.get(message.from) !== "EOSE") states.set(message.from, "ERROR");
+          } else {
+            states.set(message.from, message.type);
+          }
+          if (message.type === "EOSE") {
+            // 最初の応答から AFTER_FIRST_EOSE_MS だけ残りのリレーを待つ
+            if (answered.size === 0) subscription.add(timer(AFTER_FIRST_EOSE_MS).subscribe(finish));
+            answered.add(message.from);
+          }
+          const waiting = [...states.values()].some((state) => state === "OPEN");
+          // 応答があれば、REQ を送ったリレーが出そろった時点で終える（REQ をまだ送れていないリレーは待たない。
+          // applesauce の pool.request と同じ）。応答が 1 つも無いあいだは、聞いた全リレーに拒否されたときだけ
+          // その場で「応答なし」にし、それ以外は待ち時間まで待つ（張り直しでつながるかもしれない）
+          if (answered.size > 0 ? !waiting : !waiting && states.size >= asked.length) finish();
+        },
+        error: finish,
+        complete: finish,
+      }),
+    );
+    return subscription;
+  });
+}
+
+/**
+ * 1 回だけ取りに行く。受けたイベント（重複なし）は EventStore へ入れる。
+ * 完了 = EOSE を返したリレーがある（REQ を送ったリレーが EOSE か CLOSED で出そろった時点、または最初の
+ * EOSE から 5 秒で打ち切る）。timeoutMs までにどのリレーも EOSE を返さなければ NoRelayResponseError で終わる
+ * （つながらない・REQ を拒否された・黙っている。REQ を送った時点の OPEN は応答に数えない。#1124）。
+ * onReach は終わる直前に 1 度、聞いたリレーと EOSE を返したリレーを渡す（「どこにも無い」の判断に使う。
+ * ownReplaceable.ts の refetchReached）。
+ */
 export function requestOnce(
   relays: readonly string[],
   filters: Filter[],
   timeoutMs: number,
+  onReach?: (reach: RelayReach) => void,
 ): Observable<NostrEvent> {
-  return pool.request([...relays], filters, { timeout: timeoutMs }).pipe(tap((e) => addVerified(e)));
+  return onceEvents(relays, filters, timeoutMs, onReach).pipe(tap((e) => addVerified(e)));
 }
 
 /**

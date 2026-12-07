@@ -47,6 +47,7 @@ import { Timeline } from "../timeline/Timeline";
 import { useNow } from "../timeline/useNow";
 import { YoHeaderPill } from "../yo/YoHeaderPill";
 import { useZapReceipts, zapTargetIds } from "../zap/useZapReceipts";
+import { useColumnLive } from "./columnLive";
 import styles from "./DeckColumn.module.css";
 import type { FeedRow } from "./followingMix";
 import { ProfileColumnHeader } from "./ProfileColumnHeader";
@@ -198,9 +199,13 @@ function RoomColumn({ spec, showHeader }: { spec: ColumnSpec; showHeader: boolea
 
 function FeedColumn({ spec, showHeader }: { spec: ColumnSpec; showHeader: boolean }) {
   const t = useT();
-  const { loading, events, rows, loadingOlder, loadOlder, refresh, emptyText } = useColumnFeed(spec);
+  // [#1114] 1 カラム表示で離れているカラムは、カラムの REQ と Zap 受領の購読を止める
+  const live = useColumnLive();
+  const { loading, events, rows, loadingOlder, loadOlder, refresh, emptyText } = useColumnFeed(spec, {
+    live,
+  });
   // 表示中の投稿への Zap 受領（アクション行の ⚡ の合計）
-  useZapReceipts(zapTargetIds(events));
+  useZapReceipts(zapTargetIds(events), live);
   // PROFILE カラムの上部カード（ネイティブ ProfileColumn と同じ。一覧の先頭に置き、スクロールに追従させる）
   const profilePubkey = spec.kind === "PROFILE" ? spec.filter.authors[0] : undefined;
   const profileHeader = profilePubkey ? <ProfileColumnHeader pubkey={profilePubkey} /> : undefined;
@@ -275,7 +280,8 @@ const STATUS_CLOCK_MS = 10_000;
  */
 function StatusColumn({ spec, showHeader }: { spec: ColumnSpec; showHeader: boolean }) {
   const t = useT();
-  const { loading, events, emptyText } = useColumnFeed(spec);
+  const live = useColumnLive();
+  const { loading, events, emptyText } = useColumnFeed(spec, { live });
   const type = useDeck((s) => statusTypeOf(s, spec.id));
   const now = useNow(STATUS_CLOCK_MS);
   const statuses = useMemo(

@@ -37,6 +37,7 @@ class MuteMatcher(
             // URL 中の語を対象にしたワードミュートが効かなくなる。
             if (matchesWord(note.text?.takeIf { it.isNotBlank() } ?: note.event.content)) return true
             note.event.tags.forEach { t -> if (t.size >= 2 && t[0] == "t" && matchesWord(t[1])) return true }
+            if (note.hashtags.any { matchesWord(it) }) return true
         }
         note.event.tags.forEach { t ->
             if (t.size >= 2) when (t[0]) {
@@ -44,6 +45,11 @@ class MuteMatcher(
                 "e" -> if (t[1] in threads) return true
             }
         }
+        // [#1129] 画面に出す NoteUi は event.tags を空で持つので、判定用に写した値（[NoteUi.hashtags] /
+        // [NoteUi.refEventIds]）でも見る。ここを見ないと、ハッシュタグのミュートは一度も当たらず、スレッドのミュートは
+        // ルートの投稿そのものにしか当たらない（返信が出る）。
+        if (hashtags.isNotEmpty() && note.hashtags.any { it.lowercase() in hashtags }) return true
+        if (threads.isNotEmpty() && note.refEventIds.any { it in threads }) return true
         return note.event.id in threads
     }
 

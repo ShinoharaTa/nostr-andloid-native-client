@@ -1,10 +1,11 @@
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { EMPTY, Observable, throwError } from "rxjs";
+import { Observable, throwError } from "rxjs";
 import { beforeEach, expect, it, vi } from "vitest";
 import { INDEXER_RELAYS } from "../../lib/columnRequest";
 import { requestOnce } from "../../nostr/pool";
 import { PublishError, publishEvent } from "../../nostr/publish";
 import { eventStore } from "../../nostr/store";
+import { allAnswered, answeredBy } from "../../test/requestOnce";
 import { FollowError, OWN_CONTACTS_TIMEOUT_MS, toggleFollow } from "./follow";
 
 // リレーには繋がない（自分の kind:3 の取り直しはテストごとに完了 / 失敗を返す）
@@ -38,7 +39,7 @@ function addOwnContacts(tags: string[][]) {
 }
 
 it("直前に自分の kind:3 を取り直し、手元のリストに足して発行する", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   addOwnContacts([["p", A]]);
 
   await expect(toggleFollow(me, B, "follow")).resolves.toBe("done");
@@ -47,6 +48,7 @@ it("直前に自分の kind:3 を取り直し、手元のリストに足して�
     ["wss://relay.example", ...INDEXER_RELAYS],
     [{ kinds: [3], authors: [me], limit: 1 }],
     OWN_CONTACTS_TIMEOUT_MS,
+    expect.any(Function),
   );
   expect(vi.mocked(publishEvent)).toHaveBeenCalledTimes(1);
   expect(vi.mocked(publishEvent).mock.calls[0][0]).toMatchObject({
@@ -79,15 +81,37 @@ it("応答が無ければ手元に kind:3 があっても発行しない（古�
   expect(vi.mocked(publishEvent)).not.toHaveBeenCalled();
 });
 
-it("リレーが応答して kind:3 が無ければ新規アカウントとしてその 1 人のリストを発行する", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+it("書き込みリレーが応答して kind:3 が無ければ新規アカウントとしてその 1 人のリストを発行する", async () => {
+  vi.mocked(requestOnce).mockImplementation(answeredBy(["wss://relay.example"]));
 
   await expect(toggleFollow(me, B, "follow")).resolves.toBe("done");
   expect(vi.mocked(publishEvent).mock.calls[0][0].tags).toEqual([["p", B]]);
 });
 
+it("[#1124] 手元に kind:3 が無く、応答したのがインデクサだけ（書き込みリレーは応答なし）なら発行しない", async () => {
+  // ログイン直後・キャッシュを消した直後。リストを持たないリレーだけが「無い」と答えた
+  vi.mocked(requestOnce).mockImplementation(answeredBy(INDEXER_RELAYS));
+
+  const error = await toggleFollow(me, B, "follow").catch((e: unknown) => e);
+
+  expect(error).toBeInstanceOf(FollowError);
+  expect(error).toMatchObject({ reason: "no-contacts" });
+  expect(vi.mocked(publishEvent)).not.toHaveBeenCalled();
+});
+
+it("[#1124] 手元に kind:3 があれば、応答したのがインデクサだけでも今までどおり発行する", async () => {
+  vi.mocked(requestOnce).mockImplementation(answeredBy(INDEXER_RELAYS));
+  addOwnContacts([["p", A]]);
+
+  await expect(toggleFollow(me, B, "follow")).resolves.toBe("done");
+  expect(vi.mocked(publishEvent).mock.calls[0][0].tags).toEqual([
+    ["p", A],
+    ["p", B],
+  ]);
+});
+
 it("既にフォロー中の相手に follow しても発行しない（noop）", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   addOwnContacts([["p", A]]);
 
   await expect(toggleFollow(me, A, "follow")).resolves.toBe("noop");
@@ -95,7 +119,7 @@ it("既にフォロー中の相手に follow しても発行しない（noop）"
 });
 
 it("unfollow は既存のタグと content を保ったままその人だけを外す", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   eventStore.add(
     finalizeEvent(
       {
@@ -124,7 +148,7 @@ it("unfollow は既存のタグと content を保ったままその人だけを�
 });
 
 it("発行（署名）の失敗は同じ reason の FollowError にする", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   vi.mocked(publishEvent).mockRejectedValueOnce(new PublishError("sign-failed"));
 
   const error = await toggleFollow(me, B, "follow").catch((e: unknown) => e);
@@ -142,7 +166,7 @@ it("[#1033] 続けて呼ばれたら 1 つずつ順に行う（あとの発行�
         finishFirst = () => subscriber.complete();
       }),
     )
-    .mockReturnValue(EMPTY);
+    .mockImplementation(allAnswered);
   // 発行は実物と同じく、署名できた時点でストアに入れる
   vi.mocked(publishEvent).mockImplementation(async (template) => {
     const signed = finalizeEvent({ ...template, created_at: template.created_at ?? 2_000 }, meKey);
@@ -173,7 +197,7 @@ it("[#1033] 続けて呼ばれたら 1 つずつ順に行う（あとの発行�
 it("[#1033] 前の操作が失敗しても、次の操作は行う", async () => {
   vi.mocked(requestOnce)
     .mockReturnValueOnce(throwError(() => new Error("timeout")))
-    .mockReturnValue(EMPTY);
+    .mockImplementation(allAnswered);
   vi.mocked(publishEvent).mockImplementation(async () => ({}) as never);
 
   const first = toggleFollow(me, A, "follow").catch((e: unknown) => e);

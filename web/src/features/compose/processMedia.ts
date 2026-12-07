@@ -1,5 +1,5 @@
 import { encode } from "blurhash";
-import { editTransform, type ImageEdit, isEdited, NO_EDIT, orientedSize } from "./imageEdit";
+import { editTransform, type ImageEdit, isEdited, NO_EDIT } from "./imageEdit";
 import type { UploadFile } from "./nip96";
 
 /**
@@ -90,8 +90,10 @@ function blurhashOf(bitmap: ImageBitmap, edit: ImageEdit): string | undefined {
  * （プラポリ 4.4「画像は送信前に端末内で縮小・再圧縮し、EXIF を取り除く」。ネイティブ Android の HIGH は
  * 無加工で元バイトを返すが、Web はここを優先してこの関数では常に再エンコードする）。
  * EXIF の向きは画素へ焼き込む（createImageBitmap の imageOrientation: "from-image"。再エンコードで EXIF は消える）。
- * GIF・アニメーション WebP は圧縮しない（再エンコードで動きが消えるため。EXIF は元々持たない形式）。
- * 読めない形式（ブラウザが対応していない HEIC 等）や失敗時は元のまま返す。
+ * GIF・アニメーション WebP は圧縮しない（再エンコードで動きが消えるため。元のファイルをそのまま返す）。
+ * [#1106] 再エンコードできなかった画像（ブラウザが読めない HEIC 等・canvas が使えない・書き出しの失敗・例外）は
+ * null を返す。元のファイルは返さない（EXIF の位置情報が付いたまま上がるため）。呼び出し側は添付を外して知らせる。
+ * GIF・アニメーション WebP だけは、読めなくても今までどおり元のまま返す（寸法・blurhash は読めたときだけ付く）。
  * edit（回転・左右反転）は EXIF の向きを直した後に重ねて画素へ焼き込む。寸法・blurhash も編集後のもの。
  * GIF・アニメーション WebP は編集も効かない（元のまま）。
  * 寸法・blurhash は読めた画像なら付ける（imeta 用。maxDim が null でも付ける）。
@@ -101,26 +103,31 @@ export async function processImage(
   maxDim: number | null = IMAGE_MAX_DIM,
   quality = IMAGE_QUALITY,
   edit: ImageEdit = NO_EDIT,
-): Promise<ProcessedMedia> {
+): Promise<ProcessedMedia | null> {
   const original: ProcessedMedia = {
     blob: file,
     mime: file.type || "image/jpeg",
     name: file.name || "image",
   };
+  // 加工しない形式かを先に決める（読めなかったときに、元のまま返してよいのはこの形式だけ）
+  let keep: boolean;
+  try {
+    keep = await keepOriginal(file);
+  } catch {
+    return null;
+  }
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   } catch {
-    return original;
+    return keep ? original : null;
   }
   try {
     const dim = { w: bitmap.width, h: bitmap.height };
-    if (dim.w <= 0 || dim.h <= 0 || (await keepOriginal(file))) {
-      return { ...original, dim, blurhash: blurhashOf(bitmap, NO_EDIT) };
-    }
+    if (keep) return { ...original, dim, blurhash: blurhashOf(bitmap, NO_EDIT) };
+    if (dim.w <= 0 || dim.h <= 0) return null;
     const applied = isEdited(edit) ? edit : NO_EDIT;
     const blurhash = blurhashOf(bitmap, applied);
-    const withMeta: ProcessedMedia = { ...original, dim: orientedSize(dim.w, dim.h, applied), blurhash };
 
     const scale = maxDim === null ? 1 : Math.min(1, maxDim / Math.max(dim.w, dim.h));
     const dw = Math.max(1, Math.round(dim.w * scale));
@@ -128,16 +135,16 @@ export async function processImage(
     const { width: w, height: h, matrix } = editTransform(dw, dh, applied);
     const canvas = canvasOf(w, h);
     const ctx = canvas.getContext("2d");
-    if (!ctx) return withMeta;
+    if (!ctx) return null;
     ctx.imageSmoothingQuality = "high";
     ctx.setTransform(...matrix);
     ctx.drawImage(bitmap, -dw / 2, -dh / 2, dw, dh);
     const encoded = await encodeCanvas(canvas, quality / 100);
-    if (!encoded) return withMeta;
+    if (!encoded) return null;
     const ext = encoded.type === "image/webp" ? "webp" : "jpg";
     return { blob: encoded, mime: encoded.type, name: renameTo(original.name, ext), dim: { w, h }, blurhash };
   } catch {
-    return original;
+    return null;
   } finally {
     bitmap.close();
   }

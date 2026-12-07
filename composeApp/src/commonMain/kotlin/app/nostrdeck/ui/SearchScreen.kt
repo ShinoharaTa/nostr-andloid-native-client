@@ -288,7 +288,10 @@ private fun ResultsPane(
         repo.subscribeColumn("search_screen", filter)
         onDispose { repo.unsubscribeColumn("search_screen") }
     }
-    val results = remember(filter) { repo.columnFeed(filter) }.collectAsState().value
+    // [#1129] 検索結果にもミュートを当てる（当てないと、ブロックした人の投稿が検索に当たると出る）。
+    val matcher = rememberMuteMatcher()
+    val allResults = remember(filter) { repo.columnFeed(filter) }.collectAsState().value
+    val results = remember(allResults, matcher) { allResults.filterNot { matcher.muted(it) } }
     val loaded by repo.columnLoadedFlow().collectAsState()
     val summary = tokens.joinToString(" ")
 
@@ -359,7 +362,8 @@ private fun ResultsPane(
                 ColumnStateView("search_screen" !in loaded, stringResource(Res.string.search_no_results), Modifier.fillMaxSize())
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(results, key = { it.event.id }) { note ->
+                    // [#1117] カラムと同じフィード（リポストの行もありうる）なので、key は repostId 込み。
+                    items(results, key = { noteRowKey(it) }) { note ->
                         NoteItem(
                             note,
                             onClick = { state.openThreadDetail(note.event.id) },
