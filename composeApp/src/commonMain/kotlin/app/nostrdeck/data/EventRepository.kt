@@ -3630,16 +3630,20 @@ class EventRepository(
      * 受信した削除リクエストを反映する。
      *
      * **作者本人のものだけ効かせる。** そうしないと、他人が `["e", <あなたの投稿>]` を含む
-     * kind:5 を投げるだけで手元から消せてしまう。手元に対象が無いときは作者を確認できないので
-     * 何もしない（後で本体が降ってきたら、その時点では削除リクエストを再処理できないが、
-     * 他人の投稿を消される危険を冒すよりよい）。
+     * kind:5 を投げるだけで手元から消せてしまう。
+     * [#1132] 手元に対象が無いとき（起動時に取り直すと、新しい順に返すリレーでは kind:5 が先に届く）は、
+     * 「id + 依頼者の公開鍵」で覚えておき、あとで届いた本体の作者が依頼者と一致したときだけ [ingest] で捨てる。
      */
     private fun ingestDeletion(e: NostrEvent) {
         e.tags.forEach { t ->
             if (t.size < 2) return@forEach
             when (t[0]) {
                 "e" -> {
-                    val row = q.eventById(t[1]).executeAsOneOrNull() ?: return@forEach
+                    val row = q.eventById(t[1]).executeAsOneOrNull()
+                    if (row == null) {
+                        if (DeletionRequests.isEventId(t[1])) q.markEventDeleted(DeletionRequests.pendingKey(t[1], e.pubkey), e.createdAt)
+                        return@forEach
+                    }
                     if (row.pubkey == e.pubkey) forgetEventLocally(t[1], e.createdAt)
                 }
                 "a" -> {
@@ -3670,7 +3674,10 @@ class EventRepository(
     /** addressable を座標で消す。削除リクエストより新しい版は残す（再公開したものまで消さない）。 */
     private fun forgetAddrLocally(kind: Int, pubkey: String, d: String, deletedAt: Long) {
         q.markAddrDeleted("$kind:$pubkey:$d", deletedAt)
-        q.deleteAddrEvents(kind.toLong(), pubkey, deletedAt, d)
+        // [#1132] d はタグ索引に無いので、版の tags_json で照合する。
+        q.addrVersionsUpTo(kind.toLong(), pubkey, deletedAt).executeAsList()
+            .filter { DeletionRequests.dTagOf(parseTags(it.tags_json)) == d }
+            .forEach { q.deleteTagsForEvent(it.id); q.deleteEventById(it.id) }
     }
 
     suspend fun publishReply(target: NostrEvent, text: String, contentWarning: String? = null) {
@@ -4712,7 +4719,8 @@ class EventRepository(
     private fun ingest(e: NostrEvent) {
         // [#319] 削除済みは取り込まない。リレーは削除を尊重しないことがあり、消したはずのものが
         // 再取得で戻ってくる。個々の insert 箇所ではなくここ1箇所で弾く。
-        if (e.kind != 5 && q.isEventDeleted(e.id).executeAsOne() > 0L) return
+        // [#1132] 対象より先に届いた削除リクエスト（作者が一致するもの）も、ここで弾く。
+        if (e.kind != 5 && q.isEventDeletedFor(e.id, DeletionRequests.pendingKey(e.id, e.pubkey)).executeAsOne() > 0L) return
         // addressable は版が変わると id も変わるので、座標でも見る。削除リクエストより
         // 新しい版は通す（消したあとに同じ名前で公開し直したものまで消さないため）。
         if (e.kind in 30_000..39_999) {
