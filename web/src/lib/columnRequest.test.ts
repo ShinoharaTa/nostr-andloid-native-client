@@ -1,3 +1,4 @@
+import { addSeenRelay } from "applesauce-core/helpers/relays";
 import type { NostrEvent } from "nostr-tools/pure";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +10,7 @@ import {
   outboxAuthorsFor,
   requestFor,
   SEARCH_RELAYS,
+  seenOnColumnRelays,
   viewFor,
 } from "./columnRequest";
 import { buildColumn, buildJapaneseColumn, type ColumnSpec, DEFAULT_COLUMNS } from "./columns";
@@ -30,6 +32,13 @@ function build(...args: Parameters<typeof buildColumn>): ColumnSpec {
 
 function note(overrides: Partial<NostrEvent>): NostrEvent {
   return { id: "x", pubkey: FOLLOW, created_at: 0, kind: 1, tags: [], content: "", sig: "", ...overrides };
+}
+
+/** relays から届いた投稿（applesauce が受信時に付ける「届いたリレー」の印を付ける） */
+function noteFrom(relays: string[], overrides: Partial<NostrEvent> = {}): NostrEvent {
+  const event = note(overrides);
+  for (const relay of relays) addSeenRelay(event, relay);
+  return event;
 }
 
 const [following, hashtag, notif] = DEFAULT_COLUMNS;
@@ -321,16 +330,28 @@ describe("「日本語」カラム（#1037）", () => {
     expect(followsFilterFor(following, ctx({ follows: [FOLLOW] }))).toBeNull();
   });
 
-  it("viewFor: かなを含む投稿と、フォロー中の人の投稿（かなが無くても）を出す", () => {
+  it("viewFor: 指定リレーから届いたかなを含む投稿と、フォロー中の人の投稿（かなが無くても・どのリレーからでも）を出す", () => {
     const view = viewFor(japanese, ctx({ follows: [FOLLOW] }));
     expect(view.filters).toEqual([{ kinds: [1] }]);
+    expect(view.bySeenRelay).toBe(true);
     const shown = (e: NostrEvent) => view.predicate?.(e) ?? true;
-    expect(shown(note({ pubkey: STRANGER, content: "おはようございます" }))).toBe(true);
-    expect(shown(note({ pubkey: STRANGER, content: "NOSTR ノ ススメ" }))).toBe(true);
-    expect(shown(note({ pubkey: STRANGER, content: "ー" }))).toBe(true);
-    expect(shown(note({ pubkey: STRANGER, content: "good morning" }))).toBe(false);
-    expect(shown(note({ pubkey: STRANGER, content: "今天天气很好" }))).toBe(false);
-    expect(shown(note({ pubkey: FOLLOW, content: "hello from a friend" }))).toBe(true);
+    const yabu = ["wss://yabu.me/"];
+    expect(shown(noteFrom(yabu, { pubkey: STRANGER, content: "おはようございます" }))).toBe(true);
+    expect(shown(noteFrom(["wss://r.kojira.io/"], { pubkey: STRANGER, content: "NOSTR ノ ススメ" }))).toBe(
+      true,
+    );
+    expect(shown(noteFrom(yabu, { pubkey: STRANGER, content: "ー" }))).toBe(true);
+    expect(shown(noteFrom(yabu, { pubkey: STRANGER, content: "good morning" }))).toBe(false);
+    expect(shown(noteFrom(yabu, { pubkey: STRANGER, content: "今天天气很好" }))).toBe(false);
+    // [#1092] ほかのカラムが別のリレーから受け取った投稿は、かなを含んでいても出さない
+    expect(shown(noteFrom(["wss://relay.example/"], { pubkey: STRANGER, content: "こんばんは" }))).toBe(
+      false,
+    );
+    expect(shown(note({ pubkey: STRANGER, content: "こんばんは" }))).toBe(false);
+    // フォロー中の人の投稿は読むリレーへも張っているので、どのリレーから届いても出す
+    expect(
+      shown(noteFrom(["wss://relay.example/"], { pubkey: FOLLOW, content: "hello from a friend" })),
+    ).toBe(true);
   });
 
   it("viewFor: フォローが未取得・フォローを含めない条件なら、かなを含む投稿だけ", () => {
@@ -340,11 +361,54 @@ describe("「日本語」カラム（#1037）", () => {
     expect(shownWith(japanese, ctx({ follows: null }))(english)).toBe(false);
     const noFollows = { ...japanese, filter: { ...japanese.filter, withFollows: false } };
     expect(shownWith(noFollows, ctx({ follows: [FOLLOW] }))(english)).toBe(false);
-    expect(shownWith(noFollows, ctx({ follows: [FOLLOW] }))(note({ content: "こんにちは" }))).toBe(true);
+    expect(
+      shownWith(
+        noFollows,
+        ctx({ follows: [FOLLOW] }),
+      )(noteFrom(["wss://yabu.me/"], { content: "こんにちは" })),
+    ).toBe(true);
+  });
+});
+
+describe("リレーを指定したグローバルは、指定したリレーから届いた投稿だけを出す（#1092）", () => {
+  const scoped = build("GLOBAL", { relays: ["wss://yabu.me", "wss://r.kojira.io/"] }, NONE, 1);
+
+  it("viewFor: 指定したリレーのどれかから届いた投稿だけ。URL の末尾の / は問わない", () => {
+    const view = viewFor(scoped, ctx({ follows: [FOLLOW] }));
+    expect(view.filters).toEqual([{ kinds: [1] }]);
+    expect(view.bySeenRelay).toBe(true);
+    const shown = (e: NostrEvent) => view.predicate?.(e) ?? true;
+    expect(shown(noteFrom(["wss://yabu.me/"]))).toBe(true);
+    expect(shown(noteFrom(["wss://yabu.me"]))).toBe(true);
+    expect(shown(noteFrom(["wss://r.kojira.io"]))).toBe(true);
+    // ほかのカラム（フォロー中など）が読むリレーから受け取った投稿。フォロー中の人のものでも出さない
+    expect(shown(noteFrom(["wss://relay.example/"]))).toBe(false);
+    expect(shown(noteFrom(["wss://relay.example/"], { pubkey: FOLLOW }))).toBe(false);
+    // どこから届いたか分からない投稿（自分が発行した直後など）は出さない
+    expect(shown(note({}))).toBe(false);
+    // 先に別のリレーから届き、あとから指定リレーからも届いた投稿は出す
+    expect(shown(noteFrom(["wss://relay.example/", "wss://yabu.me/"]))).toBe(true);
   });
 
-  it("条件の無いグローバルは今までどおり（predicate なしで kind:1 全部）", () => {
-    const plain = build("GLOBAL", { relays: ["wss://yabu.me"] }, NONE, 1);
-    expect(viewFor(plain, ctx({ follows: [FOLLOW] }))).toEqual({ filters: [{ kinds: [1] }] });
+  it("seenOnColumnRelays: リレーを指定していないカラム・語句で探すカラム・グローバル以外は絞らない", () => {
+    expect(seenOnColumnRelays(scoped)).not.toBeNull();
+    expect(seenOnColumnRelays(build("GLOBAL", {}, NONE, 1))).toBeNull();
+    expect(seenOnColumnRelays(hashtag)).toBeNull();
+    expect(seenOnColumnRelays(following)).toBeNull();
+    // 語句で探すカラムは検索用のリレーへ投げる（requestFor）ので、リレー指定で絞ると何も出なくなる
+    const words = { ...scoped, filter: { ...scoped.filter, words: ["nostr"] } };
+    const search = { ...scoped, filter: { ...scoped.filter, search: "nostr" } };
+    expect(seenOnColumnRelays(words)).toBeNull();
+    expect(seenOnColumnRelays(search)).toBeNull();
+    expect(requestFor(words, ctx())?.relays).toBe(SEARCH_RELAYS);
+    expect(requestFor(search, ctx())?.relays).toBe(SEARCH_RELAYS);
+    expect(viewFor(words, ctx()).bySeenRelay).toBeUndefined();
+    expect(viewFor(search, ctx()).bySeenRelay).toBeUndefined();
+  });
+
+  it("リレーを指定していないグローバルは今までどおり（predicate なしで kind:1 全部）", () => {
+    expect(viewFor(build("GLOBAL", {}, NONE, 1), ctx({ follows: [FOLLOW] }))).toEqual({
+      filters: [{ kinds: [1] }],
+    });
   });
 });

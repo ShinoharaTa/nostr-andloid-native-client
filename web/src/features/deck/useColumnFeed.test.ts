@@ -340,6 +340,39 @@ it("遡りの返事のあとも下限より浅いリレーにだけ、続けて�
   expect(result.current.loadingOlder).toBe(false);
 });
 
+it("リレーを指定したグローバル: 指定したリレーから届いた投稿だけを出し、あとから指定リレーからも届いたら出す（#1092）", () => {
+  vi.useFakeTimers();
+  const spec = buildColumn("GLOBAL", { relays: ["wss://yabu.me"] }, new Set(), 1);
+  if (!spec) throw new Error("buildColumn returned null");
+  const { result } = renderHook(() => useColumnFeed(spec));
+  expect(lastPaged().relays).toEqual(["wss://yabu.me"]);
+
+  const key = generateSecretKey();
+  const fromColumnRelay = signed(1, key, [], "指定リレーの投稿", 1_700_000_300);
+  const fromReadRelay = signed(1, key, [], "フォロー中カラムが読むリレーから受け取った投稿", 1_700_000_200);
+  const later = signed(1, key, [], "先に読むリレーから届き、あとで指定リレーからも届く投稿", 1_700_000_100);
+  act(() => {
+    eventStore.add(fromColumnRelay, "wss://yabu.me/");
+    eventStore.add(fromReadRelay, "wss://relay.example/");
+    eventStore.add(later, "wss://relay.example/");
+  });
+  expect(result.current.events.map((e) => e.id)).toEqual([fromColumnRelay.id]);
+
+  // 同じ投稿が指定リレーからも届く（リレーは別のオブジェクトで渡してくる）。投稿は増えないが、届いたリレーが増える
+  act(() => {
+    eventStore.add({ ...later }, "wss://yabu.me/");
+    vi.advanceTimersByTime(200);
+  });
+  expect(result.current.events.map((e) => e.id)).toEqual([fromColumnRelay.id, later.id]);
+
+  // 指定していないリレーから重ねて届いても出さない
+  act(() => {
+    eventStore.add({ ...fromReadRelay }, "wss://other.example/");
+    vi.advanceTimersByTime(200);
+  });
+  expect(result.current.events.map((e) => e.id)).toEqual([fromColumnRelay.id, later.id]);
+});
+
 it("refresh: 前の購読をやめて REQ を張り直す", () => {
   const { result } = renderHook(() => useColumnFeed(HASHTAG));
   const before = lastPaged().progress;
