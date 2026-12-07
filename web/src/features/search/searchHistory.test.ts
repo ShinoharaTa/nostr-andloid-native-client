@@ -1,9 +1,23 @@
-import { beforeEach, expect, it } from "vitest";
-import { loadSearchHistory, SEARCH_HISTORY_KEY, useSearchHistory } from "./searchHistory";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { useSession } from "../../signer/session";
+import {
+  loadSearchHistory,
+  SEARCH_HISTORY_KEY,
+  SEARCH_HISTORY_OWNER_KEY,
+  startSearchHistory,
+  useSearchHistory,
+} from "./searchHistory";
+
+const A = "a".repeat(64);
+const B = "b".repeat(64);
 
 beforeEach(() => {
   localStorage.clear();
   useSearchHistory.setState({ history: [] });
+});
+
+afterEach(() => {
+  useSession.setState({ status: "loading", method: null, pubkey: null });
 });
 
 function saved(): unknown {
@@ -55,4 +69,66 @@ it("読み込み: 壊れた値・配列でない値は空、文字列だけを t
   expect(loadSearchHistory()).toEqual(["a", "b"]);
   localStorage.removeItem(SEARCH_HISTORY_KEY);
   expect(loadSearchHistory()).toEqual([]);
+});
+
+it("ログアウト・切り替えで前のアカウントの履歴を消す。復元の失敗・同じアカウントでの入り直しでは消さない", () => {
+  // 前回の起動で A が検索した
+  localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(["a の検索"]));
+  localStorage.setItem(SEARCH_HISTORY_OWNER_KEY, A);
+  useSearchHistory.setState({ history: loadSearchHistory() });
+  useSession.setState({ status: "loading", method: null, pubkey: null });
+  const stop = startSearchHistory();
+
+  // 起動時の復元に失敗して未ログインになっても消さない。同じアカウントでログインし直せば残っている
+  useSession.setState({ status: "out", method: null, pubkey: null });
+  expect(useSearchHistory.getState().history).toEqual(["a の検索"]);
+  useSession.setState({ status: "in", method: "nip07", pubkey: A });
+  expect(useSearchHistory.getState().history).toEqual(["a の検索"]);
+
+  // 切り替え: 前のアカウントの履歴は出さず、端末にも残さない
+  useSession.setState({ status: "in", method: "nip07", pubkey: B });
+  expect(useSearchHistory.getState().history).toEqual([]);
+  expect(localStorage.getItem(SEARCH_HISTORY_KEY)).toBeNull();
+  useSearchHistory.getState().add("b の検索");
+
+  // ログアウト: 消える
+  useSession.setState({ status: "out", method: null, pubkey: null });
+  expect(useSearchHistory.getState().history).toEqual([]);
+  expect(localStorage.getItem(SEARCH_HISTORY_KEY)).toBeNull();
+  stop();
+});
+
+it("復元の失敗のあと別のアカウントでログインしたら、前のアカウントの履歴を消す", () => {
+  localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(["a の検索"]));
+  localStorage.setItem(SEARCH_HISTORY_OWNER_KEY, A);
+  useSearchHistory.setState({ history: loadSearchHistory() });
+  useSession.setState({ status: "loading", method: null, pubkey: null });
+  const stop = startSearchHistory();
+  useSession.setState({ status: "out", method: null, pubkey: null });
+  expect(useSearchHistory.getState().history).toEqual(["a の検索"]);
+
+  useSession.setState({ status: "in", method: "nip07", pubkey: B });
+  expect(useSearchHistory.getState().history).toEqual([]);
+  expect(localStorage.getItem(SEARCH_HISTORY_KEY)).toBeNull();
+  stop();
+});
+
+it("持ち主を控える前の履歴は、起動時の復元でログインしたときだけ引き継ぐ（自分でログインしたときは消す）", () => {
+  localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(["前からの検索"]));
+  useSearchHistory.setState({ history: loadSearchHistory() });
+  useSession.setState({ status: "loading", method: null, pubkey: null });
+  let stop = startSearchHistory();
+  useSession.setState({ status: "in", method: "nip07", pubkey: A });
+  expect(useSearchHistory.getState().history).toEqual(["前からの検索"]);
+  expect(localStorage.getItem(SEARCH_HISTORY_OWNER_KEY)).toBe(A);
+  stop();
+
+  localStorage.clear();
+  localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(["誰のものか分からない検索"]));
+  useSearchHistory.setState({ history: loadSearchHistory() });
+  useSession.setState({ status: "out", method: null, pubkey: null });
+  stop = startSearchHistory();
+  useSession.setState({ status: "in", method: "nip07", pubkey: B });
+  expect(useSearchHistory.getState().history).toEqual([]);
+  stop();
 });

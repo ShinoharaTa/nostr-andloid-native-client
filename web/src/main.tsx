@@ -9,6 +9,7 @@ import { startDm } from "./features/dm/dmService";
 import { startOwnLists } from "./features/lists/ownLists";
 import { startMuteList } from "./features/mute/muteSync";
 import { startNicknames } from "./features/nickname/nicknameSync";
+import { startSearchHistory } from "./features/search/searchHistory";
 import { initTheme } from "./features/theme/themePrefs";
 import { initLocale } from "./i18n/locale";
 import { startBackgroundPause } from "./nostr/backgroundPause";
@@ -52,6 +53,8 @@ startOwnLists();
 startJoinedRooms();
 // [#1138] 投稿の下書きはログイン中のアカウントの分だけを残す（ログアウト・切り替えで前のアカウントの分を消す）
 startComposeDrafts();
+// 検索履歴もログイン中のアカウントの分だけを残す（ログアウト・切り替えで消す）
+startSearchHistory();
 // リレーの AUTH（NIP-42）に設定のポリシーで応答する
 startRelayAuth();
 // タブの非表示が 5 分続いたらリレーを一時停止し、表示に戻ったら張り直す

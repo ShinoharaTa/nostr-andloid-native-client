@@ -205,6 +205,36 @@ it("起動時: 控えから戻し、リレーから届いた新しい版を復�
   expect(nicknameOf(FRIEND)).toBeUndefined();
 });
 
+it("端末の控え: 切り替え・ログアウトで前のアカウントの分を消し、ログインでほかの消し残しを消す（復元の失敗では消さない）", () => {
+  const B = getPublicKey(generateSecretKey());
+  const C = getPublicKey(generateSecretKey());
+  const cache = (tags: string[][]) => JSON.stringify({ tags, at: 100 });
+  localStorage.setItem(nicknamesCacheKey(me), cache([["p", FRIEND, "", "自分の控え"]]));
+  localStorage.setItem(nicknamesCacheKey(C), cache([["p", FRIEND, "", "消し残し"]]));
+
+  // 起動直後（復元中）は何も消さない。復元に失敗して未ログインになっても消さない
+  useSession.setState({ status: "loading", method: null, pubkey: null });
+  stop = startNicknames();
+  useSession.setState({ status: "out", method: null, pubkey: null });
+  expect(localStorage.getItem(nicknamesCacheKey(me))).not.toBeNull();
+  expect(localStorage.getItem(nicknamesCacheKey(C))).not.toBeNull();
+
+  // 同じアカウントでログイン: 自分の分は残り、ほかのアカウントの消し残しは消える
+  useSession.setState({ status: "in", method: "local", pubkey: me });
+  expect(nicknameOf(FRIEND)).toBe("自分の控え");
+  expect(localStorage.getItem(nicknamesCacheKey(me))).not.toBeNull();
+  expect(localStorage.getItem(nicknamesCacheKey(C))).toBeNull();
+
+  // 切り替え: 前のアカウントの分は消える
+  useSession.setState({ status: "in", method: "local", pubkey: B });
+  expect(localStorage.getItem(nicknamesCacheKey(me))).toBeNull();
+  localStorage.setItem(nicknamesCacheKey(B), cache([["p", FRIEND, "", "B の控え"]]));
+
+  // ログアウト: 全部消える
+  useSession.setState({ status: "out", method: null, pubkey: null });
+  expect(Object.keys(localStorage).filter((k) => k.startsWith("nostrism.nicknames."))).toEqual([]);
+});
+
 it("[#1118] パスキーが未解錠のあいだに届いた版はロック中になり、解錠すると復号し直して反映する", async () => {
   // 起動時の未解錠: 署名者は無い
   vi.mocked(currentSigner).mockReset().mockReturnValue(null);

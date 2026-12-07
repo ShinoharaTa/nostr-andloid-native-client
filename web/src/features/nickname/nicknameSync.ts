@@ -55,6 +55,25 @@ export function nicknamesCacheKey(me: string): string {
   return `nostrism.nicknames.${me}`;
 }
 
+/**
+ * me 以外のアカウントの控えを消す（me が null なら全部）。復号した平文を、ログアウト・アカウントの切り替えの後に
+ * 端末へ残さない（DM・下書きと同じ扱い）
+ */
+export function dropOtherNicknameCaches(me: string | null): void {
+  try {
+    const prefix = nicknamesCacheKey("");
+    const keep = me === null ? null : nicknamesCacheKey(me);
+    const drop: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(prefix) && key !== keep) drop.push(key);
+    }
+    for (const key of drop) localStorage.removeItem(key);
+  } catch {
+    // 消せない環境は何もしない（控えはアカウントごとのキーなので、別のアカウントには出ない）
+  }
+}
+
 function isTagList(value: unknown): value is string[][] {
   return (
     Array.isArray(value) && value.every((t) => Array.isArray(t) && t.every((v) => typeof v === "string"))
@@ -116,7 +135,9 @@ async function accept(me: string, event: NostrEvent): Promise<void> {
 
 /**
  * ログイン中のアカウントのニックネームを、控えから戻し、リレーの最新版に追従する（起動時に 1 度）。
- * ログアウト・アカウントの切り替えではストアを空に戻す。戻り値は止める関数。
+ * ログアウト・アカウントの切り替えではストアを空に戻し、前のアカウントの控えを消す。ログインしたとき（起動時の
+ * 復元も）は、ほかのアカウントの控えの消し残しを消す。起動時の復元に失敗して未ログインになったときは消さない
+ * （下書きの startComposeDrafts と同じ）。戻り値は止める関数。
  * [#1118] 同じアカウントのまま署名者が変わったら（パスキー保護中のアカウントの解錠など）、ロックを外して
  * 手元の最新版を復号し直す。起動時は未解錠で復号できず、その版をロック済みとして二度と見なくなるため。
  */
@@ -124,10 +145,15 @@ export function startNicknames(): () => void {
   let current: { me: string; subscription: Subscription } | null = null;
   const follow = (me: string | null) => {
     if ((current?.me ?? null) === me) return;
+    const loggedOut = current !== null && !me;
     current?.subscription.unsubscribe();
     current = null;
     resetNicknames();
-    if (!me) return;
+    if (!me) {
+      if (loggedOut) dropOtherNicknameCaches(null);
+      return;
+    }
+    dropOtherNicknameCaches(me);
     restore(me);
     const subscription = new Subscription();
     subscription.add(
