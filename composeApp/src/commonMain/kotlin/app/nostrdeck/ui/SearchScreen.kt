@@ -288,7 +288,10 @@ private fun ResultsPane(
         repo.subscribeColumn("search_screen", filter)
         onDispose { repo.unsubscribeColumn("search_screen") }
     }
-    val results = remember(filter) { repo.columnFeed(filter) }.collectAsState().value
+    // [#1129] 検索結果にもミュートを当てる（当てないと、ブロックした人の投稿が検索に当たると出る）。
+    val matcher = rememberMuteMatcher()
+    val allResults = remember(filter) { repo.columnFeed(filter) }.collectAsState().value
+    val results = remember(allResults, matcher) { allResults.filterNot { matcher.muted(it) } }
     val loaded by repo.columnLoadedFlow().collectAsState()
     val summary = tokens.joinToString(" ")
 
