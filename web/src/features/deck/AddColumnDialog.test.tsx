@@ -49,7 +49,7 @@ afterEach(() => {
   useSession.setState({ status: "loading", method: null, pubkey: null });
 });
 
-it("ハッシュタグ Nostr を足すと #Nostr のカラムが末尾に増えて保存され、ダイアログが閉じる", async () => {
+it("ハッシュタグ Nostr を足すと #nostr（小文字 #1119）のカラムが末尾に増えて保存され、ダイアログが閉じる", async () => {
   const user = userEvent.setup();
   render(<AddColumnDialog />);
   expect(screen.getByRole("dialog", { name: "カラムを追加" })).toBeInTheDocument();
@@ -63,10 +63,10 @@ it("ハッシュタグ Nostr を足すと #Nostr のカラムが末尾に増え�
   const { columns, jumpTarget, showAddColumn } = useDeck.getState();
   const added = columns.at(-1);
   expect(columns).toHaveLength(4);
-  expect(added).toMatchObject({ kind: "HASHTAG", title: "#Nostr", pinned: true });
-  expect(added?.filter.hashtags).toEqual(["Nostr"]);
+  expect(added).toMatchObject({ kind: "HASHTAG", title: "#nostr", pinned: true });
+  expect(added?.filter.hashtags).toEqual(["nostr"]);
   expect(jumpTarget).toBe(added?.id);
-  expect(decodeDeckColumns(localStorage.getItem(COLUMNS_KEY) ?? "")?.at(-1)?.title).toBe("#Nostr");
+  expect(decodeDeckColumns(localStorage.getItem(COLUMNS_KEY) ?? "")?.at(-1)?.title).toBe("#nostr");
   expect(showAddColumn).toBe(false);
 });
 

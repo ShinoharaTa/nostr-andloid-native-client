@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { requestPersistentStorage } from "../db";
 import { t } from "../i18n";
 import { createNip07Signer, type Signer } from "../nostr/signer";
-import { showToast } from "../ui/toast";
+import { showToast, useToast } from "../ui/toast";
 import { createLocalSigner } from "./localSigner";
 import { waitForNostr } from "./nip07";
 import {
@@ -17,7 +17,7 @@ import {
 } from "./nip46";
 import { parseNsec } from "./nsec";
 import { getNwcStore } from "./nwcStore";
-import { getPasskeyVault } from "./passkeyVault";
+import { getPasskeyVault, usePasskeyLock } from "./passkeyVault";
 import { getKeyVault } from "./webKeyVault";
 
 /** 保存するセッション（{"method":"nip07" | "local" | "nip46","pubkey":"<hex>"}）。秘密鍵は入れない */
@@ -283,8 +283,12 @@ function nip46LoginError(e: unknown): LoginError {
  * いまのセッションの署名者。未ログインなら null。署名者の解決はここ 1 か所。
  * [#543] local 行がパスキー(WebAuthn PRF)で保護されていて未解錠のときも、既存の「署名者が無い」経路と
  * 同じように null を返して失敗させる（呼び出し側はどこも signer が無い扱いで進む）
+ * [#1118] background = 利用者の操作ではなく裏で呼ぶ処理（起動時の DM・ミュートリストの読み込み、AUTH への応答、
+ * 描画のたびの判定）。未解錠の案内「パスキーで解錠してください」は、未解錠になってから 1 度だけ出す
+ * （起動時の案内は残しつつ、リレーごとの AUTH や描画のたびに積み続けない）。利用者の操作では毎回出すが、
+ * 同じ案内が待ち行列にある間は積まない。解錠されたら onSignerChange で知らせる
  */
-export function currentSigner(): Signer | null {
+export function currentSigner(opts?: { background?: boolean }): Signer | null {
   const { status, method, pubkey } = useSession.getState();
   if (status !== "in" || !pubkey) return null;
   if (method === "nip07") return createNip07Signer();
@@ -293,7 +297,10 @@ export function currentSigner(): Signer | null {
     if (passkey.isProtected()) {
       if (!passkey.isUnlocked()) {
         // パスキーで解錠するまで署名・復号を拒否する（ネイティブの NosskeyLockedException に相当）
-        showToast(t("web_passkey_unlock_request"));
+        const message = t("web_passkey_unlock_request");
+        const queued = useToast.getState().queue.includes(message);
+        if (!queued && !(opts?.background && lockedHintShown)) showToast(message);
+        lockedHintShown = true;
         return null;
       }
       return createLocalSigner(pubkey, passkey.asKeyVault());
@@ -302,6 +309,44 @@ export function currentSigner(): Signer | null {
   }
   if (method === "nip46") return nip46Signer();
   return null;
+}
+
+/** [#1118] いまの未解錠の間に、解錠の案内を出したか。保護・解錠の状態が変わったら戻す */
+let lockedHintShown = false;
+usePasskeyLock.subscribe(() => {
+  lockedHintShown = false;
+});
+
+/**
+ * [#1118] いまの署名者を言い表す文字列（未ログインは ""）。これが変わったら currentSigner() の返すものが
+ * 変わっている: ログイン・ログアウト・アカウントの切り替えと、パスキーの解錠・登録・解除
+ * （local は鍵の置き場と解錠の状態を含める）。署名者を控えている処理が、控え直すかどうかの判定に使う
+ */
+export function signerKey(): string {
+  const { status, method, pubkey } = useSession.getState();
+  if (status !== "in" || !pubkey || !method) return "";
+  if (method !== "local") return `${method}:${pubkey}`;
+  return `local:${pubkey}:${usePasskeyLock.getState().state}`;
+}
+
+/**
+ * [#1118] signerKey() が変わるたびに listener を呼ぶ（呼ばれた時点で currentSigner() は新しい署名者を返す）。
+ * 購読した時点の値では呼ばない。戻り値で購読をやめる
+ */
+export function onSignerChange(listener: () => void): () => void {
+  let last = signerKey();
+  const check = () => {
+    const key = signerKey();
+    if (key === last) return;
+    last = key;
+    listener();
+  };
+  const offSession = useSession.subscribe(check);
+  const offLock = usePasskeyLock.subscribe(check);
+  return () => {
+    offSession();
+    offLock();
+  };
 }
 
 function readSaved(): SavedSession | null {

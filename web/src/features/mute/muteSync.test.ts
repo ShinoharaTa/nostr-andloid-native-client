@@ -7,6 +7,7 @@ import { requestOnce, subscribe } from "../../nostr/pool";
 import { type EventDraft, PublishError, publishEvent } from "../../nostr/publish";
 import type { Signer } from "../../nostr/signer";
 import { addVerified } from "../../nostr/store";
+import { usePasskeyLock } from "../../signer/passkeyVault";
 import { currentSigner, useSession } from "../../signer/session";
 import { createCipherSigner } from "../../test/cipherSigner";
 import { resetBlocksForTest, unblockUser } from "./block";
@@ -62,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  usePasskeyLock.setState({ state: "none" });
   setMuteList(null);
   resetBlocksForTest();
   setPendingBlocks(new Set());
@@ -396,6 +398,56 @@ describe("followOwnMuteList（読む）", () => {
     await vi.waitFor(() => expect(useMute.getState().matcher.users.has(BOB)).toBe(true));
     expect(decrypt).not.toHaveBeenCalled();
     sub.unsubscribe();
+  });
+});
+
+describe("[#1118] パスキー保護中のアカウント", () => {
+  it("未解錠ではロック中（非公開の項目なし）で読み、解錠すると同じ版の非公開部分を読み直す", async () => {
+    vi.mocked(subscribe).mockReturnValue(new Subject<"EOSE">());
+    // 起動時の未解錠: 署名者は無い
+    vi.mocked(currentSigner).mockReturnValue(null);
+    usePasskeyLock.setState({ state: "locked" });
+    const sub = followOwnMuteList(me);
+    const event = muteList(
+      [["p", ALICE]],
+      3_000,
+      encrypt44([
+        ["p", BOB],
+        ["word", "secret"],
+      ]),
+    );
+    addVerified(event);
+    await vi.waitFor(() => expect(useMute.getState().list?.eventId).toBe(event.id));
+    expect(useMute.getState().list?.locked).toBe(true);
+    expect(useMute.getState().matcher.users.has(BOB)).toBe(false);
+    expect(useMute.getState().matcher.wordSubs).toEqual([]);
+
+    // 設定でパスキーを解錠した
+    vi.mocked(currentSigner).mockReturnValue(signer);
+    usePasskeyLock.setState({ state: "unlocked" });
+    await vi.waitFor(() => expect(useMute.getState().list?.locked).toBe(false));
+    expect(useMute.getState().list?.eventId).toBe(event.id);
+    expect(useMute.getState().matcher.users.has(ALICE)).toBe(true);
+    expect(useMute.getState().matcher.users.has(BOB)).toBe(true);
+    expect(useMute.getState().matcher.wordSubs).toEqual(["secret"]);
+    sub.unsubscribe();
+  });
+
+  it("購読をやめた後は、解錠しても読み直さない", async () => {
+    vi.mocked(subscribe).mockReturnValue(new Subject<"EOSE">());
+    vi.mocked(currentSigner).mockReturnValue(null);
+    usePasskeyLock.setState({ state: "locked" });
+    const sub = followOwnMuteList(me);
+    const event = muteList([], 3_000, encrypt44([["p", BOB]]));
+    addVerified(event);
+    await vi.waitFor(() => expect(useMute.getState().list?.locked).toBe(true));
+    sub.unsubscribe();
+    vi.mocked(currentSigner).mockClear();
+
+    usePasskeyLock.setState({ state: "unlocked" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(currentSigner).not.toHaveBeenCalled();
+    expect(useMute.getState().list?.locked).toBe(true);
   });
 });
 

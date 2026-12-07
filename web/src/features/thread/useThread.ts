@@ -38,7 +38,7 @@ export type Thread = {
   anchors: ThreadAnchors;
   /** root から深さ優先の順の行（ミュート対象の行は除く。起点は残す） */
   entries: ThreadEntry[];
-  /** 起点を e タグで指す投稿・リポスト・リアクション（集計は engagement.ts） */
+  /** 起点を e タグで指す投稿・リポスト・リアクション（集計は engagement.ts。[#1130] ミュートした人の分は除く） */
   engagementEvents: NostrEvent[];
   /** [#904] 起点のリアクションの木（L1 → L2 → L3。useReactionTree） */
   reactionTree: ReactionTreeData;
@@ -119,15 +119,21 @@ export function useThread(pointer: EventPointer | null): Thread {
     [allEntries, matcher, me, pointerId],
   );
 
-  const engagementEvents =
+  const allEngagement =
     use$(
       () =>
         pointerId ? eventStore.timeline([{ kinds: [1, 1111, 6, 16, 7], "#e": [pointerId] }]) : undefined,
       [pointerId],
     ) ?? NO_EVENTS;
+  // [#1130] ミュート・ブロックした人の返信・リポスト・リアクションは、統計（数と、した人の列）に入れない
+  const mutedUsers = matcher.users;
+  const engagementEvents = useMemo(
+    () => (mutedUsers.size === 0 ? allEngagement : allEngagement.filter((e) => !mutedUsers.has(e.pubkey))),
+    [allEngagement, mutedUsers],
+  );
 
-  // [#904] リアクションへのリアクション（L2・L3）の購読と組み立て
-  const reactionTree = useReactionTree(pointerId, engagementEvents, relays);
+  // [#904] リアクションへのリアクション（L2・L3）の購読と組み立て（[#1130] ミュートした人の反応は木に入れない）
+  const reactionTree = useReactionTree(pointerId, engagementEvents, relays, mutedUsers);
 
   return { focus, anchors, entries, engagementEvents, reactionTree, loading };
 }

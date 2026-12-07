@@ -9,19 +9,27 @@ import { contentWarningOf } from "../../lib/content/tags";
 import { markProxyBlocked, originOf, proxied } from "../../lib/imageProxy";
 import { extractMedia } from "../../lib/media";
 import { displayName, pictureOf, useEventByPointer, useProfile } from "../../nostr/loaders";
+import { eventStore } from "../../nostr/store";
+import { useSession } from "../../signer/session";
+import { isMutedRevealed, useDeck } from "../../store/deck";
 import { PlayCircleIcon } from "../../ui/icons";
 import { ChannelIcon } from "../chat/ChannelList";
 import { ensureChannels, useChannel } from "../chat/channels";
 import { channelFromCreateEvent, KIND_CHANNEL_CREATE } from "../chat/eventLink";
+import { useKbColumnId } from "../keyboard/KbList";
+import { isNoteMuted, useMuteMatcher } from "../mute/muteList";
 import { NoteContent } from "./NoteContent";
 import { Avatar } from "./NoteItem";
 import styles from "./QuoteCard.module.css";
+
+const resolveEvent = (id: string) => eventStore.getEvent(id);
 
 /**
  * 引用元のカード（ネイティブの QuotedNoteCard.kt）。カード全体が引用元へのリンク。
  * カード内のリンク・メンション・タグは装飾だけにし、入れ子の引用カードは出さない（1 段）。
  * compact（既定 false）はメディアを出さない（通知のリアクション・Zap の行。ネイティブの compact = true）。
  * [#818] 引用元がチャンネル作成（kind:40）なら、チャンネルのカード（ChannelQuote）にする。押すと #798 の経路でルームを開く。
+ * [#1130] 引用元がミュート対象なら何も描かない（自分の投稿は対象外。カラムで「ミュートを表示」中は描く）。
  */
 export function QuoteCard({
   pointer,
@@ -34,7 +42,15 @@ export function QuoteCard({
 }) {
   const t = useT();
   const quoted = useEventByPointer(pointer);
+  // [#1130] 引用元がミュート対象（著者・語句・ハッシュタグ・スレッド）なら、カードを出さない。一覧の判定
+  // （muteList.ts isNoteMuted）は引用元が手元に無いと分からないので、届いた後はここで隠す。
+  // カラムで「ミュートを表示」中は出す（一覧の扱いと同じ）
+  const matcher = useMuteMatcher();
+  const me = useSession((s) => s.pubkey);
+  const columnId = useKbColumnId();
+  const revealed = useDeck((s) => columnId !== null && isMutedRevealed(s, columnId));
   if (!quoted) return <p className={`${styles.quote} ${styles.loading}`}>{t("web_quote_loading")}</p>;
+  if (!revealed && isNoteMuted(matcher, quoted, me, resolveEvent)) return null;
   return (
     <Link className={styles.quote} to={hrefForEvent(encoded ?? pointer)} aria-label={t("web_quote_open")}>
       {quoted.kind === KIND_CHANNEL_CREATE ? (

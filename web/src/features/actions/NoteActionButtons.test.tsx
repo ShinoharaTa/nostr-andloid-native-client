@@ -523,14 +523,17 @@ describe("⚡ Zap", () => {
     expect(within(dialog).getByText(/^作者 へ投げ銭します/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "⚡ 100" }));
     await waitFor(() =>
-      expect(requestZapInvoice).toHaveBeenCalledWith({
-        recipient: event.pubkey,
-        lud16: "alice@getalby.com",
-        amountSats: 100,
-        comment: "",
-        eventId: event.id,
-        targetKind: 1,
-      }),
+      expect(requestZapInvoice).toHaveBeenCalledWith(
+        {
+          recipient: event.pubkey,
+          lud16: "alice@getalby.com",
+          amountSats: 100,
+          comment: "",
+          eventId: event.id,
+          targetKind: 1,
+        },
+        expect.any(Function),
+      ),
     );
     await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
     expect(screen.queryByRole("dialog", { name: "⚡ Zap" })).toBeNull();

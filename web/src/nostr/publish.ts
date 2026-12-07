@@ -10,7 +10,7 @@ import { unixNow } from "../lib/time";
 import { currentSigner, useSession } from "../signer/session";
 import { connectedRelayUrls, connections$, needsAuthForPublish, pool, writeRelays } from "./pool";
 import type { Signer } from "./signer";
-import { addVerified, eventStore } from "./store";
+import { addVerified, deletionRecorded$, eventStore, isDeletedLocally } from "./store";
 
 /** NIP-89 の client タグに入れる名前（ネイティブと同じ） */
 export const CLIENT_NAME = "Nostrism";
@@ -249,6 +249,18 @@ function accept(id: string): void {
   waiter?.();
 }
 
+/**
+ * [#1104] 削除した（削除の記憶に入った）イベントの行を外す。kind:5 を出しても行が残っていると、再接続・復帰・
+ * 次回起動の再送で、手元には出ないまま公開されてしまう。後始末は受理と同じ（行を消し、送信中なら待ちを終えて
+ * 送信を打ち切る。未送信にはしない）。kind:5 そのものは発行する（行が残っていても、受理を確認できなかっただけで
+ * リレーには届いていることがあり、「どこにも届いていない」とは言い切れない）。
+ */
+function dropDeleted(): void {
+  for (const row of [...rows.values()]) {
+    if (isDeletedLocally(row.payload)) accept(row.eventId);
+  }
+}
+
 function unconfirmed(id: string, notify: boolean): void {
   const row = rows.get(id);
   if (!row) return;
@@ -308,6 +320,7 @@ export function discardUnsent(localId: string): NostrEvent | null {
 /**
  * 起動時に 1 度（DB を開いた後）: 前回の未送信を読み込んでタイムラインに出し、再送する。
  * 前回送信中だった（attempts = 0）行は 1 にする（= 自動再送の対象）。開始前に発行した行は DB へ書く。
+ * [#1104] 削除の記憶（store.ts。startPersistence が先に読み込む）にある行は読み込まずに DB から消す。
  */
 export async function startPublishQueue(opts?: { database?: NostrismDb | null }): Promise<void> {
   queueDb = opts?.database !== undefined ? opts.database : db;
@@ -323,6 +336,11 @@ export async function startPublishQueue(opts?: { database?: NostrismDb | null })
     for (const row of stored) {
       try {
         if (account !== null && ownerOf(row) !== account) {
+          await target.publishQueue.delete(row.eventId);
+          continue;
+        }
+        // [#1104] 前回までに削除した行は捨てる（消したはずの投稿を次の起動で送らない）
+        if (isDeletedLocally(row.payload)) {
           await target.publishQueue.delete(row.eventId);
           continue;
         }
@@ -363,13 +381,15 @@ export function setPublishAccount(pubkey: string): void {
   retryUnsent();
 }
 
-/** 受理の検出（エコー）と再送のきっかけ（再接続・復帰・オンライン）を 1 度だけ張る */
+/** 受理の検出（エコー）・削除の検出（#1104）と再送のきっかけ（再接続・復帰・オンライン）を 1 度だけ張る */
 function ensureWatchers(): void {
   if (stopWatchers) return;
   // 自分のイベントがリレーから返ってきた（受信元が付いた）= 受理
   const echo = merge(eventStore.insert$, eventStore.update$).subscribe((event) => {
     if (rows.has(event.id) && (getSeenRelays(event)?.size ?? 0) > 0) accept(event.id);
   });
+  // [#1104] 自分の kind:5（この端末で発行した分・ほかの端末で出して届いた分）で削除が記録されたら、その行を外す
+  const deleted = deletionRecorded$.subscribe(() => dropDeleted());
   let lastConnected = 0;
   const reconnect = connections$.subscribe(({ connected }) => {
     const increased = connected > lastConnected;
@@ -384,6 +404,7 @@ function ensureWatchers(): void {
   window.addEventListener("online", onOnline);
   stopWatchers = () => {
     echo.unsubscribe();
+    deleted.unsubscribe();
     reconnect.unsubscribe();
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("online", onOnline);

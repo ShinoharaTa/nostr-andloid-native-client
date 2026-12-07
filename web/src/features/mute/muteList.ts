@@ -318,19 +318,37 @@ function repostTargetOf(repost: NostrEvent, resolve: ResolveEvent): NostrEvent |
   return id ? resolve(id) : undefined;
 }
 
-/** 引用元の著者（nevent / q タグの著者、無ければストアの引用元） */
-function quotedAuthorOf(event: NostrEvent, resolve: ResolveEvent): string | undefined {
-  const quote = quotePointerOf(event);
-  if (!quote) return undefined;
-  return quote.pointer.author ?? resolve(quote.pointer.id)?.pubkey;
+/** 引用元の著者のヒント（nevent / q タグの著者）がミュート対象か。引用元そのものは引かない */
+function quotedAuthorHintMuted(m: MuteMatcher, note: NostrEvent): boolean {
+  if (m.users.size === 0) return false;
+  const author = quotePointerOf(note)?.pointer.author;
+  return author !== undefined && m.users.has(author);
 }
 
-function isPostMuted(m: MuteMatcher, note: NostrEvent, resolve: ResolveEvent): boolean {
+/**
+ * [#1130] 引用元がミュート対象か。著者（nevent / q タグの著者、無ければストアの引用元）に加えて、引用元が手元に
+ * あれば、その本文・ハッシュタグ・スレッドにも投稿の判定を掛ける（自分の投稿は対象にしない。引用元のさらに先の
+ * 引用は、著者のヒントだけで見る）。手元に無い間は著者のヒントでしか分からない（届いた後は引用カードの側でも隠す）
+ */
+function isQuoteMuted(m: MuteMatcher, note: NostrEvent, me: string | null, resolve: ResolveEvent): boolean {
+  const quote = quotePointerOf(note);
+  if (!quote) return false;
+  const quoted = resolve(quote.pointer.id);
+  const author = quote.pointer.author ?? quoted?.pubkey;
+  if (author !== undefined && m.users.has(author)) return true;
+  if (!quoted || (me !== null && quoted.pubkey === me)) return false;
+  return isPostMuted(m, quoted, me, noResolve, false);
+}
+
+function isPostMuted(
+  m: MuteMatcher,
+  note: NostrEvent,
+  me: string | null,
+  resolve: ResolveEvent,
+  withQuote = true,
+): boolean {
   if (m.users.has(note.pubkey)) return true;
-  if (m.users.size > 0) {
-    const quoted = quotedAuthorOf(note, resolve);
-    if (quoted !== undefined && m.users.has(quoted)) return true;
-  }
+  if (withQuote ? isQuoteMuted(m, note, me, resolve) : quotedAuthorHintMuted(m, note)) return true;
   const hasWords = m.wordSubs.length > 0 || m.wordRegex.length > 0;
   for (const tag of note.tags) {
     if (tag.length < 2 || typeof tag[1] !== "string") continue;
@@ -349,6 +367,7 @@ function isPostMuted(m: MuteMatcher, note: NostrEvent, resolve: ResolveEvent): b
 /**
  * 投稿がミュート対象か（ネイティブ MuteMatcher.muted(NoteUi)）: 著者・リポストした人・引用元の著者・
  * 本文とハッシュタグのワード・ハッシュタグ・スレッド（e タグ / 自身の id）。自分（me）の投稿は対象にしない。
+ * [#1130] 引用元が手元にあれば、引用元の本文・ハッシュタグ・スレッドでも隠す（isQuoteMuted）。
  * リポストは元投稿で判定する（取れない間は e / p タグで判定）。
  */
 export function isNoteMuted(
@@ -367,7 +386,7 @@ export function isNoteMuted(
     const id = firstTagValue(event, "e");
     return (author !== undefined && m.users.has(author)) || (id !== undefined && m.threads.has(id));
   }
-  return isPostMuted(m, event, resolve);
+  return isPostMuted(m, event, me, resolve);
 }
 
 /** 通知がミュート対象か（ネイティブ MuteMatcher.muted(NotificationUi): 相手 = Zap は送った人） */
@@ -397,7 +416,32 @@ export function isReactionTargetMuted(
   return id !== undefined && m.threads.has(id);
 }
 
-/** カラムの種別ごとの「表示する」判定（通知 = 相手、ふぁぼ欄 = 対象、それ以外 = 投稿）。ミュートが空なら null */
+/** [#1130] 通知のうち、本体が投稿（返信・メンション・コメント）かリポストのもの */
+const NOTICE_NOTE_KINDS: ReadonlySet<number> = new Set([1, 6, 16, 1111]);
+
+/**
+ * [#1130] 通知の行を隠すか。相手の公開鍵（isNotificationMuted）に加えて、返信・メンション・リポストの通知は
+ * 投稿の判定（語句・ハッシュタグ・スレッド。isNoteMuted）も通す。ミュートしたスレッドは、自分の投稿のリポストでも
+ * e タグで隠す（isNoteMuted は自分の投稿を対象にしないので、ここで見る）。
+ * リアクション・Zap の通知は相手の公開鍵だけ（本体が投稿ではない）。
+ */
+export function isNoticeMuted(
+  m: MuteMatcher,
+  event: NostrEvent,
+  me: string | null,
+  resolve: ResolveEvent = noResolve,
+): boolean {
+  if (m.isEmpty) return false;
+  if (isNotificationMuted(m, event)) return true;
+  if (!NOTICE_NOTE_KINDS.has(event.kind)) return false;
+  if (m.threads.size > 0 && event.tags.some((t) => t[0] === "e" && m.threads.has(t[1]))) return true;
+  return isNoteMuted(m, event, me, resolve);
+}
+
+/**
+ * カラムの種別ごとの「表示する」判定（通知 = 相手と、返信・メンション・リポストは投稿の判定も。ふぁぼ欄 = 対象、
+ * それ以外 = 投稿）。ミュートが空なら null
+ */
 export function muteVisibleFilter(
   kind: ColumnKind,
   m: MuteMatcher,
@@ -407,7 +451,7 @@ export function muteVisibleFilter(
   if (m.isEmpty) return null;
   switch (kind) {
     case "NOTIFICATIONS":
-      return (e) => !isNotificationMuted(m, e);
+      return (e) => !isNoticeMuted(m, e, me, resolve);
     case "FAVS":
       return (e) => !isReactionTargetMuted(m, e, me, resolve);
     default:

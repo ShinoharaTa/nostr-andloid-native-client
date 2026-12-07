@@ -5,7 +5,7 @@ import { t, useT } from "../../i18n";
 import { shortNpub } from "../../lib/npub";
 import { displayName, useProfile } from "../../nostr/loaders";
 import { nip46Relays } from "../../signer/nip46";
-import { getPasskeyVault, isPasskeySupported } from "../../signer/passkeyVault";
+import { getPasskeyVault, isPasskeySupported, usePasskeyLock } from "../../signer/passkeyVault";
 import { type SessionMethod, useSession } from "../../signer/session";
 import { AccountAvatar } from "../../ui/AccountAvatar";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
@@ -121,7 +121,6 @@ function NosskeyBlock() {
   const t = useT();
   const method = useSession((s) => s.method);
   const [supported, setSupported] = useState<boolean | null>(null);
-  const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -139,19 +138,14 @@ function NosskeyBlock() {
   const vault = getPasskeyVault();
   // 開いた時点の保護状態を読み直す（restore() が済んでいれば結果は変わらないが、念のため）
   useEffect(() => {
-    let alive = true;
-    void vault.storedPubkey().then(() => {
-      if (alive) setTick((t) => t + 1);
-    });
-    return () => {
-      alive = false;
-    };
+    void vault.storedPubkey();
   }, [vault]);
 
-  // tick を読むことで enroll/unlock/unprotect の後に再評価する（isProtected/isUnlocked は毎回読み直す）
-  void tick;
-  const isProtected = vault.isProtected();
-  const unlocked = isProtected && vault.isUnlocked();
+  // [#1118] 保護・解錠の状態は usePasskeyLock を見る（enroll / unlock / unprotect の後に描き直す。
+  // 同じ状態を DM・ミュートリスト・AUTH も見て、新しい署名者でやり直す）
+  const lock = usePasskeyLock((s) => s.state);
+  const isProtected = lock !== "none";
+  const unlocked = lock === "unlocked";
 
   // 保護中でなく、対応の判定がまだ・非対応なら項目を出さない
   if (!isProtected && supported !== true) return null;
@@ -161,8 +155,7 @@ function NosskeyBlock() {
     setError(null);
     try {
       const pubkey = await vault.enroll();
-      if (pubkey) setTick((t) => t + 1);
-      else setError(t("nosskey_enroll_failed"));
+      if (!pubkey) setError(t("nosskey_enroll_failed"));
     } catch {
       setError(t("nosskey_enroll_failed"));
     } finally {
@@ -175,8 +168,7 @@ function NosskeyBlock() {
     setError(null);
     try {
       const pubkey = await vault.unlock();
-      if (pubkey) setTick((t) => t + 1);
-      else setError(t("nosskey_unlock_failed"));
+      if (!pubkey) setError(t("nosskey_unlock_failed"));
     } catch {
       setError(t("nosskey_unlock_failed"));
     } finally {
@@ -189,8 +181,7 @@ function NosskeyBlock() {
     setError(null);
     try {
       const ok = await vault.unprotect();
-      if (ok) setTick((t) => t + 1);
-      else setError(t("nosskey_unlock_failed"));
+      if (!ok) setError(t("nosskey_unlock_failed"));
     } catch {
       setError(t("nosskey_unlock_failed"));
     } finally {
