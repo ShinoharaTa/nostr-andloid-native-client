@@ -31,8 +31,9 @@ class Nip55Signer(
             pubkeyHex, createdAt, unsigned.kind, unsigned.tags, unsigned.content,
         )
         // 背景経路（ContentResolver）: 署名済みイベント JSON が返る。
+        // 返ってきたイベントは、頼んだアカウント・内容のもので、署名が通ることを確かめてから使う（[SignedResult]）。
         Nip55Bridge.query(signerPackage, "SIGN_EVENT", eventJson, "", npub)?.let {
-            return RelayProtocol.parseEventJson(it)
+            return SignedResult.require(RelayProtocol.parseEventJson(it), pubkeyHex, unsigned)
         }
         // フォールバック（Intent）: Amber の承認画面を出す。
         val intent = signerIntent(eventJson).apply {
@@ -42,7 +43,7 @@ class Nip55Signer(
         val res = Nip55Bridge.sendIntent(intent)
         val signed = res.data?.getStringExtra("event")
             ?: throw RuntimeException("署名がキャンセルされました")
-        return RelayProtocol.parseEventJson(signed)
+        return SignedResult.require(RelayProtocol.parseEventJson(signed), pubkeyHex, unsigned)
     }
 
     override suspend fun nip44Encrypt(peerPubkeyHex: String, plaintext: String): String =
