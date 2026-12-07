@@ -1,6 +1,15 @@
 import { npubEncode } from "nostr-tools/nip19";
 import type { NostrEvent } from "nostr-tools/pure";
-import { type DragEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useT } from "../../i18n";
 import { oneLine } from "../../lib/content/labels";
 import { markProxyBlocked, originOf, proxiedEmoji } from "../../lib/imageProxy";
@@ -34,6 +43,7 @@ import {
   reprocessImages,
   shownUrl,
   uploadAttachments,
+  watchUnprocessable,
 } from "./attachments";
 import {
   buildNote,
@@ -150,6 +160,16 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
   const [uploadTarget, setUploadTarget] = useState<MediaServer | null>(null);
   /** まだ revoke していないプレビューの blob: URL（閉じたときにまとめて revoke する） */
   const previews = useRef(new Set<string>());
+  // [#1106] 再エンコードできなかった画像は添付から外して知らせる（位置情報などの付いた元のファイルは上げない）
+  const rejectUnprocessable = useCallback(
+    (target: Attachment) => {
+      URL.revokeObjectURL(target.preview);
+      previews.current.delete(target.preview);
+      setAttachments((list) => list.filter((a) => a.id !== target.id));
+      showToast(t("web_compose_image_unprocessable"));
+    },
+    [t],
+  );
   // 添付の解像度（新規投稿のみ。ネイティブ ResolutionSelector の既定と同じ「中」）
   const [resolution, setResolution] = useState<ImageResolution>("mid");
   const compressionPrefs = useImageCompression((s) => s.prefs);
@@ -173,9 +193,12 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
     });
     for (const a of next) {
       if (a.kind !== "image") continue;
-      void a.processed.then((p) => setProcessedSizes((sizes) => new Map(sizes).set(a.id, p.blob.size)));
+      void a.processed.then((p) => {
+        if (p) setProcessedSizes((sizes) => new Map(sizes).set(a.id, p.blob.size));
+      });
     }
-  }, [resolution, compressionPrefs]);
+    watchUnprocessable(next, rejectUnprocessable);
+  }, [resolution, compressionPrefs, rejectUnprocessable]);
 
   // 連投（新規投稿のみ）。積んだ段落 + 本文がスレッドの何番目か。下書きは閉じたときに保存する（本文の下書きとは
   // 違い、キー入力のたびには保存しない。ネイティブ ComposeSheet の onDispose と同じ）
@@ -228,14 +251,15 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
     if (added.length === 0) return false;
     for (const attachment of added) {
       previews.current.add(attachment.preview);
-      void attachment.processed.then((p) =>
-        setProcessedSizes((sizes) => new Map(sizes).set(attachment.id, p.blob.size)),
-      );
+      void attachment.processed.then((p) => {
+        if (p) setProcessedSizes((sizes) => new Map(sizes).set(attachment.id, p.blob.size));
+      });
       void isEditable(attachment).then((ok) => {
         if (ok) setEditableIds((ids) => new Set(ids).add(attachment.id));
       });
     }
     setAttachments((list) => [...list, ...added]);
+    watchUnprocessable(added, rejectUnprocessable);
     return true;
   }
 
@@ -277,9 +301,10 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
       cleared.delete(id);
       return cleared;
     });
+    watchUnprocessable([next], rejectUnprocessable);
     void next.processed.then((p) => {
       const latest = attachmentsRef.current.find((a) => a.id === id);
-      if (!latest || latest.processed !== next.processed) return;
+      if (!p || !latest || latest.processed !== next.processed) return;
       setProcessedSizes((sizes) => new Map(sizes).set(id, p.blob.size));
       const edited = isEdited(edit) ? URL.createObjectURL(p.blob) : undefined;
       if (edited) previews.current.add(edited);
