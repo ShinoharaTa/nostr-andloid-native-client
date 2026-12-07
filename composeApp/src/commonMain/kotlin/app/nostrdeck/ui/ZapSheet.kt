@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import app.nostrdeck.data.ZapInvoiceResult
 import app.nostrdeck.model.ChannelMessage
 import app.nostrdeck.model.NoteUi
 import app.nostrdeck.wallet.ZapWallet
@@ -105,23 +106,29 @@ private fun ZapSheetImpl(
     var error by remember { mutableStateOf<String?>(null) }
     // [#7] NWC: invoice 取得後に毎回確認ダイアログを出し、確定で pay_invoice する。
     val nwc by app.nostrdeck.wallet.NwcManager.stateFlow.collectAsState()
-    var confirmInvoice by remember { mutableStateOf<String?>(null) }
+    // [#1098] 確認する請求書は、その請求書に書かれた額と組で持つ（取得中に画面の金額を変えても、確認に出す額と払う額がずれない）
+    var confirmInvoice by remember { mutableStateOf<ZapInvoiceResult.Ok?>(null) }
     var lastInvoice by remember { mutableStateOf<String?>(null) }
 
     val effectiveAmount = custom.toLongOrNull()?.takeIf { it > 0 } ?: amount
     // [#993] 取った請求書。金額とコメントが同じ間は使い回す（コピーしてから ⚡ を押しても取り直さない）
-    var fetched by remember { mutableStateOf<Pair<String, String>?>(null) }
-    suspend fun invoiceNow(): String? {
+    var fetched by remember { mutableStateOf<Pair<String, ZapInvoiceResult.Ok>?>(null) }
+    /** 請求書を取る。[#1098] 頼んだ額どおりの請求書（[ZapInvoiceResult.Ok]）だけを使い回す・渡す。 */
+    suspend fun invoiceNow(): ZapInvoiceResult {
         val key = "$effectiveAmount\n$comment"
         fetched?.takeIf { it.first == key }?.let { return it.second }
-        val invoice = repo?.requestZapInvoice(
+        val result = repo?.requestZapInvoice(
             recipientPubkey = recipientPubkey, lud16 = lud16,
             amountSats = effectiveAmount, comment = comment,
             eventId = eventId, targetKind = targetKind,
-        )
-        if (!invoice.isNullOrBlank()) fetched = key to invoice
-        return invoice
+        ) ?: ZapInvoiceResult.Failed
+        if (result is ZapInvoiceResult.Ok) fetched = key to result
+        return result
     }
+    /** 請求書を取れなかった理由の文言。 */
+    suspend fun invoiceError(result: ZapInvoiceResult): String =
+        if (result is ZapInvoiceResult.AmountMismatch) getString(Res.string.zap_invoice_amount_mismatch)
+        else getString(Res.string.zap_invoice_failed)
 
     // [#1011] 開くウォレットを選んでいる請求書と、選べるウォレット（iOS の「毎回選ぶ」）。金額やコメントを変えたら閉じる
     var choosing by remember { mutableStateOf<Pair<String, List<ZapWallet>>?>(null) }
@@ -234,13 +241,13 @@ private fun ZapSheetImpl(
                     onClick = {
                         busy = true; error = null
                         scope.launch {
-                            val invoice = invoiceNow()
+                            val result = invoiceNow()
                             busy = false
-                            if (invoice.isNullOrBlank()) {
-                                error = getString(Res.string.zap_invoice_failed)
-                            } else {
-                                clipboard(invoice)
+                            if (result is ZapInvoiceResult.Ok) {
+                                clipboard(result.invoice)
                                 toast(getString(Res.string.copied))
+                            } else {
+                                error = invoiceError(result)
                             }
                         }
                     },
@@ -264,17 +271,18 @@ private fun ZapSheetImpl(
                     DeckButton("⚡ $effectiveAmount", onClick = {
                         busy = true; error = null
                         scope.launch {
-                            val invoice = invoiceNow()
+                            val result = invoiceNow()
                             busy = false
-                            if (invoice.isNullOrBlank()) {
-                                error = getString(Res.string.zap_invoice_failed)
+                            if (result !is ZapInvoiceResult.Ok) {
+                                lastInvoice = null   // [#1098] 確かめられなかった請求書を「外部で開く」に残さない
+                                error = invoiceError(result)
                             } else if (app.nostrdeck.wallet.NwcManager.isConfigured) {
                                 // [#7] NWC: 毎回確認ダイアログを経てアプリ内で支払う。
-                                lastInvoice = invoice
-                                confirmInvoice = invoice
+                                lastInvoice = result.invoice
+                                confirmInvoice = result
                             } else {
                                 // 外部の Lightning ウォレットへ（[#993] iOS は設定で選んだウォレット。[#1011] 毎回選ぶ）
-                                openExternal(invoice)
+                                openExternal(result.invoice)
                             }
                         }
                     })
@@ -284,10 +292,12 @@ private fun ZapSheetImpl(
     }
 
     // [#7] NWC の送金確認（毎回）。確定で pay_invoice、失敗はシートにエラー表示＋外部ウォレットの逃げ道。
-    confirmInvoice?.let { inv ->
+    confirmInvoice?.let { confirm ->
+        val inv = confirm.invoice
         DeckConfirmDialog(
             title = stringResource(Res.string.nwc_pay_confirm_title),
-            text = stringResource(Res.string.nwc_pay_confirm_fmt, effectiveAmount.toString(), recipientName),
+            // [#1098] 画面で選んでいる額ではなく、払う請求書に書かれた額を出す
+            text = stringResource(Res.string.nwc_pay_confirm_fmt, confirm.amountSats.toString(), recipientName),
             confirmLabel = stringResource(Res.string.nwc_pay_confirm),
             onConfirm = {
                 confirmInvoice = null

@@ -698,6 +698,7 @@
     <string name="zap_comment">コメント（任意）</string>
     <string name="zap_to_fmt">送信先: %1$s</string>
     <string name="zap_invoice_failed">invoice を取得できませんでした。lud16/リレー設定を確認してください。</string>
+    <string name="zap_invoice_amount_mismatch">請求書の金額が、指定した金額と違います。支払いは行っていません。</string>
     <string name="zap_wallet_failed">Lightning ウォレットを開けませんでした。</string>
     <string name="zap_copy_invoice">請求書をコピー</string>
     <string name="zap_wallet_open_failed_fmt">%1$s を開けませんでした。入っているか確かめるか、請求書をコピーしてウォレットに貼り付けてください。</string>

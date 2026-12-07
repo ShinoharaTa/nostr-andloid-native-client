@@ -6875,13 +6875,15 @@ class EventRepository(
     /**
      * Zap invoice(bolt11) を取得する。allowsNostr のサーバには NIP-57 zap request(kind:9734)を
      * 署名して `nostr` パラメータで添付する。返り値の invoice を `lightning:` URI で外部ウォレットへ渡す。
-     * [eventId] を渡すとノートへの Zap（e タグ付き）、null ならプロフィール Zap。失敗は null。
+     * [eventId] を渡すとノートへの Zap（e タグ付き）、null ならプロフィール Zap。
+     * [#1098] 返ってきた請求書の額が頼んだ額と違えば [ZapInvoiceResult.AmountMismatch]（払わせない）。
      */
     suspend fun requestZapInvoice(
         recipientPubkey: String, lud16: String, amountSats: Long, comment: String,
         eventId: String?, targetKind: Int? = null,
-    ): String? = runCatching {
-        val pay = fetchLnurlPay(lud16) ?: return null
+    ): ZapInvoiceResult = runCatching {
+        if (amountSats <= 0 || amountSats > Long.MAX_VALUE / 1000) return ZapInvoiceResult.Failed
+        val pay = fetchLnurlPay(lud16) ?: return ZapInvoiceResult.Failed
         val msat = amountSats * 1000
         val lnurl = lnurlEncode(lud16)
         val sep = if ('?' in pay.callback) '&' else '?'
@@ -6904,8 +6906,8 @@ class EventRepository(
             sb.append("&comment=").append(comment.take(pay.commentAllowed).encodeURLParameter())
         }
         val resp = json.parseToJsonElement(uploadHttp.get(sb.toString()).bodyAsText()).jsonObject
-        resp["pr"]?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
+        ZapInvoiceCheck.verify(resp["pr"]?.jsonPrimitive?.contentOrNull, msat)
+    }.getOrElse { ZapInvoiceResult.Failed }
 
     /** lud16 を LNURL(bech32, hrp=lnurl) に符号化する（NIP-57 zap request の `lnurl` タグ/パラメータ用）。 */
     private fun lnurlEncode(lud16: String): String? = runCatching {
