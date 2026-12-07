@@ -30,6 +30,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -132,6 +133,10 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
                 val messages = if (repo != null)
                     remember(selected.pubkey) { repo.dmMessagesFlow(selected.pubkey) }.collectAsState(emptyList()).value
                 else SampleData.dmMessages(selected.pubkey)
+                // [#1139] 2 ペイン表示では、相手を切り替えても同じ位置の ChannelRoomColumn が使い回される。入力中の文・添付・
+                // 「返信中」の対象・スクロール位置が次の相手にそのまま出て、返信先を残して送ると別の会話の発言への返信になった。
+                // 相手ごとに作り直す（key の中は字下げしていない）。
+                key(selected.pubkey) {
                 ChannelRoomColumn(
                     spec = ColumnSpec(
                         id = "dm_${selected.pubkey}", title = selected.name, subtitle = selected.handle,
@@ -171,6 +176,7 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
                     onOpenProfile = { pk -> state.openProfile(pk) },   // [#1004] 発言のアイコン・名前からも
                     titleClickLabel = stringResource(Res.string.open_profile),
                 )
+                }
             }
         },
     )

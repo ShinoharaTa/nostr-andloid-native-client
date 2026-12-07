@@ -271,6 +271,8 @@ internal fun ReactionEventActions(note: NoteUi, onQuote: (() -> Unit)?) {
     var repostMenu by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
     var confirmUnreact by remember { mutableStateOf(false) }
+    // [#1139] ♡ の連打よけ（投稿の行と同じ。[DefaultReactionGate]）。
+    val reactGate = remember(note.event.id) { DefaultReactionGate() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box {
             ActionButton(
@@ -293,9 +295,16 @@ internal fun ReactionEventActions(note: NoteUi, onQuote: (() -> Unit)?) {
         }
         DefaultReactionButton(
             content = defaultReaction.first, active = note.mineReacted,
+            enabled = !reactGate.busy(note.mineReacted),   // [#1139] 処理中は押せなくする
             onClick = {
-                if (note.mineReacted) confirmUnreact = true
-                else launchSigned { repo.reactWithDefault(note.event) }
+                when (reactionTap(note.mineReacted, reactGate.busy(note.mineReacted))) {
+                    ReactionTap.IGNORE -> Unit
+                    ReactionTap.CONFIRM_UNREACT -> confirmUnreact = true
+                    ReactionTap.SEND -> {
+                        val shown = note.mineReacted
+                        launchSigned { reactGate.run(shown, expect = true) { repo.reactWithDefault(note.event) } }
+                    }
+                }
             },
         )
         ActionButton(Icons.Outlined.AddReaction, DeckColors.Text3, onClick = { showPicker = true })
@@ -305,7 +314,11 @@ internal fun ReactionEventActions(note: NoteUi, onQuote: (() -> Unit)?) {
             title = stringResource(Res.string.unreact_title),
             text = stringResource(Res.string.unreact_text),
             confirmLabel = stringResource(Res.string.unreact_confirm), destructive = true,
-            onConfirm = { confirmUnreact = false; launchSigned { repo.toggleReaction(note.event) } },
+            onConfirm = {
+                confirmUnreact = false
+                val shown = note.mineReacted   // [#1139]
+                launchSigned { reactGate.run(shown, expect = false) { repo.toggleReaction(note.event) } }
+            },
             onDismiss = { confirmUnreact = false },
         )
     }

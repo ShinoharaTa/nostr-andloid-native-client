@@ -6,6 +6,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import app.nostrdeck.data.SampleData
 import app.nostrdeck.model.Channel
@@ -70,14 +71,19 @@ fun PublicChatScreen(state: DeckState, isCompact: Boolean) {
             when {
                 state.publicChatRoom == null -> DetailPlaceholder(stringResource(Res.string.chat_select_channel))
                 selected == null -> DetailPlaceholder(stringResource(Res.string.chat_loading_channel))
-                else -> LiveChannelRoom(
-                    spec = SampleData.roomColumnFor(selected).let { it.copy(title = it.title.ifBlank { unnamed }) },
-                    channelId = selected.id,
-                    // Compact は ← 戻る（一覧へ）、Expanded は ✕ 選択解除。
-                    onClose = if (isCompact) null else ({ state.publicChatRoom = null }),
-                    onBack = if (isCompact) ({ state.publicChatRoom = null }) else null,
-                    onOpenProfile = { pk -> state.openProfile(pk) },   // [#1004]
-                )
+                // [#1139] 2 ペイン表示では、ルームを切り替えても同じ位置のルームが使い回される。入力中の文・添付・
+                // 「返信中」の対象・スクロール位置が次のルームにそのまま出て、返信先を残して送ると別のルームの発言への
+                // 返信になった。ルームごとに作り直す。
+                else -> key(selected.id) {
+                    LiveChannelRoom(
+                        spec = SampleData.roomColumnFor(selected).let { it.copy(title = it.title.ifBlank { unnamed }) },
+                        channelId = selected.id,
+                        // Compact は ← 戻る（一覧へ）、Expanded は ✕ 選択解除。
+                        onClose = if (isCompact) null else ({ state.publicChatRoom = null }),
+                        onBack = if (isCompact) ({ state.publicChatRoom = null }) else null,
+                        onOpenProfile = { pk -> state.openProfile(pk) },   // [#1004]
+                    )
+                }
             }
         },
     )
