@@ -1,8 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { bolt11Msats, bolt11Sats, zapAmountSats, zapCommentOf, zapRequestOf, zapSenderOf } from "./nip57";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { beforeEach, describe, expect, it } from "vitest";
+import { bolt11Of, signedZapReceipt } from "../test/zapReceipt";
+import {
+  bolt11Msats,
+  bolt11Sats,
+  MAX_ZAP_SATS,
+  resetVerifiedZapsForTest,
+  verifiedZapOf,
+  zapRequestOf,
+} from "./nip57";
 
-const Z = "a".repeat(64);
-const R = "b".repeat(64);
+const ME = "a".repeat(64);
+const NOTE = "b".repeat(64);
 
 describe("bolt11Sats（ネイティブ Nip57Test と同じ値）", () => {
   it("乗数 m / u / n / p / 無印", () => {
@@ -72,69 +81,168 @@ describe("bolt11Msats（[#1099] 支払う前の額の照合用。msat で厳密�
     expect(bolt11Msats("lnbcrt2500u1pxxxx")).toBe(250_000_000);
   });
 });
+describe("[#1128] verifiedZapOf（確かめた受領だけを使う）", () => {
+  beforeEach(() => {
+    resetVerifiedZapsForTest();
+  });
 
-describe("zapAmountSats", () => {
-  it("description の amount（msat）が bolt11 より優先", () => {
-    const desc = JSON.stringify({
+  const aliceKey = generateSecretKey();
+  const alice = getPublicKey(aliceKey);
+  const celebrity = getPublicKey(generateSecretKey());
+  const base = { senderKey: aliceKey, recipient: ME, noteId: NOTE, sats: 21, comment: "ありがとう" };
+
+  it("署名の通った Zap リクエストを持つ受領は、額（bolt11）・送り主・コメントが取れる", () => {
+    const zap = verifiedZapOf(signedZapReceipt(base));
+    expect(zap).toMatchObject({ sender: alice, sats: 21, comment: "ありがとう" });
+    // P タグが無くても、Zap リクエストの pubkey が送り主
+    expect(verifiedZapOf(signedZapReceipt({ ...base, taggedSender: null }))?.sender).toBe(alice);
+    // P タグは大文字でも同じ人
+    expect(verifiedZapOf(signedZapReceipt({ ...base, taggedSender: alice.toUpperCase() }))?.sender).toBe(
+      alice,
+    );
+  });
+
+  it("P タグを他人にした受領は使わない", () => {
+    expect(verifiedZapOf(signedZapReceipt({ ...base, taggedSender: celebrity }))).toBeNull();
+  });
+
+  it("description を書き換えた受領（pubkey・コメント・額）は使わない", () => {
+    const rewrite = (patch: Record<string, unknown>) => (json: string) =>
+      JSON.stringify({ ...JSON.parse(json), ...patch });
+    for (const patch of [
+      { pubkey: celebrity },
+      { content: "宣伝です" },
+      {
+        tags: [
+          ["p", ME],
+          ["e", NOTE],
+        ],
+      },
+    ]) {
+      const forged = signedZapReceipt({ ...base, taggedSender: null, mutateDescription: rewrite(patch) });
+      expect(verifiedZapOf(forged)).toBeNull();
+    }
+  });
+
+  it("署名の無い description・kind:9734 でない description・壊れた JSON・description の無い受領は使わない", () => {
+    const unsigned = JSON.stringify({
       kind: 9734,
+      pubkey: celebrity,
       content: "",
       tags: [
-        ["amount", "21000"],
-        ["p", "abcd"],
+        ["p", ME],
+        ["e", NOTE],
       ],
     });
     expect(
-      zapAmountSats([
-        ["description", desc],
-        ["bolt11", "lnbc999u1pxxxxxx"],
-      ]),
-    ).toBe(21);
-  });
-
-  it("amount が無ければ bolt11 から", () => {
-    const desc = JSON.stringify({ kind: 9734, tags: [["p", "abcd"]] });
-    expect(
-      zapAmountSats([
-        ["description", desc],
-        ["bolt11", "lnbc10u1pxxxxxx"],
-      ]),
-    ).toBe(1_000);
-    expect(zapAmountSats([["bolt11", "lnbc10u1pxxxxxx"]])).toBe(1_000);
-  });
-
-  it("どちらも無ければ 0", () => {
-    expect(zapAmountSats([["p", "abcd"]])).toBe(0);
-  });
-});
-
-describe("zapSenderOf", () => {
-  const request = (pubkey: string) => ["description", JSON.stringify({ kind: 9734, pubkey, tags: [] })];
-
-  it("P タグを優先し、小文字にする", () => {
-    expect(zapSenderOf([["P", Z.toUpperCase()], request(R)])).toBe(Z);
-  });
-
-  it("P が無ければ description の pubkey", () => {
-    expect(zapSenderOf([request(R)])).toBe(R);
-  });
-
-  it("64 桁 hex でなければ次へ、全部無ければ null", () => {
-    expect(zapSenderOf([["P", "npub1xyz"], request(R)])).toBe(R);
-    expect(zapSenderOf([["P", "npub1xyz"], request("short")])).toBeNull();
-    expect(zapSenderOf([["p", Z]])).toBeNull();
-  });
-});
-
-describe("zapCommentOf / zapRequestOf", () => {
-  it("description の content", () => {
-    expect(zapCommentOf([["description", JSON.stringify({ content: "ありがとう", tags: [] })]])).toBe(
-      "ありがとう",
+      verifiedZapOf(
+        signedZapReceipt({ ...base, taggedSender: celebrity, mutateDescription: () => unsigned }),
+      ),
+    ).toBeNull();
+    const note = JSON.stringify(
+      finalizeEvent(
+        {
+          kind: 1,
+          created_at: 1_000,
+          tags: [
+            ["p", ME],
+            ["e", NOTE],
+          ],
+          content: "ただの投稿",
+        },
+        aliceKey,
+      ),
     );
-    expect(zapCommentOf([["description", JSON.stringify({ tags: [] })]])).toBe("");
+    expect(verifiedZapOf(signedZapReceipt({ ...base, mutateDescription: () => note }))).toBeNull();
+    expect(verifiedZapOf(signedZapReceipt({ ...base, mutateDescription: () => "{not json" }))).toBeNull();
+    expect(verifiedZapOf(signedZapReceipt({ ...base, mutateDescription: () => "[1, 2]" }))).toBeNull();
+    const bare = finalizeEvent(
+      {
+        kind: 9735,
+        created_at: 1_000,
+        tags: [
+          ["p", ME],
+          ["e", NOTE],
+          ["bolt11", bolt11Of(21)],
+        ],
+        content: "",
+      },
+      generateSecretKey(),
+    );
+    expect(verifiedZapOf(bare)).toBeNull();
   });
 
-  it('壊れた JSON・配列は null / ""', () => {
-    expect(zapCommentOf([["description", "{not json"]])).toBe("");
+  it("別の投稿・別の人あての Zap リクエストを写した受領は使わない（使い回し）", () => {
+    const other = "d".repeat(64);
+    expect(verifiedZapOf(signedZapReceipt({ ...base, receiptNoteId: other }))).toBeNull();
+    expect(verifiedZapOf(signedZapReceipt({ ...base, receiptRecipient: other }))).toBeNull();
+    // プロフィールへの Zap のリクエストを、投稿への受領に写したもの
+    expect(verifiedZapOf(signedZapReceipt({ ...base, noteId: undefined, receiptNoteId: NOTE }))).toBeNull();
+    // プロフィールへの Zap そのものは通る
+    expect(verifiedZapOf(signedZapReceipt({ ...base, noteId: undefined }))?.sats).toBe(21);
+  });
+
+  it("額は bolt11 から読む。Zap リクエストに amount が無ければ bolt11 の額", () => {
+    const zap = verifiedZapOf(signedZapReceipt({ ...base, amountMsat: false, bolt11: "lnbc10u1pxxxxxx" }));
+    expect(zap?.sats).toBe(1_000);
+  });
+
+  it("署名つきの amount と bolt11 が食い違う受領は使わない（額だけ書き換えた使い回し）", () => {
+    // 本人は 21 sats の Zap に署名した。bolt11 に 100 万 sats を書いた受領
+    expect(verifiedZapOf(signedZapReceipt({ ...base, bolt11: "lnbc10m1pxxxxxx" }))).toBeNull();
+    // amount に何百桁もの数字（Number にすると Infinity）
+    const hugeAmount = finalizeEvent(
+      {
+        kind: 9734,
+        created_at: 1_000,
+        tags: [
+          ["p", ME],
+          ["e", NOTE],
+          ["amount", "9".repeat(400)],
+        ],
+        content: "",
+      },
+      aliceKey,
+    );
+    expect(
+      verifiedZapOf(signedZapReceipt({ ...base, mutateDescription: () => JSON.stringify(hugeAmount) })),
+    ).toBeNull();
+  });
+
+  it("bolt11 が無い・読めない・0・上限（21 億 sats）を超える受領は使わない", () => {
+    const free = { ...base, amountMsat: false as const };
+    expect(verifiedZapOf(signedZapReceipt({ ...free, bolt11: null }))).toBeNull();
+    expect(verifiedZapOf(signedZapReceipt({ ...free, bolt11: "not-an-invoice" }))).toBeNull();
+    expect(verifiedZapOf(signedZapReceipt({ ...free, bolt11: "lnbc1p1pxxxxxx" }))).toBeNull();
+    expect(verifiedZapOf(signedZapReceipt({ ...free, bolt11: `lnbc${"9".repeat(400)}1pxxxxxx` }))).toBeNull();
+    // 22 BTC = 22 億 sats
+    expect(verifiedZapOf(signedZapReceipt({ ...free, bolt11: "lnbc22000m1pxxxxxx" }))).toBeNull();
+    expect(MAX_ZAP_SATS).toBe(2_100_000_000);
+    expect(verifiedZapOf(signedZapReceipt({ ...free, bolt11: "lnbc21000m1pxxxxxx" }))?.sats).toBe(
+      MAX_ZAP_SATS,
+    );
+  });
+
+  it("同じ受領は 1 回だけ検証する（id ごとに結果を覚える）", () => {
+    const receipt = signedZapReceipt(base);
+    const first = verifiedZapOf(receipt);
+    // 2 回目は覚えた結果（同じオブジェクト）が返る
+    expect(verifiedZapOf({ ...receipt })).toBe(first);
+    const bad = signedZapReceipt({ ...base, taggedSender: celebrity });
+    expect(verifiedZapOf(bad)).toBeNull();
+    expect(verifiedZapOf(bad)).toBeNull();
+  });
+});
+
+describe("zapRequestOf", () => {
+  it("description の JSON（オブジェクト）をそのまま返す。署名は確かめない", () => {
+    expect(zapRequestOf([["description", JSON.stringify({ content: "ありがとう", tags: [] })]])).toEqual({
+      content: "ありがとう",
+      tags: [],
+    });
+  });
+
+  it("壊れた JSON・配列・description なしは null", () => {
     expect(zapRequestOf([["description", "{not json"]])).toBeNull();
     expect(zapRequestOf([["description", "[1, 2]"]])).toBeNull();
     expect(zapRequestOf([])).toBeNull();

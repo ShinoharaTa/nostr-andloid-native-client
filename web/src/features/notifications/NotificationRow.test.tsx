@@ -11,6 +11,7 @@ import { type EventDraft, publishEvent } from "../../nostr/publish";
 import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import actionStyles from "../actions/NoteActionButtons.module.css";
 import { useCompose } from "../compose/composeStore";
 import { sendYo, useYoSending } from "../yo/sendYo";
@@ -395,14 +396,7 @@ it("リポストは引用カードに対象の画像を出す（compact でな�
 it("Zap は送った人の名前と「⚡ 21」、マークは Zap", async () => {
   const target = myPost("Zap された投稿");
   const zapperKey = withProfile("zed");
-  const zapper = getPublicKey(zapperKey);
-  const request = JSON.stringify({ kind: 9734, pubkey: zapper, content: "", tags: [["amount", "21000"]] });
-  const receipt = signed(9735, generateSecretKey(), [
-    ["p", me],
-    ["P", zapper],
-    ["e", target.id],
-    ["description", request],
-  ]);
+  const receipt = signedZapReceipt({ senderKey: zapperKey, recipient: me, noteId: target.id, sats: 21 });
 
   renderRow(itemOf(receipt));
 

@@ -2,7 +2,7 @@ import type { EventTemplate, NostrEvent } from "nostr-tools/pure";
 import { create } from "zustand";
 import type { ColumnKind } from "../../lib/columns";
 import { quotePointerOf } from "../../lib/content/tags";
-import { zapSenderOf } from "../../lib/nip57";
+import { verifiedZapOf } from "../../lib/nip57";
 import type { Signer } from "../../nostr/signer";
 import { plainTextOf } from "../actions/noteLinks";
 
@@ -392,7 +392,8 @@ export function isNoteMuted(
 /** 通知がミュート対象か（ネイティブ MuteMatcher.muted(NotificationUi): 相手 = Zap は送った人） */
 export function isNotificationMuted(m: MuteMatcher, event: NostrEvent): boolean {
   if (m.isEmpty) return false;
-  const actor = event.kind === 9735 ? (zapSenderOf(event.tags) ?? event.pubkey) : event.pubkey;
+  // [#1128] 送った人は確かめた受領からだけ読む（確かめられない受領は通知に出ない。notificationModel.ts）
+  const actor = event.kind === 9735 ? (verifiedZapOf(event)?.sender ?? event.pubkey) : event.pubkey;
   return m.users.has(actor);
 }
 
