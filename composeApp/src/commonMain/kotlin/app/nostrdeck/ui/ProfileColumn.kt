@@ -86,7 +86,8 @@ fun ProfileColumn(
                     HorizontalDivider(color = DeckColors.Border)
                 }
             }
-            items(notes, key = { it.event.id }) { note ->
+            // [#1117] 投稿とリポストが並ぶので、key は repostId 込み（セルフリポストで元投稿と重複して落ちないように）。
+            items(notes, key = { noteRowKey(it) }) { note ->
                 NoteItem(
                     note, onClick = { onNoteClick(note) },
                     onReply = { onReply(note) }, onQuote = { onQuote(note) }, onAuthorClick = onAuthorClick,
