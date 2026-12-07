@@ -3,6 +3,7 @@ import * as nip44 from "nostr-tools/nip44";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createCipherSigner } from "../../test/cipherSigner";
+import { signedZapReceipt } from "../../test/zapReceipt";
 import {
   buildMuteListTemplate,
   clearMuteDecryptCacheForTest,
@@ -164,7 +165,13 @@ describe("判定（MuteMatcher）", () => {
     const m = matcherOf(entry("p", alice), entry("word", "spam"));
     expect(isNotificationMuted(m, note({ key: aliceKey, kind: 7, content: "+" }))).toBe(true);
     expect(isNotificationMuted(m, note({ kind: 1, content: "spam" }))).toBe(false);
-    expect(isNotificationMuted(m, note({ kind: 9735, tags: [["P", alice]] }))).toBe(true);
+    // Zap は、署名の通った Zap リクエストの送り主（受領の発行者ではない）
+    const zap = (senderKey: Uint8Array) =>
+      signedZapReceipt({ senderKey, recipient: BOB, noteId: "e".repeat(64) });
+    expect(isNotificationMuted(m, zap(aliceKey))).toBe(true);
+    expect(isNotificationMuted(m, zap(generateSecretKey()))).toBe(false);
+    // [#1128] P タグに書いただけの公開鍵は送り主として扱わない（確かめられない受領は通知にも出ない）
+    expect(isNotificationMuted(m, note({ kind: 9735, tags: [["P", alice]] }))).toBe(false);
   });
 
   it("ふぁぼ欄は対象の投稿で判定し、ストアに無い間は p / e タグで判定する", () => {
@@ -190,6 +197,51 @@ describe("判定（MuteMatcher）", () => {
     expect(muteVisibleFilter("NOTIFICATIONS", m, me)?.(reply)).toBe(false);
     expect(muteVisibleFilter("HASHTAG", m, me)?.(reply)).toBe(false);
     expect(muteVisibleFilter("GLOBAL", m, me)?.(note())).toBe(true);
+  });
+
+  it("[#1130] 通知: 返信・メンション・リポストは投稿の判定（語句・ハッシュタグ・スレッド）も通す。リアクションは相手だけ", () => {
+    const myThread = note({ key: meKey, content: "自分のスレッド" });
+    const m = matcherOf(entry("word", "spam"), entry("t", "nsfw"), entry("e", myThread.id));
+    const keep = muteVisibleFilter("NOTIFICATIONS", m, me, (id) =>
+      id === myThread.id ? myThread : undefined,
+    );
+    const toMe = ["p", me];
+    // メンション・返信の本文の語句、ハッシュタグ
+    expect(keep?.(note({ content: "これは SPAM です", tags: [toMe] }))).toBe(false);
+    expect(keep?.(note({ content: "やあ", tags: [["t", "NSFW"], toMe] }))).toBe(false);
+    expect(keep?.(note({ kind: 1111, content: "spam", tags: [toMe] }))).toBe(false);
+    // ミュートしたスレッドへの返信
+    expect(keep?.(note({ content: "やあ", tags: [["e", myThread.id, "", "root"], toMe] }))).toBe(false);
+    // ミュートしたスレッド（自分の投稿）のリポスト。元投稿が手元にあっても無くても
+    const repost = note({ kind: 6, tags: [["e", myThread.id], toMe] });
+    expect(keep?.(repost)).toBe(false);
+    expect(muteVisibleFilter("NOTIFICATIONS", m, me)?.(repost)).toBe(false);
+    // 当たらない返信はそのまま
+    expect(keep?.(note({ content: "やあ", tags: [toMe] }))).toBe(true);
+    // リアクション（kind:7）は相手の公開鍵だけ（本文の絵文字コードや e タグでは隠さない）
+    expect(keep?.(note({ kind: 7, content: ":spam:", tags: [["e", myThread.id], toMe] }))).toBe(true);
+  });
+
+  it("[#1130] 引用元（手元にあるとき）の語句・ハッシュタグ・スレッドでも、引用した投稿を隠す", () => {
+    const m = matcherOf(entry("word", "spam"), entry("t", "nsfw"));
+    const quoted = note({ content: "this is spam" });
+    const quoting = note({ content: "これ見て", tags: [["q", quoted.id]] });
+    expect(isNoteMuted(m, quoting, me, () => quoted)).toBe(true);
+    // 引用元が手元に無い間は分からない（引用カードの側で、届いてから隠す）
+    expect(isNoteMuted(m, quoting, me)).toBe(false);
+    const tagged = note({ content: "絵です", tags: [["t", "NSFW"]] });
+    expect(isNoteMuted(m, note({ tags: [["q", tagged.id]] }), me, () => tagged)).toBe(true);
+    // 引用をリポストしたもの
+    expect(
+      isNoteMuted(m, note({ kind: 6, tags: [["e", quoting.id]] }), me, (id) =>
+        id === quoting.id ? quoting : id === quoted.id ? quoted : undefined,
+      ),
+    ).toBe(true);
+    // 当たらない引用元・自分の投稿の引用はそのまま
+    const clean = note({ content: "hello" });
+    expect(isNoteMuted(m, note({ tags: [["q", clean.id]] }), me, () => clean)).toBe(false);
+    const mine = note({ key: meKey, content: "spam" });
+    expect(isNoteMuted(m, note({ tags: [["q", mine.id]] }), me, () => mine)).toBe(false);
   });
 });
 

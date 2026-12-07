@@ -702,6 +702,7 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="zap_comment">Comment (optional)</string>
     <string name="zap_to_fmt">To: %1$s</string>
     <string name="zap_invoice_failed">Couldn’t get an invoice. Check lud16 / relay settings.</string>
+    <string name="zap_invoice_amount_mismatch">The invoice amount differs from the amount you chose, so it was not paid.</string>
     <string name="zap_wallet_failed">Couldn’t open a Lightning wallet.</string>
     <string name="zap_copy_invoice">Copy invoice</string>
     <string name="zap_wallet_open_failed_fmt">Couldn’t open %1$s. Make sure it’s installed, or copy the invoice and paste it into your wallet.</string>
@@ -758,6 +759,7 @@ It will be removed from the list and reflected in the next published kind:10002.
     <string name="own_list_unreachable">Couldn't get your latest list from the relays, so nothing was changed. Check your connection and try again.</string>
     <string name="own_list_stale">This was updated on another device. The latest version is loaded — please try again.</string>
     <string name="dm_send_failed">Couldn't send the message</string>
+    <string name="signed_action_failed">Couldn't send. Check your signer (login) and try again.</string>
     <string name="dm_no_relays_warn">This person hasn't published DM relays, so the message may not reach them</string>
     <string name="dm_empty">No conversations yet</string>
     <string name="dm_tab_following">Following</string>

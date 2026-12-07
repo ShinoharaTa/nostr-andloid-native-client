@@ -130,7 +130,8 @@ internal fun ArticleCardBody(event: NostrEvent, boxModifier: Modifier) {
     Row(boxModifier) {
         if (image != null) {
             AsyncImage(
-                model = image,
+                // 記事の image タグは書いた人が決めた URL。ほかの画像と同じくプロキシを通す（端末から直接取りに行かない）
+                model = ImageProxy.proxied(image, width = 216),
                 contentDescription = null,
                 modifier = Modifier.size(72.dp).clip(RoundedCornerShape(DeckRadius.Md))
                     .background(DeckColors.Surface),

@@ -247,6 +247,8 @@ private fun EmbeddedNoteRef(id: String, relays: List<String>) {
     if (repo == null) return
     LaunchedEffect(id) { repo.requestEvent(id, relays) }
     val event = remember(id) { repo.eventByIdFlow(id) }.collectAsState(null).value
+        // [#1133] 復号済みの DM の行（kind:14。kind:4 の id は公開）は埋め込まない。
+        ?.takeUnless { app.nostrdeck.data.PrivateKinds.isPrivate(it.kind) }
     Box(Modifier.padding(vertical = DeckSpace.Xs)) {
         if (event == null) {
             Box(
@@ -262,6 +264,7 @@ private fun EmbeddedNoteRef(id: String, relays: List<String>) {
                 NoteUi(
                     event = event,
                     author = profile ?: Profile(pubkey = event.pubkey, name = event.pubkey.take(12), handle = ""),
+                    contentWarning = contentWarningOf(event.tags),   // [#1133] 注意書きつきはカードで本文を出さない
                 ),
             )
         }
@@ -286,7 +289,7 @@ private fun QuoteBlock(text: String) {
  * [#231] CMP 1.11 で非推奨の ClickableText を廃し、リンクは [LinkAnnotation.Clickable] を
  * 直接 [withLink] で埋め込む。タップは [onLink]（url 文字列を受け取る）へ委譲する。
  */
-private fun renderInline(
+internal fun renderInline(
     text: String,
     linkColor: androidx.compose.ui.graphics.Color,
     onLink: (String) -> Unit,
@@ -316,7 +319,10 @@ private fun renderInline(
         append(rest.substring(idx, m.range.first))
         val g = m.groupValues
         when {
-            g[1].isNotEmpty() -> appendLink(g[1], g[2])  // [text](url)
+            // [text](url)。[#1133] リンクにするのは http(s) と nostr: だけ。ほかのスキーム（lightning:・tel:・
+            // intent:・nostrsigner: など）は、行き先が見えないまま OS に渡さないよう、文字だけ出す。
+            g[1].isNotEmpty() ->
+                if (markdownLinkTarget(g[2]) == MarkdownLinkTarget.NONE) append(g[1]) else appendLink(g[1], g[2])
             g[3].isNotEmpty() -> { pushStyle(SpanStyle(fontWeight = DeckWeight.Name)); append(g[3]); pop() }
             g[4].isNotEmpty() -> { pushStyle(SpanStyle(fontStyle = FontStyle.Italic)); append(g[4]); pop() }
             g[5].isNotEmpty() -> {
@@ -369,7 +375,8 @@ private fun InlineText(
                 // [#791] kind・リレーヒントも渡す。未取得分の取得（ヒント込み）と開き先の判定は onEventLink 側で行う。
                 eventLinkOf(bech)?.let { link -> nav?.onEventLink?.invoke(link) }
             }
-        } else {
+        } else if (markdownLinkTarget(url) == MarkdownLinkTarget.WEB) {
+            // [#1133] 外部へ開くのは http(s) だけ（リンクを作る側でも弾いているが、開く直前でも確かめる）。
             runCatching { uriHandler.openUri(url) }
         }
     }

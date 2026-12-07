@@ -30,10 +30,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import app.nostrdeck.crypto.Nip19
@@ -131,6 +133,10 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
                 val messages = if (repo != null)
                     remember(selected.pubkey) { repo.dmMessagesFlow(selected.pubkey) }.collectAsState(emptyList()).value
                 else SampleData.dmMessages(selected.pubkey)
+                // [#1139] 2 ペイン表示では、相手を切り替えても同じ位置の ChannelRoomColumn が使い回される。入力中の文・添付・
+                // 「返信中」の対象・スクロール位置が次の相手にそのまま出て、返信先を残して送ると別の会話の発言への返信になった。
+                // 相手ごとに作り直す（key の中は字下げしていない）。
+                key(selected.pubkey) {
                 ChannelRoomColumn(
                     spec = ColumnSpec(
                         id = "dm_${selected.pubkey}", title = selected.name, subtitle = selected.handle,
@@ -144,17 +150,21 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
                     // 失敗しても入力欄がクリアされ自分のバブルも出て、送れたように見えていた。
                     // （例外を投げっぱなしにすると appScope 直下の未捕捉例外で落ちるので握るのは維持）
                     // [#612] 返信元を渡す（以前は捨てていて、送った kind:14 に返信の #e が付かなかった）。
+                    // [#1117] 送れたかどうかを入力欄へ返す（FAILED なら入力欄が文と返信先を戻す。以前は失敗しても
+                    // 文が消えたままだった）。結果の知らせは画面のスコープで待つ（会話を切り替えても知らせる）。
                     onSend = if (repo != null) ({ text, replyingTo ->
-                        scope.launch {
-                            val peer = selected.pubkey
+                        val peer = selected.pubkey
+                        scope.async {
                             when (repo.sendDm(peer, text, replyingTo?.event)) {
-                                EventRepository.DmSendResult.SENT -> Unit
-                                EventRepository.DmSendResult.SENT_NO_PEER_RELAYS ->
+                                EventRepository.DmSendResult.SENT -> true
+                                EventRepository.DmSendResult.SENT_NO_PEER_RELAYS -> {
                                     if (warnedNoRelays.add(peer)) toast(noRelaysMsg)
-                                EventRepository.DmSendResult.PENDING -> toast(unconfirmedMsg)   // [#423]
-                                EventRepository.DmSendResult.FAILED -> toast(sendFailedMsg)
+                                    true
+                                }
+                                EventRepository.DmSendResult.PENDING -> { toast(unconfirmedMsg); true }   // [#423]
+                                EventRepository.DmSendResult.FAILED -> { toast(sendFailedMsg); false }
                             }
-                        }
+                        }.await()
                     }) else null,
                     // Compact は ← 戻る（一覧へ）、Expanded は ✕ 選択解除。
                     onClose = if (isCompact) null else ({ state.dmThread = null }),
@@ -166,6 +176,7 @@ fun DmScreen(state: DeckState, isCompact: Boolean) {
                     onOpenProfile = { pk -> state.openProfile(pk) },   // [#1004] 発言のアイコン・名前からも
                     titleClickLabel = stringResource(Res.string.open_profile),
                 )
+                }
             }
         },
     )

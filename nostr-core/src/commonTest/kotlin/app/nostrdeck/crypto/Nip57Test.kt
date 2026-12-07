@@ -24,6 +24,40 @@ class Nip57Test {
     }
 
     @Test
+    fun bolt11_msats_reads_the_exact_amount_for_payment_checks() {
+        // BOLT11 仕様例
+        assertEquals(250_000_000L, Nip57.bolt11Msats("lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypq"))
+        assertEquals(2_000_000_000L, Nip57.bolt11Msats("lnbc20m1pvjluezpp5qqqsyqcyq5rqwzqf"))
+        assertEquals(21_000L, Nip57.bolt11Msats("lnbc210n1pxxxxxx"))
+        // pico は 0.1 msat 単位。10 で割り切れるものだけ（仕様: p の最後の桁は 0）
+        assertEquals(967_878_534L, Nip57.bolt11Msats("lnbc9678785340p1pxxxxxx"))
+        assertEquals(null, Nip57.bolt11Msats("lnbc9678785341p1pxxxxxx"))
+        // 乗数なしは BTC 単位
+        assertEquals(100_000_000_000L, Nip57.bolt11Msats("lnbc11pxxxxxx"))
+        // testnet / signet / regtest、大文字、lightning: 付きも読む
+        assertEquals(21_000L, Nip57.bolt11Msats("lntb210n1pxxxxxx"))
+        assertEquals(21_000L, Nip57.bolt11Msats("lntbs210n1pxxxxxx"))
+        assertEquals(21_000L, Nip57.bolt11Msats("lnbcrt210n1pxxxxxx"))
+        assertEquals(21_000L, Nip57.bolt11Msats("LNBC210N1PXXXXXX"))
+        assertEquals(21_000L, Nip57.bolt11Msats("lightning:lnbc210n1pxxxxxx"))
+    }
+
+    @Test
+    fun bolt11_msats_is_null_when_the_amount_cannot_be_trusted() {
+        // 金額の無い請求書: `lnbc` のあとの 1 は区切り。先頭の数字を拾って「1p」と読んではいけない
+        assertEquals(null, Nip57.bolt11Msats("lnbc1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypq"))
+        assertEquals(null, Nip57.bolt11Msats("lnbc1"))
+        assertEquals(null, Nip57.bolt11Msats(""))
+        assertEquals(null, Nip57.bolt11Msats("not-an-invoice"))
+        assertEquals(null, Nip57.bolt11Msats("lnbc0n1pxxxxxx"))
+        // 知らない乗数・通貨、桁あふれ
+        assertEquals(null, Nip57.bolt11Msats("lnbc210x1pxxxxxx"))
+        assertEquals(null, Nip57.bolt11Msats("lnxx210n1pxxxxxx"))
+        assertEquals(null, Nip57.bolt11Msats("lnbc99999999999999999991pxxxxxx"))
+        assertEquals(null, Nip57.bolt11Msats("lnbc9223372036854775807m1pxxxxxx"))
+    }
+
+    @Test
     fun bolt11_invalid_returns_zero() {
         assertEquals(0L, Nip57.bolt11Sats(""))
         assertEquals(0L, Nip57.bolt11Sats("not-an-invoice"))

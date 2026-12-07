@@ -1,10 +1,11 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, throwError } from "rxjs";
+import { Observable, throwError } from "rxjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { INDEXER_RELAYS } from "../../lib/columnRequest";
 import { requestOnce, resetRelays } from "../../nostr/pool";
 import { PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
+import { allAnswered } from "../../test/requestOnce";
 import {
   buildProfileContent,
   changedFields,
@@ -329,7 +330,7 @@ describe("publishProfile（#478 の規則）", () => {
   });
 
   it("応答はあったが kind:0 が無く、編集開始時も無ければ入力した項目だけで発行する", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
 
     await publishProfile(me, { name: "Bob", about: "hi", website: "" }, null);
 
@@ -339,7 +340,7 @@ describe("publishProfile（#478 の規則）", () => {
   });
 
   it("署名に失敗したら同じ reason の ProfileEditError", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     vi.mocked(publishEvent).mockRejectedValueOnce(new PublishError("sign-failed"));
 
     const error = await publishProfile(me, { name: "Bob" }, null).catch((e: unknown) => e);

@@ -120,8 +120,13 @@ export function displayRelayUrl(url: string): string {
  * インデクサと自分のリレーへ取りに行き（最大 10 秒）、届いた分で決める。
  * 購読をやめると、待機中の kind:10002 の取得も追加の REQ も CLOSE する。
  * 戻り値は追加の REQ のリレーごとの受信と EOSE（カラムの取得範囲にも数える。#955）。
+ * received は追加の REQ の受信記録の持ち越し（#1114。pool.ts の subscribeProgress と同じ）。
  */
-export function authorOutbox$(authors: readonly string[], filters: Filter[]): Observable<RelayProgress> {
+export function authorOutbox$(
+  authors: readonly string[],
+  filters: Filter[],
+  received?: Map<string, number>,
+): Observable<RelayProgress> {
   return defer(() => {
     if (authors.length === 0 || authors.length > OUTBOX_MAX_AUTHORS) return EMPTY;
     const needs = authors.filter((a) => writeRelaysOf(a).length === 0);
@@ -140,7 +145,8 @@ export function authorOutbox$(authors: readonly string[], filters: Filter[]): Ob
     const outbox$ = defer(() => {
       const own = new Set(readRelays().map((url) => normalizeURL(url)));
       const targets = [...new Set(authors.flatMap(writeRelaysOf))].filter((url) => !own.has(url));
-      return targets.length === 0 ? EMPTY : subscribeProgress(targets, filters);
+      if (targets.length === 0) return EMPTY;
+      return received ? subscribeProgress(targets, filters, received) : subscribeProgress(targets, filters);
     });
     return concat(relayList$, outbox$);
   });
@@ -153,13 +159,14 @@ export function authorOutbox$(authors: readonly string[], filters: Filter[]): Ob
  * ログインしたら、まずこのアカウントのリレー表を読み込み（無ければ nostrism.relays から引き継ぐ・既定で作る）、
  * インデクサと既定リレーへ 1 度取りに行って、手元の最新版（DB から戻した分・後から届いた分・設定で発行した分）
  * を反映する。取れなければ今の表のまま。#585: NIP-65 は手動追加より常に優先する（nostrism.relays があっても無視しない）。
+ * [#1110] 新しい版に無い NIP-65 の行は外し、反映済みの版より古い版は無視する（applyOwnRelayList）。
  */
 export function followOwnRelayList(me: string): Subscription {
   loadRelayTable(me);
   const subscription = new Subscription();
   subscription.add(
     eventStore.timeline({ kinds: [10002], authors: [me] }).subscribe(([latest]) => {
-      if (latest) applyOwnRelayList(me, relayPrefsFromEvent(latest));
+      if (latest) applyOwnRelayList(me, relayPrefsFromEvent(latest), latest.created_at);
     }),
   );
   subscription.add(

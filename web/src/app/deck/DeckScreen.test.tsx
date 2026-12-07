@@ -21,15 +21,23 @@ function mockReducedMotion(reduce: boolean) {
       : original(query)) as typeof window.matchMedia;
 }
 
-const { mounts } = vi.hoisted(() => ({ mounts: new Map<string, number>() }));
+const { mounts, everLive } = vi.hoisted(() => ({
+  mounts: new Map<string, number>(),
+  /** [#1114] 一度でも「購読を動かしてよい」で描かれたカラム */
+  everLive: new Set<string>(),
+}));
 
 // カラムの中身（購読・仮想リスト）は描かず、マウント回数だけ数える
 vi.mock("../../features/deck/DeckColumn", async () => {
   const { useState } = await import("react");
+  const { useColumnLive } = await import("../../features/deck/columnLive");
   return {
     DeckColumn({ spec, showHeader }: { spec: ColumnSpec; showHeader: boolean }) {
       useState(() => mounts.set(spec.id, (mounts.get(spec.id) ?? 0) + 1));
-      return <div data-testid={`col-${spec.id}`} data-header={String(showHeader)} />;
+      // [#1114] 購読を動かしてよいか（DeckScreen が ColumnLive で渡す）
+      const live = useColumnLive();
+      if (live) everLive.add(spec.id);
+      return <div data-testid={`col-${spec.id}`} data-header={String(showHeader)} data-live={String(live)} />;
     },
     ColumnMenu: () => <button type="button">カラムメニュー</button>,
   };
@@ -39,6 +47,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   mounts.clear();
+  everLive.clear();
   useDeck.setState({
     columns: structuredClone([...DEFAULT_COLUMNS]),
     widths: {},
@@ -193,6 +202,66 @@ describe("compact", () => {
       expect(strip().scrollLeft).toBe(800);
       expect(useDeck.getState().jumpTarget).toBeNull();
     });
+  });
+});
+
+describe("[#1114] 1 カラム表示では、表示中のカラムとその両隣だけ購読を動かす", () => {
+  const five = ["c_following", "c_hashtag", "c_notif", "c_4", "c_5"];
+  const liveOf = () => five.map((id) => screen.getByTestId(`col-${id}`).getAttribute("data-live"));
+
+  beforeEach(() => {
+    const [following, hashtag, notif] = structuredClone([...DEFAULT_COLUMNS]);
+    useDeck.setState({
+      columns: [
+        following,
+        hashtag,
+        notif,
+        { ...structuredClone(hashtag), id: "c_4", title: "四" },
+        { ...structuredClone(hashtag), id: "c_5", title: "五" },
+      ],
+    });
+  });
+
+  it("compact: スワイプで表示中のカラムが変わると、動かすカラムも変わる（離れたカラムも描いたまま）", () => {
+    mockViewport(400, { hover: false });
+    render(<DeckScreen />);
+    setBox(strip(), { clientWidth: 400 });
+    arriveAtHome(strip());
+    // ホーム（先頭）を表示中: 先頭と右隣だけ
+    expect(liveOf()).toEqual(["true", "true", "false", "false", "false"]);
+
+    scrollTo(strip(), 800);
+    expect(liveOf()).toEqual(["false", "true", "true", "true", "false"]);
+
+    scrollTo(strip(), 1600);
+    expect(liveOf()).toEqual(["false", "false", "false", "true", "true"]);
+    // 離れたカラムは作り直さない（スクロール位置を保つ）
+    for (const id of five) expect(mounts.get(id)).toBe(1);
+  });
+
+  it("compact: タブで離れたカラムへ飛ぶと、着く前からそのカラムと両隣を動かす", () => {
+    mockViewport(400, { hover: false });
+    render(<DeckScreen />);
+    setBox(strip(), { clientWidth: 400 });
+    arriveAtHome(strip());
+
+    fireEvent.click(screen.getByRole("button", { name: "五" }));
+    expect(liveOf()).toEqual(["false", "false", "false", "true", "true"]);
+  });
+
+  it("compact: 開いた直後から、これから寄せるホームの近くだけを動かす（前に見ていたカラムの近くは張らない）", () => {
+    mockViewport(400, { hover: false });
+    // 検索や設定から戻ったとき: 前に見ていたカラムが残っている
+    useDeck.setState({ visibleColumnId: "c_5" });
+    render(<DeckScreen />);
+    expect(liveOf()).toEqual(["true", "true", "false", "false", "false"]);
+    expect([...everLive].sort()).toEqual(["c_following", "c_hashtag"]);
+  });
+
+  it("expanded: 今までどおり全カラムを動かす", () => {
+    mockViewport(1400);
+    render(<DeckScreen />);
+    expect(liveOf()).toEqual(["true", "true", "true", "true", "true"]);
   });
 });
 

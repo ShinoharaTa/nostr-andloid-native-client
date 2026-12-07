@@ -1,12 +1,13 @@
 import { act, renderHook } from "@testing-library/react";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, Subject, throwError } from "rxjs";
+import { Observable, Subject, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OWN_REPLACEABLE_REFETCH_MS } from "../../nostr/ownReplaceable";
 import { requestOnce, subscribe } from "../../nostr/pool";
 import { type EventDraft, PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
 import { useSession } from "../../signer/session";
+import { allAnswered } from "../../test/requestOnce";
 import {
   OwnListError,
   startOwnLists,
@@ -63,14 +64,14 @@ function eidList(
 
 /** 取り直しで latest が届く（リレーは応答する） */
 function refetchReturns(latest: NostrEvent | null) {
-  vi.mocked(requestOnce).mockImplementation(() =>
+  vi.mocked(requestOnce).mockImplementation((...args) =>
     latest
       ? new Observable<NostrEvent>((subscriber) => {
           addVerified(latest, "wss://relay.example");
           subscriber.next(latest);
           subscriber.complete();
         })
-      : EMPTY,
+      : allAnswered(...args),
   );
 }
 
@@ -93,6 +94,7 @@ describe("トグル（データ保護。#478）", () => {
       expect.any(Array),
       [{ kinds: [10003], authors: [me], limit: 1 }],
       OWN_REPLACEABLE_REFETCH_MS,
+      expect.any(Function),
     );
   });
 

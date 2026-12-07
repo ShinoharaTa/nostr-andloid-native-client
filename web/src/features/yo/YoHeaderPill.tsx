@@ -10,6 +10,9 @@ import styles from "./Yo.module.css";
 import { YO_WORD } from "./yoModel";
 import { useYoStyle } from "./yoStyle";
 
+/** 手元（EventStore）のイベント（通知の一覧と同じく、リアクションの対象の作者を確かめるのに使う #1135） */
+const storedEvent = (id: string) => eventStore.getEvent(id);
+
 /**
  * [#1025] 通知の見出しに出す「Yo! 件数」（ネイティブ YoUi.kt YoHeaderPill。まだ返していない Yo の相手の数）。
  * Yo の表示が「紫」のときだけ出す。0 件なら出さない。events = その通知カラム（通知画面）の購読のイベント。
@@ -29,7 +32,7 @@ function YoHeaderCount({ events, columnId }: { events: NostrEvent[]; columnId: s
   const sentAt = useYoSending((s) => s.sentAt);
   const { apply: followingOnly } = useFollowingOnlyFilter(columnId);
   const count = useMemo(() => {
-    const items = notificationsFrom(events, me, { myReactions: myReactions ?? [] });
+    const items = notificationsFrom(events, me, { myReactions: myReactions ?? [], targetOf: storedEvent });
     return unrepliedYoCount(followingOnly ? followingOnly(items) : items, sentAt);
   }, [events, me, myReactions, sentAt, followingOnly]);
   if (count === 0) return null;

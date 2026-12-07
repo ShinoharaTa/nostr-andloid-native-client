@@ -340,6 +340,39 @@ it("遡りの返事のあとも下限より浅いリレーにだけ、続けて�
   expect(result.current.loadingOlder).toBe(false);
 });
 
+it("リレーを指定したグローバル: 指定したリレーから届いた投稿だけを出し、あとから指定リレーからも届いたら出す（#1092）", () => {
+  vi.useFakeTimers();
+  const spec = buildColumn("GLOBAL", { relays: ["wss://yabu.me"] }, new Set(), 1);
+  if (!spec) throw new Error("buildColumn returned null");
+  const { result } = renderHook(() => useColumnFeed(spec));
+  expect(lastPaged().relays).toEqual(["wss://yabu.me"]);
+
+  const key = generateSecretKey();
+  const fromColumnRelay = signed(1, key, [], "指定リレーの投稿", 1_700_000_300);
+  const fromReadRelay = signed(1, key, [], "フォロー中カラムが読むリレーから受け取った投稿", 1_700_000_200);
+  const later = signed(1, key, [], "先に読むリレーから届き、あとで指定リレーからも届く投稿", 1_700_000_100);
+  act(() => {
+    eventStore.add(fromColumnRelay, "wss://yabu.me/");
+    eventStore.add(fromReadRelay, "wss://relay.example/");
+    eventStore.add(later, "wss://relay.example/");
+  });
+  expect(result.current.events.map((e) => e.id)).toEqual([fromColumnRelay.id]);
+
+  // 同じ投稿が指定リレーからも届く（リレーは別のオブジェクトで渡してくる）。投稿は増えないが、届いたリレーが増える
+  act(() => {
+    eventStore.add({ ...later }, "wss://yabu.me/");
+    vi.advanceTimersByTime(200);
+  });
+  expect(result.current.events.map((e) => e.id)).toEqual([fromColumnRelay.id, later.id]);
+
+  // 指定していないリレーから重ねて届いても出さない
+  act(() => {
+    eventStore.add({ ...fromReadRelay }, "wss://other.example/");
+    vi.advanceTimersByTime(200);
+  });
+  expect(result.current.events.map((e) => e.id)).toEqual([fromColumnRelay.id, later.id]);
+});
+
 it("refresh: 前の購読をやめて REQ を張り直す", () => {
   const { result } = renderHook(() => useColumnFeed(HASHTAG));
   const before = lastPaged().progress;
@@ -422,13 +455,18 @@ it("ミュート: 対象を除き（自分の投稿は除かない）、カラ�
   expect(result.current.events).toEqual([shown, mine]);
 });
 
-it("ミュート: 通知は相手で判定する（本文のワードでは隠さない）", () => {
+it("ミュート: 通知は相手で判定し、返信・メンションは本文のワードでも隠す。リアクションは相手だけ（#1130）", () => {
   const mutedKey = generateSecretKey();
   const fromMuted = signed(1, mutedKey, [["p", me]], "hello", 2_000);
   const withWord = signed(1, generateSecretKey(), [["p", me]], "spam reply", 1_000);
+  const clean = signed(1, generateSecretKey(), [["p", me]], "ふつうの返信", 900);
+  // リアクションは本体が投稿ではないので、絵文字コードがワードに当たっても相手だけで判定する
+  const reaction = signed(7, generateSecretKey(), [["p", me]], ":spam:", 800);
   act(() => {
     eventStore.add(fromMuted);
     eventStore.add(withWord);
+    eventStore.add(clean);
+    eventStore.add(reaction);
     setMuteList({
       ...EMPTY_MUTE_LIST,
       entries: [
@@ -439,7 +477,7 @@ it("ミュート: 通知は相手で判定する（本文のワードでは隠�
   });
 
   const { result } = renderHook(() => useColumnFeed(NOTIFICATIONS));
-  expect(result.current.events).toEqual([withWord]);
+  expect(result.current.events).toEqual([clean, reaction]);
 });
 
 /** 行の中身（投稿・通知は通知の種別と相手・自分のリアクションは id） */
@@ -537,6 +575,49 @@ it("フォロー中: 自分への反応・自分のリアクション・未読 D
   }
 });
 
+it("フォロー中に混ぜる通知: ミュートした語句を含む返信・ミュートしたスレッドへの返信は混ぜない。「ミュートを表示」中は出す（#1130）", () => {
+  const myPost = signed(1, meKey, [], "自分の投稿", 1_000);
+  const mutedThread = signed(1, meKey, [], "ミュートしたスレッド", 900);
+  const toMe = [
+    ["e", myPost.id],
+    ["p", me],
+  ];
+  const withWord = signed(1, generateSecretKey(), toMe, "これは SPAM です", 1_400);
+  const toThread = signed(
+    1,
+    generateSecretKey(),
+    [
+      ["e", mutedThread.id, "", "root"],
+      ["p", me],
+    ],
+    "スレッドへの返信",
+    1_300,
+  );
+  const clean = signed(1, generateSecretKey(), toMe, "ふつうの返信", 1_200);
+  act(() => {
+    for (const e of [signed(3, meKey, []), myPost, mutedThread, withWord, toThread, clean]) eventStore.add(e);
+    setMuteList({
+      ...EMPTY_MUTE_LIST,
+      entries: [
+        { category: "word", value: "spam", isPublic: false, isPrivate: true },
+        { category: "e", value: mutedThread.id, isPublic: false, isPrivate: true },
+      ],
+    });
+  });
+
+  const { result } = renderHook(() => useColumnFeed(FOLLOWING));
+  const notices = () => describeRows(result.current.rows)?.filter((row) => row.startsWith("reply:"));
+  expect(notices()).toEqual([`reply:${clean.pubkey}`]);
+
+  act(() => useDeck.getState().setRevealMuted(FOLLOWING.id, true));
+  expect(notices()).toEqual([
+    `reply:${withWord.pubkey}`,
+    `reply:${toThread.pubkey}`,
+    `reply:${clean.pubkey}`,
+  ]);
+  act(() => useDeck.getState().setRevealMuted(FOLLOWING.id, false));
+});
+
 it("フォロー中の loadOlder: 投稿はリレーの境界から、通知・自分のリアクションは下限を until にして取る（#522 #955）", () => {
   const followKey = generateSecretKey();
   const follow = getPublicKey(followKey);
@@ -593,4 +674,188 @@ it("フォロー中: 混ぜた通知も、下限より古いものは出さな�
 it("フォロー中以外のカラムは混ぜた行を持たない", () => {
   const { result } = renderHook(() => useColumnFeed(HASHTAG));
   expect(result.current.rows).toBeNull();
+});
+
+it("[#1115] 張り直しで limit を超える分が届いたら、穴より古い投稿を隠し、置き直した境界から遡る", () => {
+  const tag = `resend${Date.now()}`;
+  const spec: ColumnSpec = { ...HASHTAG, id: "c_resend", filter: { ...HASHTAG.filter, hashtags: [tag] } };
+  const key = generateSecretKey();
+  act(() => {
+    eventStore.add(signed(1, key, [["t", tag]], "張り直しの後", 9_000));
+    eventStore.add(signed(1, key, [["t", tag]], "張り直しの前", 2_000));
+  });
+  const { result } = renderHook(() => useColumnFeed(spec));
+  const progress = lastPaged().progress;
+  // 最初の取得: 1_000 まで取れた
+  act(() => {
+    progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(progress, "wss://a/", [2_000, 1_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["張り直しの後", "張り直しの前"]);
+
+  // 再接続で張り直し: 最新 100 件は 8_000 まで（2_000 〜 8_000 の間が届いていない）
+  act(() => {
+    progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(progress, "wss://a/", [9_000, 8_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["張り直しの後"]);
+
+  // 遡りは置き直した境界（8_000）から。間が埋まったら、古い投稿もまた出る
+  act(() => result.current.loadOlder());
+  expect(olderRequest(0).filters).toEqual([{ kinds: [1], "#t": [tag], limit: 100, until: 8_000 }]);
+  act(() => {
+    olderRequest(0).reply.next(1_500);
+    olderRequest(0).reply.next("EOSE");
+    olderRequest(0).reply.complete();
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["張り直しの後", "張り直しの前"]);
+});
+
+it("[#1114] live = false の間は REQ を張らず、true に戻ったら同じ受信記録を渡して張り直す（取得範囲は残す）", () => {
+  const tag = `live${Date.now()}`;
+  const spec: ColumnSpec = { ...HASHTAG, id: "c_live", filter: { ...HASHTAG.filter, hashtags: [tag] } };
+  const key = generateSecretKey();
+  act(() => {
+    eventStore.add(signed(1, key, [["t", tag]], "new", 2_000));
+    eventStore.add(signed(1, key, [["t", tag]], "old", 1_000));
+  });
+
+  // 離れたカラムとして始まる: 張らない・読み込み中にしない・手元の投稿は出す
+  const { result, rerender } = renderHook(({ live }) => useColumnFeed(spec, { live }), {
+    initialProps: { live: false },
+  });
+  expect(vi.mocked(subscribeProgress)).not.toHaveBeenCalled();
+  expect(result.current.loading).toBe(false);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new", "old"]);
+
+  // 近づいた: 張る（受信記録の入れ物を渡す）
+  rerender({ live: true });
+  expect(vi.mocked(subscribeProgress)).toHaveBeenCalledTimes(1);
+  const firstCall = vi.mocked(subscribeProgress).mock.calls[0];
+  expect(firstCall.slice(0, 2)).toEqual([RELAYS, [{ kinds: [1], "#t": [tag], limit: 100 }]]);
+  const received = firstCall[2];
+  expect(received).toBeInstanceOf(Map);
+  expect(result.current.loading).toBe(true);
+  const first = lastPaged().progress;
+  // 2_000 まで取れた（聞いた件数ぶん届いたので、まだ先がある）→ それより古い手元の投稿は出さない
+  act(() => arrive(first, "wss://a/", [2_000]));
+  expect(result.current.loading).toBe(false);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new"]);
+
+  // 離れた: 購読をやめる。下限（取得範囲）と表示はそのまま
+  rerender({ live: false });
+  expect(first.observed).toBe(false);
+  expect(result.current.loading).toBe(false);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new"]);
+
+  // また近づいた: 同じ受信記録で張り直す（since 差分になる）。下限は数え直さない
+  rerender({ live: true });
+  expect(vi.mocked(subscribeProgress)).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(subscribeProgress).mock.calls[1][2]).toBe(received);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new"]);
+
+  // refresh() は全量を取り直すので、受信記録を捨てる
+  act(() => result.current.refresh());
+  expect(vi.mocked(subscribeProgress)).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(subscribeProgress).mock.calls[2][2]).toBeInstanceOf(Map);
+  expect(vi.mocked(subscribeProgress).mock.calls[2][2]).not.toBe(received);
+});
+
+it("[#1114] live を渡さないカラム（デッキの外）は、今までどおり受信記録を渡さない", () => {
+  renderHook(() => useColumnFeed(HASHTAG));
+  expect(vi.mocked(subscribeProgress).mock.calls[0]).toHaveLength(2);
+});
+
+it("[#1114] フォロー中: フォローが 500 人を超えたら 500 人ずつの別の REQ にし、遡りも REQ ごとの境界から聞く", () => {
+  const follows = Array.from({ length: 700 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+  act(() => {
+    eventStore.add(
+      signed(
+        3,
+        meKey,
+        follows.map((p) => ["p", p]),
+      ),
+    );
+  });
+  const { result } = renderHook(() => useColumnFeed(FOLLOWING));
+
+  // authors = フォロー 700 人 + 自分 = 701 人 → 500 人と 201 人の 2 つの REQ（混ぜる通知・自分のリアクションは今までどおり 1 つ）
+  const calls = vi.mocked(subscribeProgress).mock.calls;
+  const authors = [...follows, me];
+  expect(calls.map((c) => c[1])).toEqual([
+    [{ kinds: [1, 6, 16, 5, 1111, 42], authors: authors.slice(0, 500), limit: 100 }],
+    [{ kinds: [1, 6, 16, 5, 1111, 42], authors: authors.slice(500), limit: 100 }],
+  ]);
+  expect(vi.mocked(subscribeTo)).toHaveBeenCalledTimes(1);
+  const [first, second] = vi
+    .mocked(subscribeProgress)
+    .mock.results.map((r) => r.value as Subject<RelayProgress>);
+
+  // 同じリレーでも REQ ごとに取れた幅が違う: 1 つ目は 3_000 まで、2 つ目は 1_000 まで → 下限は 3_000
+  act(() => arrive(first, "wss://a/", [5_000, 3_000]));
+  act(() => arrive(second, "wss://a/", [4_000, 1_000]));
+  act(() => {
+    eventStore.add(signed(1, meKey, [], "下限より新しい", 3_500));
+    eventStore.add(signed(1, meKey, [], "下限より古い", 2_000));
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["下限より新しい"]);
+
+  // 遡り: 下限で止まっている 1 つ目の REQ を、その境界から同じ authors で聞く
+  vi.spyOn(Date, "now").mockReturnValue(3_100_000);
+  act(() => result.current.loadOlder());
+  vi.mocked(Date.now).mockRestore();
+  const asked = vi.mocked(requestFrom).mock.calls.map((c) => ({ relay: c[0], filters: c[1] }));
+  expect(asked).toContainEqual({
+    relay: "wss://a/",
+    filters: [{ kinds: [1, 6, 16, 5, 1111, 42], authors: authors.slice(0, 500), limit: 100, until: 3_000 }],
+  });
+  for (const a of asked) expect(a.filters[0].authors?.length).toBeLessThanOrEqual(500);
+});
+
+it("[#1114] ステータス: フォローが 500 人を超えたら 500 人ずつの別の REQ にする", () => {
+  const follows = Array.from({ length: 1_000 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+  act(() => {
+    eventStore.add(
+      signed(
+        3,
+        meKey,
+        follows.map((p) => ["p", p]),
+      ),
+    );
+  });
+  const status: ColumnSpec = { ...HASHTAG, id: "c_status_many", kind: "STATUS" };
+  renderHook(() => useColumnFeed(status));
+
+  const sizes = vi.mocked(subscribeTo).mock.calls.map((c) => c[1].map((f) => f.authors?.length));
+  expect(sizes).toEqual([[500], [500], [1]]);
+  expect(vi.mocked(subscribeProgress)).not.toHaveBeenCalled();
+});
+
+it("[#1114][#1115] 止めていたカラムを動かし直したとき、差分が limit に達していたら境界を置き直す", () => {
+  const tag = `livegap${Date.now()}`;
+  const spec: ColumnSpec = { ...HASHTAG, id: "c_live_gap", filter: { ...HASHTAG.filter, hashtags: [tag] } };
+  const key = generateSecretKey();
+  act(() => {
+    eventStore.add(signed(1, key, [["t", tag]], "戻った後", 9_000));
+    eventStore.add(signed(1, key, [["t", tag]], "離れる前", 2_000));
+  });
+  const { result, rerender } = renderHook(({ live }) => useColumnFeed(spec, { live }), {
+    initialProps: { live: true },
+  });
+  act(() => {
+    lastPaged().progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(lastPaged().progress, "wss://a/", [2_000, 1_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["戻った後", "離れる前"]);
+
+  // 離れて、戻る: 張り直した REQ に最新 100 件（8_000 まで）が届いた。2_000 〜 8_000 の間が抜けている
+  rerender({ live: false });
+  rerender({ live: true });
+  act(() => {
+    lastPaged().progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(lastPaged().progress, "wss://a/", [9_000, 8_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["戻った後"]);
+  act(() => result.current.loadOlder());
+  expect(olderRequest(0).filters).toEqual([{ kinds: [1], "#t": [tag], limit: 100, until: 8_000 }]);
 });

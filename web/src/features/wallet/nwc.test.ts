@@ -87,6 +87,11 @@ describe("parseNwcUri", () => {
   });
 });
 
+/** リレーから届いた形にする（finalizeEvent が付ける「検証済み」の印を持たない、JSON から読んだだけのイベント） */
+function fromWire(event: NostrEvent): NostrEvent {
+  return JSON.parse(JSON.stringify(event)) as NostrEvent;
+}
+
 /** フェイクウォレット: kind:23194 を復号して {method,params} を読み、応答を組み立てて返す */
 function fakeWallet(
   walletSecret: Uint8Array,
@@ -170,6 +175,85 @@ describe("NwcClient", () => {
     expect(error).toBeInstanceOf(NwcError);
     expect(error).toMatchObject({ reason: "wallet-error" });
     expect((error as Error).message).toContain("NOT_IMPLEMENTED");
+  });
+
+  it("ウォレットが署名した応答だけを受け取る。頼んだメソッドの応答でなければ受け取らない", async () => {
+    const relay = new FakeRelay();
+    setNwcRelayFactoryForTest(() => relay);
+    const walletSecret = generateSecretKey();
+    const walletPubkey = getPublicKey(walletSecret);
+    const client = new NwcClient({
+      walletPubkey,
+      relayUrl: RELAY_URL,
+      secretHex: "44".repeat(32),
+      lud16: null,
+    });
+    client.start();
+
+    const paying = client.payInvoice("lnbc-test-invoice");
+    let settled = false;
+    void paying.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await vi.waitFor(() => expect(relay.published.some((e) => e.kind === 23194)).toBe(true));
+    const request = relay.published.find((e) => e.kind === 23194) as NostrEvent;
+    const reply = (body: unknown) =>
+      finalizeEvent(
+        {
+          kind: 23195,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [
+            ["p", request.pubkey],
+            ["e", request.id],
+          ],
+          content: nip04.encrypt(walletSecret, request.pubkey, JSON.stringify(body)),
+        },
+        walletSecret,
+      );
+
+    // 中身はウォレットのものでも、ウォレットの署名が通らないイベントは使わない
+    const success = reply({ result_type: "pay_invoice", result: { preimage: "cafebabe" } });
+    relay.emit(fromWire({ ...success, sig: "0".repeat(128) }));
+    relay.emit(fromWire({ ...success, created_at: success.created_at + 1 }));
+    // 署名は通っても、頼んだメソッドの応答でなければ使わない
+    relay.emit(reply({ result_type: "get_balance", result: { balance: 1 } }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(settled).toBe(false);
+
+    // ウォレット自身の応答で決まる
+    relay.emit(reply({ result_type: "pay_invoice", error: { code: "PAYMENT_FAILED", message: "no route" } }));
+    const error = await paying.catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: "wallet-error" });
+    expect((error as Error).message).toContain("PAYMENT_FAILED");
+    client.stop();
+  });
+
+  it("info(kind:13194) は、ウォレットの署名が通るものだけを使う", async () => {
+    const relay = new FakeRelay();
+    setNwcRelayFactoryForTest(() => relay);
+    const walletSecret = generateSecretKey();
+    const walletPubkey = getPublicKey(walletSecret);
+    const client = new NwcClient({
+      walletPubkey,
+      relayUrl: RELAY_URL,
+      secretHex: "55".repeat(32),
+      lud16: null,
+    });
+    client.start();
+    const info = finalizeEvent(
+      { kind: 13194, created_at: Math.floor(Date.now() / 1000), tags: [], content: "pay_invoice" },
+      walletSecret,
+    );
+    relay.emit(fromWire({ ...info, content: "pay_invoice make_invoice" }));
+    expect(await client.awaitInfo(50)).toBeNull();
+    relay.emit(info);
+    expect(await client.awaitInfo()).toBe("pay_invoice");
+    client.stop();
   });
 
   it("info(kind:13194) が届けば awaitInfo が対応メソッドを返す", async () => {

@@ -59,6 +59,18 @@ class RelayHintsTest {
             "wss://172.31.255.254",
             "wss://169.254.1.1",
             "wss://[::1]:7777",
+            "wss://[::]",
+            "wss://[fe80::1]",                // リンクローカル
+            "wss://[fe80::1%25eth0]:7777",
+            "wss://[febf::1]",
+            "wss://[fc00::1]",                // ユニークローカル
+            "wss://[fd12:3456::1]:443",
+            "wss://[::ffff:127.0.0.1]",       // IPv4 を埋め込んだ表記
+            "wss://127.1",                    // 省略・10 進・16 進・8 進の IPv4
+            "wss://2130706433",
+            "wss://0x7f.0.0.1",
+            "wss://0177.0.0.1",
+            "wss://user@relay.example",
             "wss://nas.local",
             "wss://",
             "",
@@ -73,6 +85,12 @@ class RelayHintsTest {
             "wss://relay-jp.shino3.net:443/path",
             "wss://172.32.0.1",                 // 172.16/12 の外
             "wss://8.8.8.8",
+            // fc / fd / fe80 で始まるのはアドレスのときだけ弾く。ホスト名は公開リレー
+            "wss://fd.example",
+            "wss://fcrelay.example.com",
+            "wss://fe80.example",
+            "wss://[2001:db8::1]:443",
+            "wss://relay.example.",
         ).forEach { assertTrue(RelayHints.isPublic(it), it) }
     }
 

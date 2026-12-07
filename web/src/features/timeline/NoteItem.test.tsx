@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { decode, naddrEncode, neventEncode } from "nostr-tools/nip19";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
@@ -7,7 +7,8 @@ import { useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { avatarShade } from "../../lib/avatar";
 import { unixNow } from "../../lib/time";
-import { eventStore } from "../../nostr/store";
+import { repostedEventNow } from "../../nostr/loaders";
+import { addVerified, eventStore, resetDeletionMemoryForTest } from "../../nostr/store";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { useToast } from "../../ui/toast";
 import linkCardStyles from "../linkcard/LinkCard.module.css";
@@ -60,6 +61,103 @@ function stored(content: string, options: Parameters<typeof post>[1] = {}): Nost
 }
 
 const CARD = { name: "引用元の投稿を開く" } as const;
+
+it("[#1130] 元の著者が消した投稿は、リポストに埋め込まれていても出さない", () => {
+  const authorKey = generateSecretKey();
+  const original = finalizeEvent(
+    { kind: 1, created_at: unixNow() - 180, tags: [], content: "消した投稿です" },
+    authorKey,
+  );
+  const repost = finalizeEvent(
+    {
+      kind: 6,
+      created_at: unixNow() - 60,
+      tags: [
+        ["e", original.id],
+        ["p", original.pubkey],
+      ],
+      content: JSON.stringify(original),
+    },
+    generateSecretKey(),
+  );
+  try {
+    // 元投稿が届いたあと、著者の削除（kind:5）が届く（削除の記憶に入る）
+    addVerified(original);
+    renderWithRouter(<NoteItem event={repost} />);
+    expect(screen.getByText("消した投稿です")).toBeInTheDocument();
+
+    act(() => {
+      addVerified(
+        finalizeEvent({ kind: 5, created_at: unixNow(), tags: [["e", original.id]], content: "" }, authorKey),
+      );
+    });
+    // 表示中の行からも消える
+    expect(screen.queryByText("消した投稿です")).toBeNull();
+    cleanup();
+
+    // 描き直しても（埋め込みから）戻らない
+    renderWithRouter(<NoteItem event={repost} />);
+    expect(screen.queryByText("消した投稿です")).toBeNull();
+    expect(repostedEventNow(repost)).toBeUndefined();
+  } finally {
+    resetDeletionMemoryForTest();
+  }
+});
+
+it("[#1130] 元投稿が手元に無いまま著者の削除が届いても、埋め込みを出さない（他人の kind:5 では消えない）", () => {
+  const authorKey = generateSecretKey();
+  const original = finalizeEvent(
+    { kind: 1, created_at: unixNow() - 180, tags: [], content: "埋め込みだけにある投稿です" },
+    authorKey,
+  );
+  const repost = finalizeEvent(
+    { kind: 6, created_at: unixNow() - 60, tags: [["e", original.id]], content: JSON.stringify(original) },
+    generateSecretKey(),
+  );
+  const deletionBy = (key: Uint8Array) =>
+    finalizeEvent({ kind: 5, created_at: unixNow(), tags: [["e", original.id]], content: "" }, key);
+  try {
+    renderWithRouter(<NoteItem event={repost} />);
+    act(() => {
+      addVerified(deletionBy(generateSecretKey()));
+    });
+    expect(screen.getByText("埋め込みだけにある投稿です")).toBeInTheDocument();
+
+    act(() => {
+      addVerified(deletionBy(authorKey));
+    });
+    expect(screen.queryByText("埋め込みだけにある投稿です")).toBeNull();
+    // 後から元投稿が届いても、ストアには入らない（applesauce の DeleteManager が同じセッションの間は弾く）
+    addVerified(original);
+    expect(eventStore.getEvent(original.id)).toBeUndefined();
+  } finally {
+    resetDeletionMemoryForTest();
+  }
+});
+
+it("[#1130] 他人の kind:5 では、リポストに埋め込まれた元投稿は消えない", () => {
+  const original = finalizeEvent(
+    { kind: 1, created_at: unixNow() - 180, tags: [], content: "消されない投稿です" },
+    generateSecretKey(),
+  );
+  const repost = finalizeEvent(
+    { kind: 6, created_at: unixNow() - 60, tags: [["e", original.id]], content: JSON.stringify(original) },
+    generateSecretKey(),
+  );
+  try {
+    addVerified(original);
+    addVerified(
+      finalizeEvent(
+        { kind: 5, created_at: unixNow(), tags: [["e", original.id]], content: "" },
+        generateSecretKey(),
+      ),
+    );
+    renderWithRouter(<NoteItem event={repost} />);
+    expect(screen.getByText("消されない投稿です")).toBeInTheDocument();
+  } finally {
+    resetDeletionMemoryForTest();
+  }
+});
 
 it("kind:6 は「〜がリポスト」の行と content に埋め込まれた元投稿を出す", async () => {
   const reposterKey = withProfile({ name: "bob" });

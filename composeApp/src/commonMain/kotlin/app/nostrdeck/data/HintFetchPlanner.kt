@@ -14,6 +14,9 @@ internal class HintFetchPlanner(private val rememberCap: Int = 20_000) {
     /** 聞いた（リレー, id）。古いものから捨てる。 */
     private val asked = LinkedHashSet<Pair<String, String>>()
 
+    /** [#1102] 聞いた記録を捨てる（手元のイベントを消したとき。消したものをもう一度聞けるように）。 */
+    fun reset() = asked.clear()
+
     /**
      * [requests] は（id, ヒントのリレー）。リレーは正規化済みの ws / wss の URL で渡す。
      * [openSlots] は新しく開ける一時接続の数（接続数の上限の残り）。[connected] のリレーは数に入れない。

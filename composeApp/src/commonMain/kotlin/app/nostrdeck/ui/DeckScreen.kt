@@ -132,6 +132,7 @@ private fun kbColumnSelection(
 ): Int {
     val repo = LocalRepository.current
     val scope = rememberCoroutineScope()
+    val launchSigned = rememberSignedLauncher(scope)
     val focused = state.kbFocusColumnId == columnId
     val raw = state.kbSelected[columnId] ?: -1
     val selectedIndex = if (focused && state.kbActive && raw in 0 until count) raw else -1
@@ -148,7 +149,7 @@ private fun kbColumnSelection(
             KbAction.OPEN -> onOpen(note)
             KbAction.REPLY -> onReply(note)
             KbAction.REPOST -> onRepost(note)
-            KbAction.REACT -> scope.launch { repo?.reactWithDefault(note.event) }
+            KbAction.REACT -> launchSigned { repo?.reactWithDefault(note.event) }   // [#1117] 署名の失敗で落とさない
             KbAction.BOOKMARK -> scope.launch { repo?.toggleBookmark(note.event.id) }   // [#222]
         }
         state.kbAction = null
@@ -677,11 +678,14 @@ private fun RenderColumn(spec: ColumnSpec, state: DeckState, listState: LazyList
                 }
                 isProfile && profilePubkey != null -> {
                     val scope = rememberCoroutineScope()
-                    val allNotes = remember(spec.id) { repo!!.columnFeed(spec.filter) }.collectAsState().value
+                    // [#1139] 「フィルターを編集」で別の人に変えると、カラムの id は変わらず対象だけ変わる。Flow を id だけで
+                    // 覚えていたので、投稿・プロフィール・フォロー中か・固定投稿が前の人のまま残り（購読だけ新しい人）、
+                    // フォローのボタンが前の人の状態を出して、押すと新しい人へ逆の操作を送っていた。対象も key にする。
+                    val allNotes = remember(spec.id, spec.filter) { repo!!.columnFeed(spec.filter) }.collectAsState().value
                     val notes = if (revealed) allNotes else allNotes.filterNot { matcher.muted(it) }
-                    val profile = remember(spec.id) { repo!!.profileFlow(profilePubkey) }.collectAsState(null).value
-                    val following = remember(spec.id) { repo!!.isFollowingFlow(profilePubkey) }.collectAsState(false).value
-                    val allPinned = remember(spec.id) { repo!!.pinnedNotesFor(profilePubkey) }.collectAsState(emptyList()).value
+                    val profile = remember(spec.id, profilePubkey) { repo!!.profileFlow(profilePubkey) }.collectAsState(null).value
+                    val following = remember(spec.id, profilePubkey) { repo!!.isFollowingFlow(profilePubkey) }.collectAsState(false).value
+                    val allPinned = remember(spec.id, profilePubkey) { repo!!.pinnedNotesFor(profilePubkey) }.collectAsState(emptyList()).value
                     val pinnedNotes = if (revealed) allPinned else allPinned.filterNot { matcher.muted(it) }
                     SubscribeZaps(repo, spec.id, (notes + pinnedNotes).map { it.event.id })
                     ProfileColumn(

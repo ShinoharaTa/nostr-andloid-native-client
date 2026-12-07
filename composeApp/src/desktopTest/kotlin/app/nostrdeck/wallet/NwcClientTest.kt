@@ -121,6 +121,91 @@ class NwcClientTest {
     }
 
     @Test
+    fun onlyResponsesSignedByTheWalletAreAccepted() = runBlocking {
+        val localRelay = LocalRelay().also { it.start() }
+        val relayUrl = localRelay.url
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val walletSecret = secureRandomBytes(32)
+            val walletPub = xOnly(walletSecret)
+            val clientSecret = secureRandomBytes(32)
+
+            // ウォレット: 1 回目の支払いは成功、2 回目は少し待ってから失敗を返す。
+            val wallet = RelayClient(relayUrl, scope)
+            wallet.start()
+            wallet.subscribe("wallet", Filter(kinds = listOf(23194), pTags = listOf(walletPub)))
+            var served = 0
+            scope.launch {
+                wallet.messages.collect { m ->
+                    if (m !is RelayMessage.Event || m.event.kind != 23194) return@collect
+                    served++
+                    val first = served == 1
+                    if (!first) kotlinx.coroutines.delay(1_500)
+                    val res = buildJsonObject {
+                        put("result_type", "pay_invoice")
+                        if (first) putJsonObject("result") { put("preimage", "cafebabe") }
+                        else putJsonObject("error") { put("code", "PAYMENT_FAILED"); put("message", "no route") }
+                    }.toString()
+                    wallet.publish(RelayProtocol.event(sign(
+                        walletSecret, 23195, Nip04.encrypt(walletSecret, m.event.pubkey, res),
+                        listOf(listOf("p", m.event.pubkey), listOf("e", m.event.id)),
+                    )))
+                }
+            }
+            wallet.publish(RelayProtocol.event(sign(walletSecret, 13194, "pay_invoice", emptyList())))
+
+            // リレーに居合わせた第三者: ウォレットの過去の応答の中身を、ウォレットの署名なしで別の要求の応答として流す。
+            val other = RelayClient(relayUrl, scope)
+            other.start()
+            other.subscribe("other", Filter(kinds = listOf(23194, 23195)))
+            var seenResponse: NostrEvent? = null
+            scope.launch {
+                other.messages.collect { m ->
+                    if (m !is RelayMessage.Event) return@collect
+                    val e = m.event
+                    if (e.kind == 23195 && e.pubkey == walletPub && seenResponse == null) seenResponse = e
+                    val old = seenResponse
+                    if (e.kind == 23194 && old != null) {
+                        val tags = listOf(listOf("p", e.pubkey), listOf("e", e.id))
+                        val at = currentUnixTime()
+                        val id = Nip01.eventId(walletPub, at, 23195, tags, old.content)
+                        other.publish(RelayProtocol.event(NostrEvent(id, walletPub, 23195, at, old.content, tags, "0".repeat(128))))
+                    }
+                }
+            }
+
+            val conn = checkNotNull(parseNwcUri("nostr+walletconnect://$walletPub?relay=$relayUrl&secret=${clientSecret.toHex()}"))
+            val client = NwcClient(conn, scope)
+            client.start()
+            assertTrue(client.awaitInfo(30_000)?.contains("pay_invoice") == true)
+
+            assertEquals("cafebabe", client.payInvoice("lnbc-first"))
+            // 2 回目はウォレットが失敗を返す。ウォレットの署名が無い応答は使わず、ウォレット自身の応答を待つ。
+            val second = runCatching { client.payInvoice("lnbc-second") }
+            assertTrue(second.exceptionOrNull()?.message?.contains("PAYMENT_FAILED") == true, "got: $second")
+
+            client.stop(); wallet.stop(); other.stop()
+        } finally {
+            scope.cancel()
+            localRelay.stop()
+        }
+    }
+
+    @Test
+    fun responseCheck() {
+        val walletSecret = secureRandomBytes(32)
+        val walletPub = xOnly(walletSecret)
+        val ok = sign(walletSecret, 23195, "x", emptyList())
+        assertTrue(NwcResponseCheck.fromWallet(ok, walletPub, 23195) { true })
+        assertTrue(!NwcResponseCheck.fromWallet(ok, walletPub, 23195) { false })            // 署名が通らない
+        assertTrue(!NwcResponseCheck.fromWallet(ok, "f".repeat(64), 23195) { true })        // 発行者が違う
+        assertTrue(!NwcResponseCheck.fromWallet(ok, walletPub, 13194) { true })             // kind が違う
+        assertTrue(NwcResponseCheck.answers("pay_invoice", "pay_invoice"))
+        assertTrue(NwcResponseCheck.answers(null, "pay_invoice"))                           // result_type を付けないウォレット
+        assertTrue(!NwcResponseCheck.answers("get_balance", "pay_invoice"))
+    }
+
+    @Test
     fun parseRejectsInvalidUris() {
         assertEquals(null, parseNwcUri("nostr+walletconnect://nothex?relay=wss://r&secret=00"))
         assertEquals(null, parseNwcUri("nostr+walletconnect://" + "a".repeat(64)))          // relay 無し
