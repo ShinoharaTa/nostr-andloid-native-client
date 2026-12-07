@@ -1,7 +1,7 @@
 import type { Filter } from "applesauce-core/helpers/filter";
 import { Relay } from "applesauce-relay/relay";
 import { PrivateKeySigner } from "applesauce-signers/signers/private-key-signer";
-import { getPublicKey, type NostrEvent } from "nostr-tools/pure";
+import { getPublicKey, type NostrEvent, verifyEvent } from "nostr-tools/pure";
 import { hexToBytes } from "nostr-tools/utils";
 import { unixNow } from "../../lib/time";
 
@@ -132,7 +132,7 @@ export class NwcClient {
   readonly clientPubkey: string;
   private readonly signer: PrivateKeySigner;
   private readonly relay: NwcRelayLike;
-  private readonly pending = new Map<string, { resolve(v: Record<string, unknown>): void }>();
+  private readonly pending = new Map<string, { method: string; resolve(v: Record<string, unknown>): void }>();
   private subSub: { unsubscribe(): void } | null = null;
   private authSub: { unsubscribe(): void } | null = null;
   private started = false;
@@ -182,7 +182,8 @@ export class NwcClient {
   }
 
   private async onEvent(event: NostrEvent): Promise<void> {
-    if (event.pubkey !== this.conn.walletPubkey) return;
+    // ウォレットが署名したイベントだけを受け取る（applesauce-relay の Relay は署名を確かめない。ここで確かめる）
+    if (event.pubkey !== this.conn.walletPubkey || !verifyEvent(event)) return;
     if (event.kind === 13194) {
       this.methodsValue = event.content;
       this.info.resolve(event.content);
@@ -206,6 +207,9 @@ export class NwcClient {
       return;
     }
     if (!isRecord(obj)) return;
+    // 頼んだメソッドの応答だけを受け取る（result_type を付けないウォレットの応答は受け取る）
+    const resultType = obj.result_type;
+    if (typeof resultType === "string" && resultType !== "" && resultType !== pending.method) return;
     this.pending.delete(reqId);
     pending.resolve(obj);
   }
@@ -230,7 +234,7 @@ export class NwcClient {
       content,
     });
     const { promise, resolve } = deferred<Record<string, unknown>>();
-    this.pending.set(signed.id, { resolve });
+    this.pending.set(signed.id, { method, resolve });
     try {
       await this.relay.publish(signed);
     } catch (cause) {
