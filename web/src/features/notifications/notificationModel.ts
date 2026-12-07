@@ -4,11 +4,11 @@ import type { NostrEvent } from "nostr-tools/pure";
 import { t } from "../../i18n";
 import { hrefForEvent, hrefForProfile, oneLine } from "../../lib/content/labels";
 import { articleTitleOf } from "../../lib/content/tags";
-import { zapAmountSats, zapSenderOf } from "../../lib/nip57";
+import { verifiedZapOf } from "../../lib/nip57";
 import { unixNow } from "../../lib/time";
 import { plainTextOf } from "../actions/noteLinks";
 import type { DmConversation } from "../dm/dmStore";
-import { normalizeReaction } from "../thread/engagement";
+import { isReactionTo, normalizeReaction } from "../thread/engagement";
 import { myLatestYoTo, reactsToProfile, YO_LABEL, yoImageUrlOf, yoRecipientOf } from "../yo/yoModel";
 
 /**
@@ -88,13 +88,12 @@ export function toNotification(
     yo: null,
   };
   switch (event.kind) {
-    case 9735:
-      return {
-        ...base,
-        kind: "zap",
-        actor: zapSenderOf(event.tags) ?? event.pubkey,
-        zapSats: zapAmountSats(event.tags),
-      };
+    case 9735: {
+      // [#1128] 確かめた受領だけを通知にする（Zap リクエストの署名・P / p / e の一致・bolt11 の額。lib/nip57.ts）。
+      // 確かめられない受領は、誰からの Zap かも額も分からないので出さない
+      const zap = verifiedZapOf(event);
+      return zap ? { ...base, kind: "zap", actor: zap.sender, zapSats: zap.sats } : null;
+    }
     case 7:
       // [#1025] Yo（nostr-yo）。対象は自分のプロフィールなので取りに行かない。送り主が付けた絵文字の画像は、
       // リアクションの絵文字（reaction）ではなく Yo の絵（yo.imageUrl）として持つ
@@ -130,22 +129,54 @@ export function toNotification(
   }
 }
 
+/** 手元のイベントを id で引く（無ければ undefined） */
+export type EventLookup = (id: string) => NostrEvent | undefined;
+
+/**
+ * [#1135] 「p に me がいる」イベントが、me への通知か。通知は #p = 自分 で拾うが、kind:7 は対象の投稿の p タグを写して
+ * 付けるクライアントがあり、自分あての返信に他人が付けたリアクションにも自分の p が付く（Bob が私に返信 → Alice がその
+ * 返信にリアクション → 私の通知に「Alice がリアクション」）。kind:7 は自分の投稿へのものだけにする（isReactionTo:
+ * 最後の p が自分。targetOf を渡すと、対象が手元にあればその作者も見る）。ほかの kind はそのまま。
+ * ネイティブ（notificationsFor / toNotification）は p に自分がいれば全部出す（この判定は Web だけ）
+ */
+export function isNotificationFor(event: NostrEvent, me: string, targetOf?: EventLookup): boolean {
+  return event.kind !== 7 || isReactionTo(event, me, targetOf);
+}
+
 /**
  * 自分以外の通知を新しい順（同時刻は入力順）に先頭 NOTIFICATIONS_MAX 件。未ログインなら空。
  * [#1025] 同じ人からの Yo は 1 行にまとめる（collapseYos）。myReactions = 自分の kind:7（送った Yo から「返しました」を決める）
+ * [#1135] 自分の投稿でないものへのリアクションは出さない（isNotificationFor。targetOf = 手元の対象を引く）
  */
 export function notificationsFrom(
   events: readonly NostrEvent[],
   me: string | null,
-  opts: { myReactions?: readonly NostrEvent[]; now?: number } = {},
+  opts: { myReactions?: readonly NostrEvent[]; now?: number; targetOf?: EventLookup } = {},
 ): NotificationItem[] {
   if (me === null) return [];
   const now = opts.now ?? unixNow();
   const items: NotificationItem[] = [];
+  // [#1128] 同じ Zap リクエストを写した受領は 1 行にする（いちばん古い受領を残す。本物の受領の description を
+  // 写して発行し直すだけで、同じ人からの Zap の通知を何度も出せないように）。Zap リクエストの id → items の位置
+  const zapRows = new Map<string, number>();
   for (const event of events) {
     if (event.pubkey === me) continue;
+    if (!isNotificationFor(event, me, opts.targetOf)) continue;
     const item = toNotification(event, me, now);
-    if (item) items.push(item);
+    if (!item) continue;
+    const requestId = item.kind === "zap" ? verifiedZapOf(event)?.requestId : undefined;
+    if (requestId !== undefined) {
+      const at = zapRows.get(requestId);
+      if (at !== undefined) {
+        const prev = items[at];
+        if (item.createdAt < prev.createdAt || (item.createdAt === prev.createdAt && item.id < prev.id)) {
+          items[at] = item;
+        }
+        continue;
+      }
+      zapRows.set(requestId, items.length);
+    }
+    items.push(item);
   }
   // Array.prototype.sort は安定なので、同時刻は入力順のまま
   return collapseYos(items, myLatestYoTo(opts.myReactions ?? [], now))

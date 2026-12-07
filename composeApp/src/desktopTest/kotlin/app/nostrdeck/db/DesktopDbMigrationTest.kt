@@ -47,6 +47,7 @@ class DesktopDbMigrationTest {
                 "ALTER TABLE media_server DROP COLUMN protocol",   // 13.sqm（#872）
                 "DROP TABLE dm_source",                             // 14.sqm（#969）
                 "ALTER TABLE custom_emoji DROP COLUMN position",    // 15.sqm（#1049）
+                "DROP TABLE event_relay",                           // 16.sqm（#1093）
             )
         }
     }
@@ -127,6 +128,6 @@ class DesktopDbMigrationTest {
         assertEquals(9L, infer(setOf("app_setting", "media_server", "custom_emoji", "publish_queue"), queue = setOf("event_id")))
         assertEquals(13L, infer(setOf("ogp_cache", "deleted_event", "publish_queue"), queue = setOf("ref_id")))
         // 版を上げたら createLikeOldDesktop が版 13 の形を作れているか見直す（その版で足した列・表を落とす）。
-        assertEquals(16L, NostrDb.Schema.version)
+        assertEquals(17L, NostrDb.Schema.version)
     }
 }

@@ -3,6 +3,7 @@ import { unixNow } from "../../lib/time";
 import type { FeedCategory } from "../../store/deck";
 import { channelIdOf } from "../chat/chatMessage";
 import {
+  type EventLookup,
   type NotificationItem,
   type NotificationKind,
   notificationsFrom,
@@ -40,6 +41,8 @@ export type MixInput = {
   hasTarget: (reaction: NostrEvent) => boolean;
   /** [#1025] Yo の判定に使う時計（省けば今） */
   now?: number;
+  /** [#1135] 手元のイベントを引く（自分宛てのリアクションの対象の作者を確かめる。省けば最後の p だけで決める） */
+  targetOf?: EventLookup;
 };
 
 /** 通知の種別 → 隠す種別（ネイティブ DeckScreen.kt 511–521）。Zap は混ぜない（null） */
@@ -89,8 +92,13 @@ export function mixFollowingFeed(input: MixInput): FeedRow[] {
   const postIds = new Set(rows.map((row) => row.id));
 
   // [#1025] 自分の kind:7 を渡す（送った Yo から、Yo の行の「返しました」を決める）
+  // [#1135] 通知カラムと同じ判定で、自分の投稿でないものへのリアクションは混ぜない
   const notices = [
-    ...notificationsFrom(input.notifications, input.me, { myReactions: input.myReactions, now: input.now }),
+    ...notificationsFrom(input.notifications, input.me, {
+      myReactions: input.myReactions,
+      now: input.now,
+      targetOf: input.targetOf,
+    }),
     ...input.dms,
   ];
   for (const item of notices) {

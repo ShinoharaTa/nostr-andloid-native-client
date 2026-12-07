@@ -26,7 +26,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +47,6 @@ import app.nostrdeck.theme.DeckRadius
 import app.nostrdeck.theme.DeckSpace
 import app.nostrdeck.theme.DeckType
 import app.nostrdeck.theme.DeckWeight
-import kotlinx.coroutines.launch
 
 /**
  * [#124] NIP-23 長文記事（kind:30023）のビューワー。
@@ -64,7 +62,8 @@ fun ArticleReader(
     comments: List<ThreadEntry>,
 ) {
     val repo = LocalRepository.current
-    val scope = rememberCoroutineScope()
+    // [#1117] リアクションの署名に失敗しても落とさず、トーストで知らせる。
+    val launchSigned = rememberSignedLauncher()
     val profile = repo?.let { r -> remember(article.pubkey) { r.profileFlow(article.pubkey) } }
         ?.collectAsState(null)?.value
 
@@ -138,7 +137,7 @@ fun ArticleReader(
                         }
                         Spacer(Modifier.width(DeckSpace.Xl))
                         ActionIcon(Icons.Outlined.FavoriteBorder, stringResource(Res.string.section_reaction)) {
-                            scope.launch { repo?.publishReaction(article) }
+                            launchSigned { repo?.publishReaction(article) }
                         }
                         Spacer(Modifier.width(DeckSpace.Xl))
                         ActionIcon(Icons.Outlined.AddReaction, stringResource(Res.string.article_emoji_reaction)) { showPicker = true }
@@ -175,12 +174,12 @@ fun ArticleReader(
         ReactionPickerSheet(
             onPick = { content, url ->
                 showPicker = false
-                scope.launch { repo?.publishReaction(article, content, url, announce = true) }   // [#732]
+                launchSigned { repo?.publishReaction(article, content, url, announce = true) }   // [#732]
             },
             onDismiss = { showPicker = false },
             onMake = { made ->   // [#775]
                 showPicker = false
-                scope.launch { repo?.publishMadeReaction(article, made) }
+                launchSigned { repo?.publishMadeReaction(article, made) }
             },
         )
     }

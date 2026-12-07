@@ -128,7 +128,8 @@ fun FeedColumn(
         RefreshableBox(onRefresh) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 if (offline) item { OfflineBanner(pendingCount = 3) }
-                itemsIndexed(notes, key = { _, it -> it.event.id }) { index, note ->
+                // [#1117] リポストは元投稿と同じ event.id を持つ。key は repostId 込みにする（重複すると落ちる）。
+                itemsIndexed(notes, key = { _, it -> noteRowKey(it) }) { index, note ->
                     NoteItem(
                         note, onClick = { onNoteClick(note) },
                         onReply = { onReply(note) }, onQuote = { onQuote(note) }, onAuthorClick = onAuthorClick,
@@ -138,7 +139,7 @@ fun FeedColumn(
                 if (loadingOlder && notes.isNotEmpty()) item("load_older") { LoadMoreFooter() }
             }
             // [#52] 新着あり→「N件の新着」/ 新着なしでもスクロール中→「最新へ戻る」。タップで最上部へ。
-            FeedTopPill(rememberNewItemsCount(remember(notes) { notes.map { it.event.id } }, listState), listState) {
+            FeedTopPill(rememberNewItemsCount(remember(notes) { notes.map(::noteRowKey) }, listState), listState) {
                 scope.launch { listState.animateScrollToItem(0) }
             }
             // [#17] 空/読込中の表示（0件のときだけ重ねる）。

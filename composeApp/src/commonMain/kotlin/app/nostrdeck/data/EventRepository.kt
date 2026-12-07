@@ -222,11 +222,22 @@ class EventRepository(
      */
     private val moderationRetryFirstMs: Long = MODERATION_RETRY_FIRST_MS,
     /**
+     * [#1101] 他人のイベントに書かれたリレー（リレーヒント・チャンネルのリレー・相手の DM リレー）として、
+     * `ws://` や手元のアドレスも受け付ける。**テスト専用**（テスト内で立てるリレーは ws://127.0.0.1）。通常は false。
+     */
+    private val allowLocalRelayHints: Boolean = false,
+    /**
      * [#1040] 自分のリストの取り直し・プロフィールの解決で聞きに行くインデクサ。通常は [INDEXER_RELAYS]。
      * テストは空にする: 取り直しのあいだインデクサに一時接続が残り、そこへも発行が届く（発行先 = write ∪ 接続中）ので、
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
      */
     private val indexerRelays: List<String> = INDEXER_RELAYS,
+    /**
+     * [#1084] ヒントのリレーへの取得 REQ を開けておく時間（接続と返事を待つ）。通常は [HINT_FETCH_OPEN_MS]。
+     * [#1111] 固定投稿の取得（1 回取れば足りる REQ）を開けておく時間にも使う。
+     * テストは短くする（用の済んだ一時接続が閉じるのを待つため）。
+     */
+    private val hintFetchOpenMs: Long = HINT_FETCH_OPEN_MS,
 ) {
     private val q = db.nostrQueries
     private val bootstrapUrls = relayUrls
@@ -236,7 +247,7 @@ class EventRepository(
      * [#50] 設定リストで read(Inbox) 有効なリレー（=常設接続すべき集合、正規化 URL）。
      * 接続数(N/M)・ステータス一覧はこの集合だけを対象にし、インデクサ/ヒント等の一時接続は数えない。
      */
-    private var listRelays: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var listRelays: Set<String> = emptySet()
     /** 新規リレー接続時に張り直すための購読中フィルタ（subId→filters）。 */
     private val activeSubs = mutableMapOf<String, List<Filter>>()
     /** relays / activeSubs への全アクセスを直列化する単一スレッド相当のディスパッチャ（CME 回避）。 */
@@ -343,6 +354,12 @@ class EventRepository(
             NoteMeta(mr, mp, rx, unsent)
         }
 
+    /**
+     * [#1084] 自分の kind:3 の購読。置換可能イベントなので最新の 1 件で足りる（EOSE のあとの更新は limit に関係なく届く）。
+     * limit が無いと、過去の版を残すリレーが全部返す（フォロー 556 人で 1 件 41 KB、20 件返すリレーがあった）。
+     */
+    private fun ownContactsFilter(me: String) = Filter(kinds = listOf(3), authors = listOf(me), limit = 1)
+
     /** 自分の kind:3 由来のフォロー集合（p タグ）。FOLLOWING カラムの authors。 */
     private val follows = MutableStateFlow<List<String>>(emptyList())
     @kotlin.concurrent.Volatile private var followsAt = 0L
@@ -358,7 +375,10 @@ class EventRepository(
 
     /**
      * 自分の kind:10002（NIP-65）。State は受信/発行した版の r タグから導出（Settings の編集は DB の relay 表）。
-     * KV バックアップは持たない（relay 表が置き場）。
+     * [#1109] 反映した版（生タグ + created_at）は [saveRelayListVersion] で KV に控える。控えが無いと起動のたびに
+     * 「版なし」から始まり、古い版を返すリレーが先に応答すると、その版でリレー表を巻き戻していた（外したリレーが戻る）。
+     * ほかのリストと違って [OwnReplaceable] の KV 保存（別スレッドからの後追い書き込み）は使わない: 受信は取り込みの
+     * トランザクションの中でリレー表を書き換えるので、別の接続から同時に書くと SQLITE_BUSY で反映が途中で止まる。
      */
     private val relayListRep = OwnReplaceable(kind = 10002, subId = "relaylist") { tags ->
         // [#390] 他人の 10002 表示と同じ解釈（marker の trim+lowercase / URL の重複畳み）。
@@ -445,7 +465,7 @@ class EventRepository(
         // リレーから読み直す。コールド起動を軽く保ち、DB を溜め込まない。
         // [#423] 未送信（publish_queue にあるもの）は消さない。消すと画面から消え、再送も下書きへの
         // 戻しもできなくなる。前回の確認待ちのまま終了した分は再送の対象に入れる。
-        q.transaction { q.clearTimelineEvents(); q.clearOrphanTags(); q.promoteOrphanPublishes() }
+        q.transaction { q.clearTimelineEvents(); q.clearOrphanTags(); q.clearOrphanEventRelays(); q.promoteOrphanPublishes() }
         // 末尾スラッシュ違い（例: nos.lol と nos.lol/）で二重登録された既存行を一度だけ統合する。
         dedupeRelayUrls()
         // [#368] 古い OGP キャッシュを掃除（14日超。TL に流れた URL の数だけ増えるため）。
@@ -469,7 +489,11 @@ class EventRepository(
                 rows.forEach { if (it.read != 0L) ensureRelay(it.url) }
                 // リストが変わったらステータス表示を更新（外れたリレーは一覧から消す）。
                 // カラムの購読（読み込みリレーだけに張る分）も新しい読み込みリレーへ張り替える。
-                withContext(relayDispatcher) { retargetReadSubs(read); refreshRelayConns() }
+                withContext(relayDispatcher) {
+                    // [#1084] 読み込みリレーだと分かる前につないだもの（起動直後・一時接続から昇格したもの）へ、限定しない購読を補う
+                    read.forEach { serveUnlimitedIfNeeded(it) }
+                    retargetReadSubs(read); refreshRelayConns()
+                }
                 reevaluateAuth()   // [#887] 自分のリレーが変わった（AUTH に応答する相手の判定に効く）
             }
         }
@@ -503,6 +527,7 @@ class EventRepository(
         // [#9] 通知/DM の最終閲覧時刻を KV から復元。
         loadUnreadSeen()
         scope.launch { eventBatchLoop() }
+        scope.launch { hintedEventBatchLoop() }   // [#1084]
         scope.launch(coverageDispatcher) { runCoverage() }   // [#955]
         // 受信イベントの取り込みループ（バッチ検証＋1トランザクション書き込み）。
         scope.launch { ingestLoop() }
@@ -513,8 +538,11 @@ class EventRepository(
             // ログイン後に reloadForNewIdentity() から張り直す（#login: 勝手に鍵を作らない）。
             if (!SignerProvider.hasSession()) return@launch
             val me = SignerProvider.current().publicKeyHex()
+            // [#1102] ログアウトして起動し直したあとも「前のアカウント」が分かるように控える。変わったときだけ、
+            // 公開鍵を知らせる前にその場で書く（あとから別スレッドで書くと、起動直後の取り込みと書き込みが重なる）。
+            if (q.getSetting(LAST_ACCOUNT_KEY).executeAsOneOrNull() != me) q.putSetting(LAST_ACCOUNT_KEY, me)
             myPubkey = me; myPubkeyFlow.value = me
-            subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+            subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396] 10002 / 10030 / 30015
             // 自分の固定投稿(kind:10001) / ブックマーク(kind:10003)（NIP-51）。
             subscribeAll("pinnedlist", Filter(kinds = listOf(10001), authors = listOf(me), limit = 1))
@@ -651,10 +679,37 @@ class EventRepository(
                     }
                 }
             }
-            // 限定なし(subTargets 無)のサブ、または新リレーが対象集合に含まれるサブだけ張り直す。
+            // 新リレーが配信先に含まれる限定 REQ を張り直す。配信先を限定しない購読は、読み込みリレーと
+            // カラムが掴んだ接続にだけ張り直す（[#1084] ヒントやインデクサへの一時接続には張らない）。
+            val unlimited = servesUnlimited(key)
+            if (unlimited) unlimitedServed += key
             activeSubs.forEach { (subId, filters) ->
-                if (RelayRouting.sendsTo(key, subTargets[subId])) client.subscribe(subId, *filters.toTypedArray())
+                if (RelayRouting.replaysOnConnect(key, subTargets[subId], unlimited)) client.subscribe(subId, *filters.toTypedArray())
             }
+        }
+    }
+
+    /**
+     * [#1084] 配信先を限定しない購読を張り直してあるリレー（読み込みリレー・カラムが掴んだ接続）。
+     * 一時接続としてつないだあとで読み込みリレーになった・カラムに掴まれたリレーへ、張り直しを 1 度だけ補うために覚える。
+     * relayDispatcher 上でだけ触る。
+     */
+    private val unlimitedServed = mutableSetOf<String>()
+
+    /** [#1084] [RelayRouting.servesUnlimited]（relayDispatcher 上で呼ぶ）。 */
+    private fun servesUnlimited(url: String): Boolean =
+        RelayRouting.servesUnlimited(url, listRelays, transientPins.filterValues { it.isNotEmpty() }.keys)
+
+    /**
+     * [#1084] つないだあとで読み込みリレーになった・カラムに掴まれたリレーへ、配信先を限定しない購読を張る
+     * （つないだ時点では一時接続だったので、まだ張っていない）。relayDispatcher 上で呼ぶ。
+     */
+    private fun serveUnlimitedIfNeeded(url: String) {
+        val client = relays[url] ?: return
+        if (url in unlimitedServed || !servesUnlimited(url)) return
+        unlimitedServed += url
+        activeSubs.forEach { (subId, filters) ->
+            if (subTargets[subId] == null) client.subscribe(subId, *filters.toTypedArray())
         }
     }
 
@@ -766,6 +821,7 @@ class EventRepository(
         closable.forEach { url ->
             relays.remove(url)?.stop()
             hintRelays.remove(url)
+            unlimitedServed.remove(url)
         }
         refreshRelayConns()
     }
@@ -779,8 +835,10 @@ class EventRepository(
             delay(delayMs)
             withContext(relayDispatcher) {
                 activeSubs.remove(subId)
-                subTargets.remove(subId)
-                relays.values.forEach { it.unsubscribe(subId) }
+                untrackSub(subId)
+                // [#1084] CLOSE は REQ を送ったリレーにだけ送る（限定 REQ を、送っていない全リレーへ CLOSE していた）
+                val targets = subTargets.remove(subId)
+                relays.filterKeys { RelayRouting.sendsTo(it, targets) }.values.forEach { it.unsubscribe(subId) }
                 closeIdleTransientRelays()
             }
         }
@@ -792,12 +850,49 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             activeSubs[subId] = list
             subTargets.remove(subId)  // 全リレー対象（限定なし）
+            trackSub(subId, list, null)
             relays.values.forEach { it.subscribe(subId, *list.toTypedArray()) }
         }
     }
 
     /** subId ごとの配信先リレー限定（グローバルの複数リレー選択用）。未登録=全リレー。 */
     private val subTargets = mutableMapOf<String, Set<String>>()
+
+    /**
+     * [#1101] いま張っている購読（subId → フィルタと配信先）の写し。受信スレッド（[onMessage]）から読むために、
+     * [activeSubs] / [subTargets] を書き換えるたびに差し替える（書くのは relayDispatcher 上だけ）。
+     */
+    private class SubSpec(val filters: List<Filter>, val targets: Set<String>?)
+    @kotlin.concurrent.Volatile private var subSpecs: Map<String, SubSpec> = emptyMap()
+    private fun trackSub(subId: String, filters: List<Filter>, targets: Set<String>?) {
+        subSpecs = subSpecs + (subId to SubSpec(filters, targets))
+    }
+    private fun untrackSub(subId: String) { subSpecs = subSpecs - subId }
+
+    /**
+     * [#1101] 他人のイベントに書かれたリレーへつないでよいか。公開の `wss://` だけ（[RelayHints.isPublic]）。
+     * `ws://` や localhost・プライベートアドレスを通すと、投稿を表示しただけで、見た人の端末から LAN 内の機器へ
+     * 接続を出させられる（Android は平文を許可、iOS は ArbitraryLoads）。
+     */
+    /** [#1101] 自分の読み込みリレーか（受信スレッドやディスパッチャの外から見てよい）。 */
+    private fun relayKnown(url: String): Boolean = url in listRelays
+
+    private fun externalRelayAllowed(url: String): Boolean =
+        if (allowLocalRelayHints) url.startsWith("wss://") || url.startsWith("ws://") else RelayHints.isPublic(url)
+
+    /**
+     * [#1101] [relayKey] から届いたイベントを取り込んでよいか。自分の読み込みリレー（自分で選んだリレー）は今までどおり。
+     * それ以外（リレーヒント・インデクサ・アウトボックス・チャンネルなどで一時的につないだ先）からは、
+     * **そのリレーへ送った購読**の id が付いていて、**そのフィルタに合う**ものだけを取り込む。
+     * つないだ先は何でも送ってこられるので、確かめないと、ids を 1 件頼んだだけの相手から自分宛ての kind:1059
+     * （DM のスパム。外部署名なら復号の要求も通数ぶん飛ぶ）や無関係な投稿を流し込める。
+     */
+    private fun acceptsEventFrom(relayKey: String, subId: String, e: NostrEvent): Boolean {
+        if (relayKey in listRelays) return true
+        val spec = subSpecs[subId] ?: return false
+        if (!RelayRouting.sendsTo(relayKey, spec.targets)) return false
+        return FilterMatch.matchesAny(spec.filters, e)
+    }
 
     /**
      * 指定リレーだけへ購読（未接続なら接続する）。[targets] が空なら全リレーへ。
@@ -810,6 +905,7 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             activeSubs[subId] = list
             subTargets[subId] = norm
+            trackSub(subId, list, norm)
             norm.forEach { ensureRelay(it) }  // 選択リレーへ接続保証
             relays.filterKeys { it in norm }.values.forEach { it.subscribe(subId, *list.toTypedArray()) }
         }
@@ -834,6 +930,7 @@ class EventRepository(
             val targets = listRelays
             activeSubs[subId] = list
             subTargets[subId] = targets
+            trackSub(subId, list, targets)
             readSubs += subId
             relays.filterKeys { it in targets }.values.forEach { it.subscribe(subId, *list.toTypedArray()) }
         }
@@ -841,11 +938,14 @@ class EventRepository(
 
     /** 読み込みリレーが変わったとき（relayDispatcher 上）。外れたリレーでは CLOSE し、加わったリレーへ REQ を送る。 */
     private fun retargetReadSubs(read: Set<String>) {
+        // [#1085] 加わったリレーには差分のフィルタしか届かないので、次は全件を聞き直す
+        if (readSubs.any { subTargets[it].orEmpty() != read }) zapRequests.clear()
         readSubs.forEach { subId ->
             val filters = activeSubs[subId] ?: return@forEach
             val old = subTargets[subId].orEmpty()
             if (old == read) return@forEach
             subTargets[subId] = read
+            trackSub(subId, filters, read)
             val (close, open) = RelayRouting.retarget(old, read)
             close.forEach { relays[it]?.unsubscribe(subId) }
             coverageSubs.value[subId]?.let { sub ->   // [#955] 外れたリレーは下限の計算に残さない
@@ -866,7 +966,9 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             activeSubs.remove(subId)
             subTargets.remove(subId)
+            untrackSub(subId)
             readSubs.remove(subId)
+            zapRequests.remove(subId)   // [#1085] 張り直すときは全件から
             relays.values.forEach { it.unsubscribe(subId) }
             // [#885] この購読が掴んでいた一時接続を放し、用済みの一時接続（インデクサ・ヒント）を閉じる。
             // 以前は REQ だけ閉じて接続を残していたため、起動時に繋いだインデクサ（nos.lol など）が
@@ -897,7 +999,7 @@ class EventRepository(
         q.deleteRelay(u)
         // 購読接続中なら閉じる（write 専用は元から接続していないので無害）。
         scope.launch(relayDispatcher) {
-            relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+            relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
         }
     }
 
@@ -914,7 +1016,7 @@ class EventRepository(
             if (read) {
                 if (!relays.containsKey(u)) ensureRelay(u)
             } else {
-                relays.remove(u)?.let { it.stop(); refreshRelayConns() }
+                relays.remove(u)?.let { it.stop(); unlimitedServed.remove(u); refreshRelayConns() }
             }
         }
     }
@@ -946,6 +1048,13 @@ class EventRepository(
             val signed = publishSigned(UnsignedEvent(kind = 10002, content = "", tags = tags))
             // 自分の最新版として記録し、購読エコーで古い扱いされないようにする。
             relayListRep.commit(tags, signed.createdAt)
+            // [#1109] 自分の発行のエコーは反映しない（同じ版）ので、ここで「公開した一覧に載っている行」に揃える。
+            // 手で足した行のままにすると、ほかの端末でそのリレーを外しても消えず、次の公開で復活する。
+            q.transaction {
+                rows.filter { it.read != 0L || it.write != 0L }.forEach { q.upsertRelay(it.url, it.read, it.write, "nip65") }
+                saveRelayListVersion()
+                q.putSetting(RELAY_LIST_PRUNE_KEY, "")
+            }
             true
         }.getOrElse { false }
     }
@@ -962,6 +1071,7 @@ class EventRepository(
         identityGeneration++   // 復号中の DM を、消したあとに書かないように（[storeDm] の前で比べる）
         readerInstance?.stop()   // [#948] 消したアカウントのフィードを読み続けない（エンジンも捨てる）
         resetReactionFetches()
+        resetZapRequests()   // [#1085]
         IDENTITY_SUBS.forEach { unsubscribeAll(it) }
         // ブックマーク・固定投稿の中身の購読（id は動的）も閉じる。開けたままだと消したアカウントの投稿を取り直してしまう
         withContext(relayDispatcher) { activeSubs.keys.filter { it == "bookmark_items" || it.startsWith("pins_") || it.startsWith("pinitems_") } }
@@ -983,7 +1093,7 @@ class EventRepository(
         dmRelaysByAuthor.value = emptyMap(); ogpCache.clear()
         withContext(relayDispatcher) {
             q.transaction {
-                q.clearEvents(); q.clearTags(); q.clearProfiles(); q.clearChannels(); q.clearPublishQueue(); q.clearDmSources()
+                q.clearEvents(); q.clearTags(); q.clearEventRelays(); q.clearProfiles(); q.clearChannels(); q.clearPublishQueue(); q.clearDmSources()
                 q.clearPinnedColumns(); q.clearAllRelays(); q.clearRelayStatus(); q.clearUsedHashtags()
                 q.clearMediaServers(); q.clearSettings(); q.clearUsedEmojis(); q.clearCustomEmojis()
                 q.clearDeletedEvents(); q.clearDeletedAddrs(); q.clearOgpCache()
@@ -993,9 +1103,10 @@ class EventRepository(
             }
             // 前のアカウントの NIP-65・手動・DM のリレーへの接続を切る（既定のリレーだけ残す）。
             val keep = bootstrapUrls.map { normalizeRelayUrl(it) }.toSet()
-            relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url) }
+            relays.keys.filter { it !in keep }.forEach { url -> relays.remove(url)?.stop(); hintRelays.remove(url); unlimitedServed.remove(url) }
             refreshRelayConns()
         }
+        resetFetchMemos()    // [#1102] 消した**あと**で捨てる
         loadLocalSettings()
         loadAuthPolicy()
         loadUnreadSeen()
@@ -1010,12 +1121,36 @@ class EventRepository(
      */
     fun reloadForNewIdentity() {
         readerInstance?.stop()   // [#948] 前のアカウントのフィードを読み続けない
+        identityGeneration++     // [#1102] 前の鍵で復号中の DM を、切り替えたあとに書かない（[storeDm] の前で比べる）
+        resetReactionFetches()
+        resetZapRequests()
         scope.launch {
+            // [#1102] 前のアカウント。ログアウトしてアプリを起動し直してから別のアカウントで入ると、手元の myPubkey は
+            // 空なので、最後にログインしていた公開鍵の控え（KV）と比べる。
+            val previous = myPubkey ?: q.getSetting(LAST_ACCOUNT_KEY).executeAsOneOrNull()?.ifBlank { null }
             val me = SignerProvider.current().publicKeyHex()
             myPubkey = me; myPubkeyFlow.value = me
 
+            // [#1102] 前のアカウント用の購読を閉じる（自分宛ての DM・自分のリスト。新しい鍵の分は下で張り直す）。
+            // DM リレー用（dm_inbox_relays / dm4_relays）は、新しいアカウントの kind:10050 が届いたときに張られる。
+            // 閉じないと、前のアカウント宛ての REQ が前のアカウントの DM リレーへ出続ける。
+            IDENTITY_SUBS.forEach { unsubscribeAll(it) }
+            withContext(relayDispatcher) { activeSubs.keys.filter { it == "bookmark_items" || it.startsWith("pins_") || it.startsWith("pinitems_") } }
+                .forEach { unsubscribeAll(it) }
+
             // 旧アカウント依存の解決済み状態をリセット。
             follows.value = emptyList(); followsAt = 0L; ownContacts = null; myProfileAt = 0L
+            // [#1102] ブックマーク・固定投稿も空に戻す。残すと、新しいアカウントで 1 件足す・外すだけで、前のアカウントの
+            // 中身（非公開分の content ごと）を新しい鍵で発行し、新しいアカウントのリストを上書きする（[wipeLocalData] と同じ）。
+            bookmarkList.reset(); pinnedList.reset(); pinsAtByAuthor.clear()
+            updateLegacyMutes { emptySet() }
+            // [#1102] DM の処理済みの印も捨てる。下で kind:14 を消すので、残すと取り直した gift wrap / kind:4 を復号せず、
+            // 同じアカウントに入り直したとき・署名方法を切り替えたときに DM が再起動まで出ない（[purgeCache] と同じ）。
+            processedWraps.clear(); processedLegacyDm.clear()
+            dmRelaysAtByAuthor.clear(); dmRelaysByAuthor.value = emptyMap()
+            // [#1102] 別のアカウントに替わったら、端末に残した書きかけ・履歴・会話ごとの既読も捨てる（次の人に見せない）。
+            if (previous != null && previous != me) clearAccountLocalState()
+            if (previous != me) q.putSetting(LAST_ACCOUNT_KEY, me)
             yoSentAt.value = emptyMap()   // [#1024] 前のアカウントで送った Yo を「返しました」に数えない
             // [#396] 自分のリスト（10002/10030/30015）は State・at・KV ごと空に戻す（旧アカウントの版を見せない）。
             resetOwnLists()
@@ -1032,17 +1167,27 @@ class EventRepository(
             q.transaction {
                 q.clearEvents()
                 q.clearTags()
+                q.clearEventRelays()   // [#1093]
                 q.clearProfiles()
                 q.clearChannels()
                 q.clearPublishQueue()
                 q.clearDmSources()   // [#969]
                 q.clearNip65Relays()
                 q.clearCustomEmojis()  // カスタム絵文字リストはアカウント別なので消す。
+                // [#1102] 前のアカウントの NIP-65 を消して読み込みリレーが 1 つも無くなったら、既定のリレーを入れ直す。
+                // 空のままだと購読が張られず、発行先も無く、再起動するまで何も読めない・送れない（受信した 10002 が
+                // default の行を置き換えているので、NIP-65 を持つアカウントから替えると空になる）。
+                if (RelayTable.needsBootstrap(q.allRelays().executeAsList().map { it.read != 0L })) {
+                    bootstrapUrls.forEach { q.insertRelayIfAbsent(normalizeRelayUrl(it), 1, 1, "default") }
+                }
             }
+            // [#1102] profile / event を消した**あと**で、取得済みの記録を捨てる（消したものを取り直せるように）。
+            // 消す前に捨てると、その間に聞いて届いた分が直後の消去で消え、新しい記録には「聞いた」と残って取り直されない。
+            resetFetchMemos()
 
             restartAllCoverage()   // [#955]
             // 新しい鍵でフォロー(kind:3)と自分のリスト(10002/10030/30015)を取り直す。
-            subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+            subscribeAll("contacts", ownContactsFilter(me))
             subscribeOwnLists(me)   // [#396]
             subscribeAll("pinnedlist", Filter(kinds = listOf(10001), authors = listOf(me), limit = 1))
             subscribeAll("bookmarklist", Filter(kinds = listOf(10003), authors = listOf(me), limit = 1))
@@ -1071,17 +1216,20 @@ class EventRepository(
      */
     fun purgeCache() {
         resetReactionFetches()   // [#932]
+        resetZapRequests()   // [#1085]
         restartAllCoverage()   // [#955] 張り直す購読の最初の取得から数え直す
         scope.launch {
             // 解決済みフォロー集合(in-memory)は保持。イベント/プロフィール等のキャッシュのみ全消去。
             q.transaction {
                 q.clearEvents()
                 q.clearTags()
+                q.clearEventRelays()   // [#1093]
                 q.clearProfiles()
                 q.clearChannels()
                 q.clearPublishQueue()
                 q.clearDmSources()   // [#969]
             }
+            resetFetchMemos()    // [#1102] 消した**あと**で捨てる（消したプロフィール・引用元を取り直せるように）
             // [#969] DM は張り直した購読で届く gift wrap / kind:4 を復号し直して保存し直す。処理済みの印を残すと
             // 同じ起動のあいだは復号されず、消した DM が開き直すまで戻らなかった。
             processedWraps.clear(); processedLegacyDm.clear()
@@ -1089,7 +1237,7 @@ class EventRepository(
             // [#396] 従来は emojilist だけ張り直していなかった（漏れ）。
             val me = myPubkey
             if (me != null) {
-                subscribeAll("contacts", Filter(kinds = listOf(3), authors = listOf(me)))
+                subscribeAll("contacts", ownContactsFilter(me))
                 subscribeOwnLists(me)
             }
             withContext(relayDispatcher) {
@@ -1253,8 +1401,9 @@ class EventRepository(
         ownLists.forEach { subscribeAll(it.subId, it.filter(me)) }
     }
 
-    /** KV バックアップを復元する（絵文字リスト / ピン留め / 参加中のルーム。10002 は relay 表が置き場なので対象外）。 */
+    /** KV バックアップを復元する（リレーリストの版 / 絵文字リスト / ピン留め / 参加中のルーム）。 */
     private fun restoreOwnLists() {
+        restoreRelayListVersion()   // [#1109] 反映済みの版の時刻を戻す（リレー表そのものは relay テーブルにある）
         emojiListRep.restore()
         restoreEmojiSets()       // [#1049]
         nicknamesRep.restore()   // [#1040]
@@ -1272,6 +1421,8 @@ class EventRepository(
         pinnedRepublishArmed = false
         nicknamesLockedAt = 0L   // [#1040]
         ownLists.forEach { it.reset() }
+        putSettingAsync(RELAY_LIST_KEY, "")   // [#1109] リレーリストの版の控えも捨てる（前のアカウントの版と比べない）
+        putSettingAsync(RELAY_LIST_PRUNE_KEY, "")
         // [#1049] 絵文字セットの控えもアカウント別（custom_emoji 表は呼び出し側が消す）。
         emojiSets.value = emptyMap()
         saveEmojiSets()
@@ -1620,7 +1771,14 @@ class EventRepository(
     private val outboxJobs = mutableMapOf<String, Job>()
 
     /** カラム除去/オフスクリーン時に CLOSE。 */
-    fun unsubscribeColumn(columnId: String) {
+    fun unsubscribeColumn(columnId: String) = closeColumn(columnId, zaps = true)
+
+    /**
+     * カラムの購読を閉じる。[zaps] = 表示中の投稿の Zap の受領の購読も閉じるか。
+     * プルリフレッシュ（閉じてすぐ張り直す）では閉じない: Zap の購読を張り直すのは画面側で、表示中の先頭の投稿と件数が
+     * 変わったときだけなので、ここで閉じると、新しい投稿が来ないカラムでは Zap の受領が届かなくなる。
+     */
+    private fun closeColumn(columnId: String, zaps: Boolean) {
         followingJobs.remove(columnId)?.cancel()
         notifJobs.remove(columnId)?.cancel()
         outboxJobs.remove(columnId)?.cancel()
@@ -1633,6 +1791,9 @@ class EventRepository(
         unsubscribeAll("$columnId~relaylist")
         unsubscribeAll("$columnId~relaylist2")
         unsubscribeAll("$columnId~follows")   // [#1036]
+        // [#1111] 表示中の投稿の Zap の受領の購読（[subscribeZaps] が `<columnId>_zaps` で張る）も閉じる。閉じる箇所が
+        // 無く、カラムごと・開いたスレッドごとに 1 本ずつ残って、再接続のたびに張り直されていた。
+        if (zaps) unsubscribeAll("${columnId}_zaps")
     }
 
     // ---- FOLLOWING（フォロー中）: 自分の kind:3 を authors にした購読/読み出し ----
@@ -1701,7 +1862,7 @@ class EventRepository(
 
     /** [#772] ステータスカラムのプルリフレッシュ（REQ を張り直す）。 */
     fun refreshStatuses(columnId: String) {
-        unsubscribeColumn(columnId)
+        closeColumn(columnId, zaps = false)
         subscribeStatuses(columnId)
     }
 
@@ -1753,14 +1914,14 @@ class EventRepository(
      * 再購読で columnLoadedState もロード中に戻り、DB Flow 経由でタイムラインが再構成される。
      */
     fun refreshColumn(columnId: String, filter: ReqFilter) {
-        unsubscribeColumn(columnId)
+        closeColumn(columnId, zaps = false)
         subscribeColumn(columnId, filter)
     }
 
     /** [#53] フォロー中カラムのプルリフレッシュ。本体＋混ぜ込む自分宛通知の REQ を張り直す。 */
     fun refreshFollowing(columnId: String) {
-        unsubscribeColumn(columnId)
-        unsubscribeColumn("home_notif")
+        closeColumn(columnId, zaps = false)
+        closeColumn("home_notif", zaps = false)
         subscribeFollowing(columnId)
         subscribeNotifications("home_notif")
     }
@@ -2038,9 +2199,11 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             for (raw in urls) {
                 val url = normalizeRelayUrl(raw)
-                if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
+                // [#1101] チャンネルのリレーはチャンネルを作った人が書いたもの。つないである先か、公開の wss:// だけ
+                if (!relays.containsKey(url) && !externalRelayAllowed(url)) continue
                 transientPins.getOrPut(url) { mutableSetOf() }.add(owner)
-                if (relays.containsKey(url)) continue
+                // [#1084] 一時接続としてつないであったリレーを掴んだら、限定しない購読（チャンネルの REQ など）を補う
+                if (relays.containsKey(url)) { serveUnlimitedIfNeeded(url); continue }
                 if (hintRelays.size >= HINT_RELAY_CAP) break
                 if (hintRelays.add(url)) ensureRelay(url)
             }
@@ -2375,6 +2538,7 @@ class EventRepository(
         // [#1024] 対象が自分のプロフィール（kind:0）のリアクションは、対象を出さない。自分の kind:0 は発行のとき event テーブルに
         // 入るので、そのままだと引用カードにプロフィールの JSON が出てしまう。
         val found = target?.let { q.eventById(it).executeAsOneOrNull() }
+            ?.takeUnless { PrivateKinds.isPrivate(it.kind.toInt()) }   // [#1133] DM の行は通知の対象カードに出さない
         val targetIsProfile = row.kind.toInt() == 7 && (found?.kind?.toInt() == 0 || (found == null && Yo.reactsToProfile(tags)))
         val rawTarget = found?.takeUnless { targetIsProfile }
         val targetReaction = rawTarget?.takeIf { it.kind.toInt() == 7 }?.let { normalizeReaction(it.content, parseTags(it.tags_json)) }
@@ -2658,9 +2822,12 @@ class EventRepository(
             // 「name@domain」。@ が無い場合はドメインのみとみなし local="_"（ルート識別子）。
             val local = if (at >= 0) id.substring(0, at) else "_"
             val domain = (if (at >= 0) id.substring(at + 1) else id).lowercase()
-            if (domain.isEmpty() || !domain.contains('.')) return@runCatching false
-            val url = "https://$domain/.well-known/nostr.json?name=$local"
-            val body = uploadHttp.get(url).bodyAsText()
+            // nip05 は相手がプロフィールに書いた値。公開のホスト名だけ（ポート・パス・IP アドレスを書かれても取りに行かない）。
+            if (!app.nostrdeck.model.OutboundUrl.isPublicHost(domain)) return@runCatching false
+            val url = "https://$domain/.well-known/nostr.json?name=${local.encodeURLParameter()}"
+            // 転送は、同じサイトの中（www の有無・パスの正規化）だけ追う。別のホストへの転送は追わない（NIP-05:
+            // 転送先が名前を保証することになるため）。応答は上限まで読む。
+            val body = getPublicText(url, cap = NIP05_MAX_BYTES, maxHops = 2, sameSiteOnly = true) ?: return@runCatching false
             val names = json.parseToJsonElement(body).jsonObject["names"]?.jsonObject ?: return@runCatching false
             val resolved = names[local]?.jsonPrimitive?.contentOrNull ?: return@runCatching false
             resolved.equals(pubkey, ignoreCase = true)
@@ -2727,7 +2894,7 @@ class EventRepository(
     fun subscribeProfileSearch(subId: String, query: String) {
         val q0 = query.trim()
         if (q0.isEmpty()) return
-        unsubscribeColumn(subId)
+        closeColumn(subId, zaps = false)
         openColumns.add(subId)
         subscribeTargeted(
             subId, SEARCH_RELAYS.toSet(),
@@ -2837,12 +3004,15 @@ class EventRepository(
      */
     fun purgeFeedCache(filter: ReqFilter) {
         val ids = when {
-            filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
+            filter.hashtags.isNotEmpty() -> hashtagQuery(filter.hashtags)
             filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
-            else -> q.recentNotes(300L)
-        }.executeAsList().map { it.id }
-        q.transaction { ids.forEach { id -> q.deleteEventById(id); q.deleteTagsForEvent(id) } }
+            // [#1093] リレーを指定したグローバルは、そのカラムに並ぶ分（指定リレーから届いた投稿）だけを破棄する。
+            else -> columnRelays(filter).let { relays ->
+                if (relays.isEmpty()) q.recentNotes(300L) else q.recentNotesFromRelays(relays, 300L)
+            }
+        }.executeAsList().map { it.id }.distinct()
+        q.transaction { ids.forEach { id -> q.deleteEventById(id); q.deleteTagsForEvent(id); q.deleteRelaysForEvent(id) } }
     }
 
     /** [#134] プロフィール（本人の投稿 + リポスト）の読み出しか。 */
@@ -2868,8 +3038,12 @@ class EventRepository(
         if (filter.lang == ContentLang.JA && filter.hashtags.isEmpty() && filter.authors.isEmpty() &&
             filter.search.isNullOrBlank()
         ) return japaneseRows(filter)
+        // [#1120] タグだけのカラム。タグが複数なら、どれかが付いた投稿を出す（REQ は全部のタグを聞いているのに、
+        // 表示は最初のタグしか読んでいなかった）。2 つ以上のタグが付いた投稿は JOIN で重複するので 1 件にまとめる。
+        if (filter.hashtags.isNotEmpty()) {
+            return hashtagQuery(filter.hashtags).asFlow().mapToList(Dispatchers.Default).map { rows -> rows.distinctBy { it.id } }
+        }
         return when {
-            filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
             // [#134] プロフィール（投稿+リポスト）: kind:6/16 を含む要求は専用クエリで。
             filter.isAuthorsWithReposts() -> return authorRowLimits
                 .map { it[filter] ?: AUTHOR_ROWS_INITIAL }
@@ -2879,21 +3053,45 @@ class EventRepository(
                 }
             filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
-            else -> q.recentNotes(300L)
+            // [#1093] リレーを指定したグローバルは、指定したリレーから届いた投稿だけ（ほかのカラムが別のリレーから
+            // 受け取った投稿を混ぜない）。指定が無ければ DB の kind:1 全部。
+            else -> columnRelays(filter).let { relays ->
+                if (relays.isEmpty()) q.recentNotes(300L) else q.recentNotesFromRelays(relays, 300L)
+            }
         }.asFlow().mapToList(Dispatchers.Default)
     }
+
+    /** [#1120] タグのカラムの読み出し。1 つならそのタグ、複数ならどれか（t タグは小文字で索引している）。 */
+    private fun hashtagQuery(hashtags: List<String>): app.cash.sqldelight.Query<Event> {
+        val tags = hashtags.map { it.lowercase() }.distinct()
+        return if (tags.size == 1) q.feedByHashtag(tags.single()) else q.feedByHashtagsAny(tags, 300L)
+    }
+
+    /**
+     * [#1093] カラムの表示を「届いたリレー」で絞るなら、そのリレー（[ColumnRelayScope.of]）。
+     * オフラインのデモ（ストア用スクリーンショット）はリレーから受け取らないので絞らない。
+     */
+    private fun columnRelays(filter: ReqFilter): List<String> =
+        if (offline) emptyList() else ColumnRelayScope.of(filter)
 
     /**
      * [#1036] 「日本語」カラムのローカル読み出し。本文にかな（ひらがな・カタカナ・長音）を含む投稿を新しい順に。
      * [ReqFilter.withFollows] なら、自分のフォローの投稿はかなが無くても出す（フォローが変われば引き直す）。
-     * 母集合は DB 全体（どのリレーから届いたかは見ない。ほかのグローバルカラムと同じ）。
+     * [#1093] リレーを指定したカラムでは、かなを含む投稿は指定したリレーから届いたものだけ。フォローの投稿は、
+     * 指定リレーに無くても届くよう読み込みリレーにも購読を張っている（[subscribeColumn]）ので、どのリレーから届いても出す。
      */
-    private fun japaneseRows(filter: ReqFilter): Flow<List<Event>> =
-        (if (filter.withFollows) follows else flowOf(emptyList())).flatMapLatest { authors ->
-            val query = if (authors.isEmpty()) q.notesByGlob(ContentLang.KANA_GLOB, LANG_ROWS)
-            else q.notesByGlobOrAuthors(ContentLang.KANA_GLOB, authors, LANG_ROWS)
+    private fun japaneseRows(filter: ReqFilter): Flow<List<Event>> {
+        val relays = columnRelays(filter)
+        return (if (filter.withFollows) follows else flowOf(emptyList())).flatMapLatest { authors ->
+            val query = when {
+                relays.isEmpty() && authors.isEmpty() -> q.notesByGlob(ContentLang.KANA_GLOB, LANG_ROWS)
+                relays.isEmpty() -> q.notesByGlobOrAuthors(ContentLang.KANA_GLOB, authors, LANG_ROWS)
+                authors.isEmpty() -> q.notesByGlobFromRelays(ContentLang.KANA_GLOB, relays, LANG_ROWS)
+                else -> q.notesByGlobFromRelaysOrAuthors(ContentLang.KANA_GLOB, relays, authors, LANG_ROWS)
+            }
             query.asFlow().mapToList(Dispatchers.Default)
         }
+    }
 
     /**
      * [#135] キーワード・タグフィードのローカル読み出し（条件は OR）。
@@ -3023,6 +3221,18 @@ class EventRepository(
     }.getOrNull()
 
     fun clearThreadDraft() = putSettingAsync(COMPOSE_THREAD_DRAFT, "")
+
+    /**
+     * [#1102] アカウントごとに持つべき端末内の状態を捨てる: 投稿の下書き・検索履歴・会話ごとの DM の既読。
+     * どれも公開鍵と結び付けずに KV に置いているので、アカウントが替わったら消す（前の人の書きかけを次の人に出さない）。
+     * KV の書き込みと同じ [relayDispatcher] で消す（先に積まれた書き込みがあとから着地しないように）。
+     */
+    private fun clearAccountLocalState() {
+        clearDraft(); clearThreadDraft()
+        clearSearchHistory()
+        dmSeenByPeer.value = emptyMap()
+        scope.launch(relayDispatcher) { q.deleteSettingsByPrefix(DM_SEEN_PREFIX) }
+    }
 
     /**
      * [M8] NIP-25 リアクション（kind:7）。デフォルトは "+"（♡=いいね）。即時にカウント反映。
@@ -3444,10 +3654,16 @@ class EventRepository(
         }
     }
 
-    /** 手元から消し、再取得で復活しないよう id を覚える。 */
+    /**
+     * 手元から消し、再取得で復活しないよう id を覚える。
+     * [#1103] 送信待ちからも外す。外さないと、未送信のまま消した投稿・リアクションを [retryUnsent] があとで送り、
+     * 手元には出ないまま（届いたエコーは削除済みとして捨てる）公開される。
+     */
     private fun forgetEventLocally(id: String, deletedAt: Long) {
         q.markEventDeleted(id, deletedAt)
+        q.dequeuePublish(id)
         q.deleteTagsForEvent(id)
+        q.deleteRelaysForEvent(id)   // [#1093]
         q.deleteEventById(id)
     }
 
@@ -3593,13 +3809,15 @@ class EventRepository(
 
     /** 1件を送り直して受理を確認する。配信先が決まっているもの（DM の gift wrap）はそこへ送る。 */
     private suspend fun resend(row: app.nostrdeck.db.Publish_queue): Boolean {
+        // [#1103] 一覧を読んだあとに消されたものは送らない（削除と再送が重なったとき）
+        if (q.isEventDeleted(row.event_id).executeAsOne() > 0L) { q.dequeuePublish(row.event_id); return false }
         registerAck(row.event_id)
         val targets = row.relays?.let { runCatching { json.decodeFromString<List<String>>(it) }.getOrNull() }
         if (targets != null) publishToRelays(row.payload, targets) else publishTo(row.payload)
         return confirmPublish(row.event_id, notify = false)
     }
 
-    private var lastRetryAt = 0L
+    @kotlin.concurrent.Volatile private var lastRetryAt = 0L
 
     /**
      * 未送信を送り直す（復帰時・再接続時）。同じ署名済みイベントを送るので二重投稿にならない。
@@ -3607,9 +3825,14 @@ class EventRepository(
      */
     fun retryUnsent() {
         val now = currentUnixTime()
-        if (now - lastRetryAt < PublishAck.RETRY_MIN_INTERVAL_SEC) return
-        lastRetryAt = now
+        val previous = lastRetryAt
+        if (now - previous < PublishAck.RETRY_MIN_INTERVAL_SEC) return
+        lastRetryAt = now   // 続けて呼ばれても 1 回だけ走るよう、先に起点を進める
         scope.launch(Dispatchers.Default) {
+            // [#1125] つながっているリレーが無いあいだは再送しない（送れない試行で回数を使い切らない）。
+            // 走らせなかったので、間隔の起点は戻す（つながった時点ですぐ試せるように）。
+            val connected = withContext(relayDispatcher) { relays.values.count { it.state.value == RelayConnState.CONNECTED } }
+            if (!PublishAck.canRetryNow(connected, now, previous)) { lastRetryAt = previous; return@launch }
             q.pendingPublishes().executeAsList()
                 .filter { PublishAck.shouldAutoRetry(it.attempts) }
                 .forEach { row -> launch { resend(row) } }
@@ -3637,7 +3860,7 @@ class EventRepository(
         saveDraft(if (existing.isBlank()) content else "$existing\n\n$content")
         q.transaction {
             q.dequeuePublish(row.event_id)
-            q.deleteTagsForEvent(localId); q.deleteEventById(localId)
+            q.deleteTagsForEvent(localId); q.deleteRelaysForEvent(localId); q.deleteEventById(localId)
         }
         true
     }
@@ -3744,7 +3967,7 @@ class EventRepository(
             // 最新版を採る（他の端末で変えたピン留めを消さない）。楽観更新中は受信を止めているので
             // 手元への反映は待たず、取り直した版を直接使う。
             val basedOnAt = pinnedRollback?.at ?: 0L
-            val r = refetchOwnReplaceable(PinnedHashtags.KIND, PinnedHashtags.D_TAG)
+            val r = refetchOwnReplaceable(PinnedHashtags.KIND, PinnedHashtags.D_TAG, haveLocal = basedOnAt > 0L)
             val latest = (r as? OwnRefetch.Result.Reached)?.latest
             if (r is OwnRefetch.Result.Reached && latest != null && OwnRefetch.isStale(latest, basedOnAt)) {
                 pinnedRollback = null
@@ -3960,8 +4183,8 @@ class EventRepository(
             withContext(relayDispatcher) {
                 for (raw in hints) {
                     val url = normalizeRelayUrl(raw)
-                    if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
                     if (relays.containsKey(url)) continue
+                    if (!externalRelayAllowed(url)) continue   // [#1101]
                     if (hintRelays.size >= HINT_RELAY_CAP) break
                     if (hintRelays.add(url)) ensureRelay(url)
                 }
@@ -3987,18 +4210,51 @@ class EventRepository(
      * [#101] nostr:nevent1… ディープリンク（リレーヒント付き）からも呼ぶため公開。
      */
     fun requestEvent(id: String, hints: List<String> = emptyList()) {
-        if (hints.isNotEmpty()) {
-            scope.launch(relayDispatcher) {
-                for (raw in hints) {
-                    val url = normalizeRelayUrl(raw)
-                    if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
-                    if (relays.containsKey(url)) continue                 // 既接続なら不要
-                    if (hintRelays.size >= HINT_RELAY_CAP) break          // 接続数の暴発を防ぐ
-                    if (hintRelays.add(url)) ensureRelay(url)
+        // [#1084] ヒントのリレーには、そのリレーへの限定 REQ で聞く（[hintedEventBatchLoop]）。
+        if (hints.isNotEmpty()) hintedEventRequests.trySend(id to hints)
+        eventRequests.trySend(id)
+    }
+
+    // ---- [#1084] ヒントのリレーへのイベント取得 ----
+    private val hintedEventRequests = Channel<Pair<String, List<String>>>(Channel.UNLIMITED)
+    private val hintFetchPlanner = HintFetchPlanner()
+    private var hintReqSeq = 0
+
+    /**
+     * [#1084] ヒント付きの取得要求をまとめ、リレーごとに ids の限定 REQ を送る。
+     *  - 同じ（リレー, id）は 1 度しか聞かない。聞くものが無いリレーにはつながない（[HintFetchPlanner]）
+     *  - 一時接続の数は [HINT_RELAY_CAP] まで（あふれた分は、次に要求されたときに聞く）
+     *  - REQ は [hintFetchOpenMs] で閉じ、用の済んだ一時接続も閉じる（[scheduleTransientCleanup]）
+     * フィードを組み直すたびに同じ要求が来るので、以前はそのたびにつなぎ直していた。
+     */
+    private suspend fun hintedEventBatchLoop() {
+        val pending = ArrayList<Pair<String, List<String>>>()
+        while (true) {
+            pending.add(hintedEventRequests.receive())
+            withTimeoutOrNull(400) {
+                while (true) pending.add(hintedEventRequests.receive())
+            }
+            val batch = pending.map { (id, hints) ->
+                // [#1101] もうつないであるリレー（自分のリレーなど）はそのまま。新しくつなぐ先は公開の wss:// だけ
+                id to hints.map { normalizeRelayUrl(it) }.filter { relayKnown(it) || externalRelayAllowed(it) }
+            }
+            pending.clear()
+            if (offline) continue   // [store]
+            withContext(relayDispatcher) {
+                val plan = hintFetchPlanner.plan(
+                    batch, listRelays = listRelays, connected = relays.keys,
+                    openSlots = HINT_RELAY_CAP - hintRelays.size,
+                )
+                plan.forEach { (url, ids) ->
+                    if (!relays.containsKey(url)) hintRelays.add(url)
+                    ids.chunked(HINT_FETCH_CHUNK).forEach { chunk ->
+                        val subId = "evhint-${hintReqSeq++}"
+                        subscribeTargeted(subId, setOf(url), Filter(ids = chunk, limit = chunk.size))
+                        scheduleTransientCleanup(subId, delayMs = hintFetchOpenMs)
+                    }
                 }
             }
         }
-        eventRequests.trySend(id)
     }
 
     /**
@@ -4024,8 +4280,8 @@ class EventRepository(
                 var added = 0
                 for (raw in hints) {
                     val url = normalizeRelayUrl(raw)
-                    if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
                     if (relays.containsKey(url)) continue
+                    if (!externalRelayAllowed(url)) continue   // [#1101]
                     if (hintRelays.size >= HINT_RELAY_CAP) break
                     if (hintRelays.add(url)) { ensureRelay(url); added++ }
                 }
@@ -4047,11 +4303,26 @@ class EventRepository(
 
     private var eventReqSeq = 0
 
+    /**
+     * [#1102] 「一度聞いた公開鍵・id は聞き直さない」記録の世代。キャッシュの消去・アカウントの切り替えで進める。
+     * 記録そのものは各ループの中にあるので、ループが世代の変化を見て自分で捨てる。記録を残したまま profile / event を
+     * 消すと、消したものへの [requestProfile] / [requestEvent] が無視され、名前・アイコン・引用元が再起動まで戻らない。
+     */
+    @kotlin.concurrent.Volatile private var fetchMemoGeneration = 0
+
+    /** [#1102] 取得済みの記録（プロフィール・id・ヒントのリレー）を捨てる。手元のキャッシュを消したときに呼ぶ。 */
+    private fun resetFetchMemos() {
+        fetchMemoGeneration++
+        scope.launch(relayDispatcher) { hintFetchPlanner.reset() }
+    }
+
     private suspend fun eventBatchLoop() {
         val requested = mutableSetOf<String>()
         val pending = mutableSetOf<String>()
+        var generation = fetchMemoGeneration
         while (true) {
             val first = eventRequests.receive()
+            if (generation != fetchMemoGeneration) { generation = fetchMemoGeneration; requested.clear() }   // [#1102]
             if (first !in requested) pending.add(first)
             withTimeoutOrNull(400) {
                 while (true) {
@@ -4081,8 +4352,10 @@ class EventRepository(
     private suspend fun profileBatchLoop() {
         val requested = mutableSetOf<String>()
         val pending = mutableSetOf<String>()
+        var generation = fetchMemoGeneration
         while (true) {
             val first = authorRequests.receive()
+            if (generation != fetchMemoGeneration) { generation = fetchMemoGeneration; requested.clear() }   // [#1102]
             if (first !in requested) pending.add(first)
             withTimeoutOrNull(400) {
                 while (true) {
@@ -4180,7 +4453,7 @@ class EventRepository(
         }
         when {
             // OK を返さないリレーでも、従来どおり購読は張り直す（制限イベントの取り直し）
-            result == null -> { authTracker.onNoOk(key); if (relays[key] === client) client.resendSubscriptions() }
+            result == null -> { authTracker.onNoOk(key); if (relays[key] === client) client.resendSubscriptions(authConfirmed = false) }
             result.first -> afterAuth(client, key)
             else -> Unit   // 失敗の理由は onOkForAuth が記録済み（接続モニタに出る）
         }
@@ -4235,6 +4508,8 @@ class EventRepository(
     private fun onMessage(msg: RelayMessage, client: RelayClient) {
         when (msg) {
             is RelayMessage.Event -> {
+                // [#1101] 一時的につないだリレーからは、頼んだ購読に合うイベントだけを取り込む
+                if (!acceptsEventFrom(normalizeRelayUrl(client.url), msg.subscriptionId, msg.event)) return
                 ingestChannel.trySend(msg.event to client.url)
                 coverageSubs.value[msg.subscriptionId]?.let {   // [#955]
                     coverageSignals.trySend(
@@ -4303,12 +4578,14 @@ class EventRepository(
      * [#475][#478] 自分の置換可能イベントを read ∪ write ∪ インデクサから取り直す（規則は [OwnRefetch]）。
      * 全リレーの EOSE が揃うか [ownRefetchTimeoutMs]（通常は [OwnRefetch.TIMEOUT_MS]）で打ち切る。届いた版は通常の取り込み経路にも流れる。
      */
-    private suspend fun refetchOwnReplaceable(kind: Int, dTag: String? = null): OwnRefetch.Result {
+    private suspend fun refetchOwnReplaceable(kind: Int, dTag: String? = null, haveLocal: Boolean = true): OwnRefetch.Result {
         val me = myPubkey ?: return OwnRefetch.Result.Unreachable
         val subId = "ownref_${kind}_${Random.nextInt(1_000_000)}"
         val collector = OwnRefetchCollector()
-        val targets = (q.allRelays().executeAsList().filter { it.read != 0L || it.write != 0L }.map { it.url } + indexerRelays)
+        val rows = q.allRelays().executeAsList()
+        val targets = (rows.filter { it.read != 0L || it.write != 0L }.map { it.url } + indexerRelays)
             .map { normalizeRelayUrl(it) }.filter { it.isNotBlank() }.toSet()
+        val writeRelays = rows.filter { it.write != 0L }.map { normalizeRelayUrl(it.url) }.toSet()
         ownRefetches.update { it + (subId to collector) }
         try {
             subscribeTargeted(
@@ -4323,7 +4600,9 @@ class EventRepository(
         val latest = withContext(Dispatchers.Default) {
             OwnRefetch.latest(collector.events.value, me, kind, dTag) { EventCrypto.verify(it) }
         }
-        return OwnRefetch.outcome(collector.eose.value.size, latest)
+        // [#1108] 手元に一度も版が無いときは、書き込みリレーの半数以上が応答していなければ「リストが無い」と決めない
+        val eose = collector.eose.value.mapTo(HashSet()) { normalizeRelayUrl(it) }
+        return OwnRefetch.outcome(eose, latest, haveLocal, targets, writeRelays)
     }
 
     /**
@@ -4337,7 +4616,8 @@ class EventRepository(
         notify: Boolean = true,
         localAt: () -> Long,
     ): OwnRefetch.Result {
-        val r = refetchOwnReplaceable(kind, dTag)
+        // [#1108] 手元に版があるか（無ければ、取り直しの「どこにも無い」の判断を厳しくする）
+        val r = refetchOwnReplaceable(kind, dTag, haveLocal = localAt() > 0L)
         val latest = (r as? OwnRefetch.Result.Reached)?.latest
         val caughtUp = latest == null || localAt() >= latest.createdAt ||
             withTimeoutOrNull(OwnRefetch.CATCH_UP_MS) { while (localAt() < latest.createdAt) delay(50); true } == true
@@ -4374,7 +4654,14 @@ class EventRepository(
             }
             val valid = withContext(Dispatchers.Default) {
                 val valid = batch.filter { EventCrypto.verify(it) }   // 重い署名検証は Default で
-                if (valid.isNotEmpty()) q.transaction { valid.forEach { runCatching { ingest(it) } } }
+                if (valid.isNotEmpty()) {
+                    val ok = valid.mapTo(HashSet()) { it.id }
+                    ingestInTransaction(valid) {
+                        // [#1093] 投稿が届いたリレーを残す（リレーを指定したグローバルカラムの表示で引く）。
+                        // 手元にある投稿がほかのリレーから重ねて届いたときも書く（dedup 前の origins を見る）。
+                        origins.forEach { (e, url) -> if (e.id in ok) recordEventRelay(e, url) }
+                    }
+                }
                 valid
             }
             // 署名の通ったものだけ受信元を記録（ヒントに使うのは表示できるイベントだけ）。
@@ -4392,7 +4679,33 @@ class EventRepository(
      */
     internal fun ingestLocal(events: List<NostrEvent>) {
         val valid = events.filter { EventCrypto.verify(it) }
-        q.transaction { valid.forEach { runCatching { ingest(it) } } }
+        ingestInTransaction(valid)
+    }
+
+    /**
+     * 検証済みのイベントを 1 つのトランザクションで取り込む。
+     *
+     * 先頭で書き込みロックを取る（[app.nostrdeck.db.NostrQueries.takeWriteLock]）。取り込みは「読んでから書く」ので、
+     * 読んだあとに別の接続（Desktop はスレッドごとに接続が違う。設定の保存など）が書き込むと、書き込みに移れずに失敗する。
+     * 失敗は下の runCatching が握りつぶすので、そのバッチのイベントが黙って消えていた。先にロックを取っておけば、
+     * ほかの書き込みは終わるまで待つ。
+     */
+    private fun ingestInTransaction(valid: List<NostrEvent>, after: () -> Unit = {}) {
+        q.transaction {
+            runCatching { q.takeWriteLock() }
+            valid.forEach { runCatching { ingest(it) } }
+            after()   // 同じトランザクションの中で続けて書くもの（[#1093] 届いたリレーの記録）
+        }
+    }
+
+    /**
+     * [#1093] 投稿（kind:1）が [url] のリレーから届いたことを DB に残す。取り込みと同じトランザクションの中で呼ぶ。
+     * 取り込みで弾かれて手元に無いもの（削除済みなど）には付かない（`insertEventRelay` が event の行を見る）。
+     */
+    private fun recordEventRelay(e: NostrEvent, url: String) {
+        if (e.kind != 1) return
+        val relay = ColumnRelayScope.normalize(url)
+        if (relay.isNotEmpty()) q.insertEventRelay(relay, e.id)
     }
 
     /** 1イベントの取り込み（署名検証は [ingestLoop] で済ませ、ここは DB 書き込み＋副作用のみ）。 */
@@ -4433,10 +4746,13 @@ class EventRepository(
                 q.insertEvent(e.id, e.pubkey, e.kind.toLong(), e.createdAt, e.content, tagsToJson(e.tags), e.sig)
                 indexTags(e)
                 requestProfile(e.pubkey)
+                // [#1100] 埋め込みはリポストした人が書いた文字列。リレーから届いた投稿と同じ確認（署名・種別・
+                // 削除済みかどうか）を通してから取り込む。確かめずに保存すると、他人名義の投稿や DM に見える行を作れる。
+                // 手元にある元投稿は検証し直さない（同じリポストが複数のリレーから届くたびに署名を確かめない）。
                 parseEmbeddedEvent(e.content)?.let { orig ->
-                    q.insertEvent(orig.id, orig.pubkey, orig.kind.toLong(), orig.createdAt, orig.content, tagsToJson(orig.tags), orig.sig)
-                    indexTags(orig)
-                    requestProfile(orig.pubkey)
+                    if (RepostEmbed.acceptable(e, orig) && q.eventById(orig.id).executeAsOneOrNull() == null &&
+                        EventCrypto.verify(orig)
+                    ) ingest(orig)
                 }
             }
             42 -> {
@@ -4459,7 +4775,22 @@ class EventRepository(
             }
             0 -> upsertProfile(e)
             3 -> { updateFollows(e); captureContacts(e) }  // 自分のフォロー更新＋全 pubkey の集計[#96/#97/#98]
-            10002 -> { captureNip65(e); if (relayListRep.accept(e, myPubkey)) applyRelayList(relayListRep.state.value) }
+            10002 -> {
+                captureNip65(e)
+                // [#1109] リレー表へ反映するのは、反映済みの版より**新しい**版だけ。同じ版（発行のエコー・取り直し・
+                // 再接続のたびに届く）を当て直すと、設定画面で変えてまだ公開していない Read / Write を発行済みの内容で
+                // 書き戻し、そのあとの「保存して公開」が変更前の内容を発行していた。
+                val appliedAt = relayListRep.at
+                if (relayListRep.accept(e, myPubkey) && e.createdAt > appliedAt) {
+                    // 反映済みの版の控えがまだ無い（更新後の最初の起動・ログイン直後）ときは、足すだけにする。
+                    // 最初に届くのが最新の版とは限らない。古い版で行を消して接続を閉じると、新しい版を持つリレーを
+                    // 受け取る前に切ってしまい、追いつけなくなる。外れた行は、次の版か次の起動で消す（[pruneRelayListOnStart]）。
+                    val first = appliedAt == 0L
+                    applyRelayList(relayListRep.state.value, prune = !first)
+                    saveRelayListVersion()   // 取り込みと同じトランザクションの中で控える
+                    q.putSetting(RELAY_LIST_PRUNE_KEY, if (first) "1" else "")
+                }
+            }
             10000 -> updateMuteList(e)    // NIP-51 ミュートリスト
             10001 -> updatePinnedList(e)  // NIP-51 固定投稿（プロフィール上部）
             10003 -> updateBookmarkList(e) // NIP-51 ブックマーク
@@ -5118,7 +5449,12 @@ class EventRepository(
         pinsAtByAuthor[e.pubkey] = e.createdAt
         val ids = e.tags.filter { it.size >= 2 && it[0] == "e" }.map { it[1] }.distinct()
         pinsByAuthor.value = pinsByAuthor.value + (e.pubkey to ids)
-        if (ids.isNotEmpty()) subscribeAll("pinitems_${e.pubkey.take(8)}", Filter(ids = ids, limit = ids.size))
+        if (ids.isNotEmpty()) {
+            // [#1111] 固定投稿の中身は 1 回取れば足りる。取り終えたら閉じる（開いたプロフィールの数だけ残さない）。
+            val subId = "pinitems_${e.pubkey.take(8)}"
+            subscribeAll(subId, Filter(ids = ids, limit = ids.size))
+            scheduleTransientCleanup(subId, delayMs = hintFetchOpenMs)
+        }
         if (e.pubkey == myPubkey) {   // 自分の分は編集用リストにも反映（other/content を温存）。
             pinnedList.at = e.createdAt
             pinnedList.content = e.content
@@ -5183,7 +5519,12 @@ class EventRepository(
     /** 指定ユーザーの固定投稿を購読し、固定 note を追加順で返す（ProfileColumn 上部用）。 */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun pinnedNotesFor(pubkey: String): Flow<List<NoteUi>> {
-        subscribeAll("pins_${pubkey.take(8)}", Filter(kinds = listOf(10001), authors = listOf(pubkey), limit = 1))
+        // [#1111] 固定投稿の一覧（kind:10001）は置き換え可能な 1 件。取り終えたら閉じる。張ったままだと、開いた
+        // プロフィールの数だけ購読が残り、再接続のたびに全読み込みリレーへ張り直される（閉じるのはアカウント削除のときだけだった）。
+        // 自分の固定投稿の変化は、別の購読（pinnedlist）が拾う。
+        val subId = "pins_${pubkey.take(8)}"
+        subscribeAll(subId, Filter(kinds = listOf(10001), authors = listOf(pubkey), limit = 1))
+        scheduleTransientCleanup(subId, delayMs = hintFetchOpenMs)
         return pinsByAuthor.map { it[pubkey] ?: emptyList() }.distinctUntilChanged()
             .flatMapLatest { notesByIds(it) }.flowOn(Dispatchers.Default)
     }
@@ -5346,7 +5687,7 @@ class EventRepository(
         if (e.createdAt < followsAt) return
         ownContacts = e   // [#475] 再発行でタグ・content を失わないよう版ごと持つ
         followsAt = e.createdAt
-        follows.value = e.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1] }
+        follows.value = ContactListEdit.follows(e.tags)   // [#1117] 同じ p が 2 回あっても 1 つに（一覧の key が重複して落ちる）
     }
 
     // ---- [#96/#97/#98] ソーシャルグラフ（任意 pubkey の kind:3 集計） ----
@@ -5367,7 +5708,7 @@ class EventRepository(
         if (e.pubkey in contactsInterest) {
             val prev = contactsByAuthor.value[e.pubkey]
             if (prev == null || prev.first < e.createdAt) {
-                val ps = e.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1] }
+                val ps = ContactListEdit.follows(e.tags)   // [#1117] 重複を除く（「フォロー中」一覧の key が重複して落ちる）
                 contactsByAuthor.value = contactsByAuthor.value + (e.pubkey to (e.createdAt to ps))
             }
         }
@@ -5586,11 +5927,14 @@ class EventRepository(
      * 受信した自分の kind:10002 を relay 表と接続に反映する（受信ゲートと State は [relayListRep]）。
      * [entries] は受け入れた版の r タグから導出したリレー設定。
      */
-    private fun applyRelayList(entries: List<RelayPref>) {
+    private fun applyRelayList(entries: List<RelayPref>, prune: Boolean = true) {
         entries.forEach {
             q.upsertRelay(it.url, if (it.read) 1 else 0, if (it.write) 1 else 0, "nip65")
             if (it.read) ensureRelay(it.url)
         }
+        // [#1109] この版から外れた NIP-65 の行を消す。残すと、ほかの端末で外したリレーを読み書きし続け、
+        // この端末の「保存して公開」（表の全行から作る）で復活する。手で足した行（manual）は残す。
+        if (prune) dropStaleNip65Rows(entries)
         // [#default-purge] 自分の NIP-65 が取れたら、ブートストラップ用 default リレーは用済み。
         // 一覧から削除し接続も閉じる（同じ URL が NIP-65 にあれば upsert で nip65 へ昇格済みなので対象外）。
         // read できるリレーが1つも無いリストの場合だけは、接続手段を失わないよう default を残す。
@@ -5598,13 +5942,81 @@ class EventRepository(
             val keep = entries.map { it.url }.toSet()
             q.allRelays().executeAsList()
                 .filter { it.source == "default" && normalizeRelayUrl(it.url) !in keep }
-                .forEach { row ->
-                    val u = normalizeRelayUrl(row.url)
-                    q.deleteRelay(row.url)
-                    scope.launch(relayDispatcher) {
-                        relays.remove(u)?.let { it.stop(); refreshRelayConns() }
-                    }
+                .forEach { row -> dropRelayRow(row.url) }
+        }
+        // [#1109] 外した結果、読み込みリレーが 1 つも無くなる版（空・書き込みだけの一覧）では、既定のリレーを戻す。
+        if (q.allRelays().executeAsList().none { it.read != 0L }) {
+            bootstrapUrls.forEach { q.insertRelayIfAbsent(normalizeRelayUrl(it), 1, 1, "default") }
+        }
+    }
+
+    /**
+     * [#1109] リレー表に反映済みの自分の kind:10002 の版（生タグ + created_at）を KV に控える。
+     * **呼び出したスレッドでそのまま書く**（受信のときは取り込みのトランザクションの中。リレー表の書き換えと同時に確定する）。
+     */
+    private fun saveRelayListVersion() {
+        q.putSetting(RELAY_LIST_KEY, json.encodeToString(OwnListBackup.serializer(), OwnListBackup(relayListRep.tags, relayListRep.at)))
+    }
+
+    /** [#1109] 起動時: 控えた版を戻す（これより古い版が届いても、リレー表を巻き戻さない）。 */
+    private fun restoreRelayListVersion() {
+        val raw = q.getSetting(RELAY_LIST_KEY).executeAsOneOrNull()?.ifBlank { null } ?: return
+        val b = runCatching { json.decodeFromString(OwnListBackup.serializer(), raw) }.getOrNull() ?: return
+        relayListRep.commit(b.tags, b.at)
+        pruneRelayListOnStart()
+    }
+
+    /**
+     * [#1109] 前回、控えが無い状態で足すだけにした版（[RELAY_LIST_PRUNE_KEY]）の後始末。そのセッションの間に届いた
+     * いちばん新しい版が控えに残っているので、起動時にその版から外れた NIP-65 の行を消す。
+     */
+    private fun pruneRelayListOnStart() {
+        if (q.getSetting(RELAY_LIST_PRUNE_KEY).executeAsOneOrNull() != "1") return
+        dropStaleNip65Rows(relayListRep.state.value)
+        if (q.allRelays().executeAsList().none { it.read != 0L }) {
+            bootstrapUrls.forEach { q.insertRelayIfAbsent(normalizeRelayUrl(it), 1, 1, "default") }
+        }
+        q.putSetting(RELAY_LIST_PRUNE_KEY, "")
+    }
+
+    /** [#1109] [entries]（反映する版）に載っていない NIP-65 の行を消す。 */
+    private fun dropStaleNip65Rows(entries: List<RelayPref>) {
+        val listed = entries.map { normalizeRelayUrl(it.url) }.toSet()
+        RelayListApply.staleNip65Rows(q.allRelays().executeAsList().map { it.url to it.source }, listed) { normalizeRelayUrl(it) }
+            .forEach { url -> dropRelayRow(url) }
+    }
+
+    /**
+     * リレー表から 1 行消す。接続は、ほかの用途で使っていなければ閉じる。
+     *
+     * 受け取ったリレーリストから外れたリレーでも、自分の DM リレー・リレーを指定したカラム・チャンネルの接続として
+     * 使っていることがある。無条件に閉じると、つなぎ直す経路が無く、そのセッションの間 DM やカラムが届かなくなる。
+     *  - 開いているカラムが掴んでいる（[transientPins]）: そのまま残す
+     *  - リレーを限定した購読の送り先になっている: 接続は残し、全リレー向けの購読だけ外す（読み込みリレーではなくなった）
+     *  - どちらでもない: 閉じる
+     * 読み込みリレー向けの購読は、リレー表の変化を見て [retargetReadSubs] が外す。
+     */
+    private fun dropRelayRow(url: String) {
+        val u = normalizeRelayUrl(url)
+        q.deleteRelay(url)
+        scope.launch(relayDispatcher) {
+            val client = relays[u] ?: return@launch
+            val pinned = transientPins[u]?.isNotEmpty() == true
+            val targeted = subTargets.any { (subId, targets) -> subId !in readSubs && u in targets }
+            when (RelayListApply.onDropped(pinned = pinned, targeted = targeted)) {
+                RelayListApply.Dropped.KEEP -> Unit
+                RelayListApply.Dropped.DEMOTE -> {
+                    activeSubs.keys.filter { it !in subTargets }.forEach { client.unsubscribe(it) }
+                    unlimitedServed.remove(u)
                 }
+                RelayListApply.Dropped.CLOSE -> {
+                    relays.remove(u)
+                    client.stop()
+                    hintRelays.remove(u)
+                    unlimitedServed.remove(u)
+                    refreshRelayConns()
+                }
+            }
         }
     }
 
@@ -5738,6 +6150,9 @@ class EventRepository(
             // [#140] event.tags は再コンポーズ最適化のため空で持つ（従来仕様）。表示に必要な
             // imeta（dim/blurhash/thumb）だけをここで抽出して NoteUi に載せる。
             imeta = app.nostrdeck.model.imetaInfo(tags),
+            // [#1129] ミュートの判定（ハッシュタグ・スレッド）に要るタグの値だけを写す。
+            hashtags = tags.filter { it.size >= 2 && it[0] == "t" }.map { it[1].lowercase() }.distinct(),
+            refEventIds = tags.filter { it.size >= 2 && it[0] == "e" }.map { it[1] }.distinct(),
         )
     }
 
@@ -5756,9 +6171,11 @@ class EventRepository(
                 val origId = eTag?.getOrNull(1)
                 // 元ノートも通常表示と同じく引用/返信を解決する（俳句bot 等の nevent 引用が
                 // リポスト経由だと生リンクのまま残っていた）。
+                // [#1100] 埋め込みを直接は表示しない。確かめて取り込んだもの（[ingest] の 6 / 16）だけが手元にある。
+                // 手元に無ければ、下で元投稿を取りに行く（削除済みの投稿は取り込まれないので、出ないまま）。
                 val origRow = origId?.let { q.eventById(it).executeAsOneOrNull() }
+                    ?.takeUnless { PrivateKinds.isPrivate(it.kind.toInt()) }   // [#1133] DM の id を指すリポストで本文を出さない
                 val original = origRow?.let { withQuoteAndReply(toNoteUi(it, byPubkey[it.pubkey]), it, byPubkey) }
-                    ?: parseEmbeddedEvent(row.content)?.let { noteUiFromEvent(it, byPubkey) }
                 if (original == null) {
                     // 元ノートが未取得ならリポストを捨てず、リレーヒント(e タグ3要素目)付きで取得を促す。
                     // 届き次第フィードが再解決され、フォロー中の人のリポストが表示される。
@@ -5865,6 +6282,8 @@ class EventRepository(
     /** [M8-repost] イベント id を DB から解決して表示用 NoteUi に（無ければ null）。 */
     private fun resolveNoteUi(eventId: String, byPubkey: Map<String, app.nostrdeck.db.Profile>): NoteUi? {
         val row = q.eventById(eventId).executeAsOneOrNull() ?: return null
+        // [#1133] 復号済みの DM の行（kind:14。kind:4 の id は公開）は、引用カード・返信元に出さない（スレッドは #419）。
+        if (PrivateKinds.isPrivate(row.kind.toInt())) return null
         return toNoteUi(row, byPubkey[row.pubkey])
     }
 
@@ -5914,20 +6333,6 @@ class EventRepository(
             runCatching { parseTags(row.tags_json).any { it.size >= 2 && it[0] == "d" && it[1] == d } }
                 .getOrDefault(false)
         }?.id
-    }
-
-    /** [M8-repost] NostrEvent + 解決済み profile → NoteUi（content 埋め込みの元ノート用）。 */
-    private fun noteUiFromEvent(ev: NostrEvent, byPubkey: Map<String, app.nostrdeck.db.Profile>): NoteUi {
-        val prof = byPubkey[ev.pubkey]
-        val name = prof?.name?.takeIf { it.isNotBlank() } ?: ev.pubkey.take(10)
-        val (strippedText, images) = extractMedia(ev.content)
-        val text = strippedText ?: ""   // [#326] toNoteUi と同じ理由
-        return NoteUi(
-            event = ev,
-            author = Profile(ev.pubkey, name, prof?.handle ?: "", prof?.picture_url).nick(),
-            text = text, images = images,
-            imeta = app.nostrdeck.model.imetaInfo(ev.tags),   // [#140]
-        )
     }
 
     /** [M8-repost] pubkey → 表示用 Profile（未解決なら短縮 pubkey を名前に）。 */
@@ -6005,6 +6410,64 @@ class EventRepository(
             connectTimeoutMillis = 15_000   // 接続確立
             socketTimeoutMillis = 30_000    // 無通信（ソケット黙殺の検出）
         }
+    }
+
+    /**
+     * 他人が書いた URL（リンクカード・NIP-05・LNURL）を端末から取りに行くための HttpClient。
+     * リダイレクトを自動で追わない: 行き先を 1 つずつ確かめてから取りに行く（[getPublicText]）。
+     */
+    private val publicHttp = HttpClient {
+        followRedirects = false
+        install(HttpTimeout) {
+            requestTimeoutMillis = 30_000
+            connectTimeoutMillis = 10_000
+            socketTimeoutMillis = 15_000
+        }
+    }
+
+    /**
+     * 他人が書いた URL から、本文の先頭 [cap] バイトを取る。取りに行くのは公開の https のホストだけ
+     * （[app.nostrdeck.model.OutboundUrl.isPublicHttps]）。リダイレクトは [maxHops] 回まで、行き先を毎回確かめてから追う。
+     * 確かめずに取りに行くと、投稿を表示しただけで、利用者の端末から手元のネットワークの機器へリクエストを出させられる。
+     * 行き先が条件に合わない・取れないときは null。
+     */
+    private suspend fun getPublicText(
+        url: String,
+        cap: Int,
+        maxHops: Int = 3,
+        anyPort: Boolean = false,
+        sameSiteOnly: Boolean = false,
+        configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
+    ): String? {
+        var target = url
+        repeat(maxHops + 1) {
+            if (!app.nostrdeck.model.OutboundUrl.isPublicHttps(target, anyPort)) return null
+            // [sameSiteOnly]: 転送は、同じサイトの中（www の有無の違いまで）だけ追う
+            if (sameSiteOnly && !app.nostrdeck.model.OutboundUrl.sameSite(url, target)) return null
+            var next: String? = null
+            val text: String? = publicHttp.prepareGet(target, configure).execute { resp ->
+                val code = resp.status.value
+                if (code in 300..399) {
+                    next = resp.headers[HttpHeaders.Location]?.let { app.nostrdeck.model.OutboundUrl.resolveRedirect(target, it) }
+                    return@execute null
+                }
+                if (code !in 200..299) return@execute null
+                val ch = resp.bodyAsChannel()
+                val buf = ByteArray(cap)
+                var read = 0
+                while (read < cap) {
+                    val n = ch.readAvailable(buf, read, cap - read)
+                    if (n == -1) break
+                    read += n
+                }
+                runCatching { ch.cancel(null) }   // 残りは読まない（execute を抜けると接続ごと破棄される）
+                // 途中で切れた多バイト文字は decodeToString が置換文字にするだけで走査には影響しない。
+                buf.decodeToString(0, read)
+            }
+            if (text != null) return text
+            target = next ?: return null
+        }
+        return null
     }
 
     /** [#879] 文字から作る絵文字のフォント（作成フォームのプレビューを端末で描く。初回だけ取ってくる）。 */
@@ -6699,22 +7162,11 @@ class EventRepository(
                 // ページ後半に来る構成があるため 512KB まで緩和（それでも無ければ画像なしに劣化）。
                 val cap = if (isAmazonUrl(url)) 512_000 else 200_000
                 // [#137] ブラウザ風 UA を名乗らないと Amazon 等がボット扱いで 404/簡易ページを返す。
-                val html = uploadHttp.prepareGet(url) {
+                // リンクは他人が書いたもの。公開の https のホストだけを、リダイレクト先も確かめながら取りに行く。
+                val html = getPublicText(url, cap) {
                     header(HttpHeaders.UserAgent, OGP_UA)
                     header(HttpHeaders.AcceptLanguage, "ja-JP,ja;q=0.9,en;q=0.5")
-                }.execute { resp ->
-                    val ch = resp.bodyAsChannel()
-                    val buf = ByteArray(cap)
-                    var read = 0
-                    while (read < cap) {
-                        val n = ch.readAvailable(buf, read, cap - read)
-                        if (n == -1) break
-                        read += n
-                    }
-                    runCatching { ch.cancel(null) }   // 残りは読まない（execute を抜けると接続ごと破棄される）
-                    // 途中で切れた多バイト文字は decodeToString が置換文字にするだけで走査には影響しない。
-                    buf.decodeToString(0, read)
-                }
+                } ?: return@withContext null
                 val head = html.take(200_000)  // <head> を含む先頭のみ
                 fun meta(prop: String): String? {
                     // property="og:x" content="..." と content="..." property="og:x" の両順序に対応。
@@ -6775,11 +7227,17 @@ class EventRepository(
     suspend fun fetchLnurlPay(lud16: String): LnurlPay? = runCatching {
         withContext(Dispatchers.Default) {
             val at = lud16.indexOf('@'); if (at <= 0) return@withContext null
-            val url = "https://${lud16.substring(at + 1)}/.well-known/lnurlp/${lud16.substring(0, at)}"
-            val o = json.parseToJsonElement(uploadHttp.get(url).bodyAsText()).jsonObject
+            // lud16 は相手がプロフィールに書いた値。公開のホスト名だけ。
+            val domain = lud16.substring(at + 1).trim().lowercase()
+            if (!app.nostrdeck.model.OutboundUrl.isPublicHost(domain)) return@withContext null
+            val url = "https://$domain/.well-known/lnurlp/${lud16.substring(0, at).trim().encodeURLParameter()}"
+            val body = getPublicText(url, cap = LNURL_MAX_BYTES) ?: return@withContext null
+            val o = json.parseToJsonElement(body).jsonObject
             if (o["tag"]?.jsonPrimitive?.contentOrNull != "payRequest") return@withContext null
             LnurlPay(
-                callback = o["callback"]?.jsonPrimitive?.contentOrNull ?: return@withContext null,
+                // callback はサーバーの応答で決まる（署名済みの Zap リクエストを付けて取りに行く先）。公開の https だけ。
+                callback = o["callback"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { app.nostrdeck.model.OutboundUrl.isPublicHttps(it, anyPort = true) } ?: return@withContext null,
                 minSats = (o["minSendable"]?.jsonPrimitive?.long ?: 1000L) / 1000,
                 maxSats = (o["maxSendable"]?.jsonPrimitive?.long ?: 100_000_000L) / 1000,
                 commentAllowed = o["commentAllowed"]?.jsonPrimitive?.intOrNull ?: 0,
@@ -6792,13 +7250,15 @@ class EventRepository(
     /**
      * Zap invoice(bolt11) を取得する。allowsNostr のサーバには NIP-57 zap request(kind:9734)を
      * 署名して `nostr` パラメータで添付する。返り値の invoice を `lightning:` URI で外部ウォレットへ渡す。
-     * [eventId] を渡すとノートへの Zap（e タグ付き）、null ならプロフィール Zap。失敗は null。
+     * [eventId] を渡すとノートへの Zap（e タグ付き）、null ならプロフィール Zap。
+     * [#1098] 返ってきた請求書の額が頼んだ額と違えば [ZapInvoiceResult.AmountMismatch]（払わせない）。
      */
     suspend fun requestZapInvoice(
         recipientPubkey: String, lud16: String, amountSats: Long, comment: String,
         eventId: String?, targetKind: Int? = null,
-    ): String? = runCatching {
-        val pay = fetchLnurlPay(lud16) ?: return null
+    ): ZapInvoiceResult = runCatching {
+        if (amountSats <= 0 || amountSats > Long.MAX_VALUE / 1000) return ZapInvoiceResult.Failed
+        val pay = fetchLnurlPay(lud16) ?: return ZapInvoiceResult.Failed
         val msat = amountSats * 1000
         val lnurl = lnurlEncode(lud16)
         val sep = if ('?' in pay.callback) '&' else '?'
@@ -6821,8 +7281,8 @@ class EventRepository(
             sb.append("&comment=").append(comment.take(pay.commentAllowed).encodeURLParameter())
         }
         val resp = json.parseToJsonElement(uploadHttp.get(sb.toString()).bodyAsText()).jsonObject
-        resp["pr"]?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
+        ZapInvoiceCheck.verify(resp["pr"]?.jsonPrimitive?.contentOrNull, msat)
+    }.getOrElse { ZapInvoiceResult.Failed }
 
     /** lud16 を LNURL(bech32, hrp=lnurl) に符号化する（NIP-57 zap request の `lnurl` タグ/パラメータ用）。 */
     private fun lnurlEncode(lud16: String): String? = runCatching {
@@ -6834,6 +7294,8 @@ class EventRepository(
     // ---- [M13] NIP-57 Zap 受領(kind:9735) 集計（投稿ごとの合計 sats を表示する） ----
 
     private fun ingestZapReceipt(e: NostrEvent) {
+        // [#1127] 中身を確かめた受領だけを取り込む（合計・通知・スレッドの表示は、ここを通ったものだけを見る）。
+        if (!ZapReceiptCheck.accept(e) { EventCrypto.verify(it) }) return
         q.insertEvent(e.id, e.pubkey, 9735, e.createdAt, e.content, tagsToJson(e.tags), e.sig)
         indexTags(e)  // e/p タグを索引化（#e 集計・受信 Zap 通知に使う）
     }
@@ -7005,7 +7467,23 @@ class EventRepository(
     fun subscribeZaps(subId: String, noteIds: List<String>) {
         if (noteIds.isEmpty()) return
         openColumns.add(subId)
-        subscribeAll(subId, Filter(kinds = listOf(9735), eTags = noteIds.take(300), limit = 500))
+        val now = currentUnixTime()
+        scope.launch(relayDispatcher) {
+            // [#1085] 聞いた id は差分だけ、新しく加わった id だけ全件（[ZapReceiptRequest]）。加わった id が無ければ聞き直さない。
+            val plan = ZapReceiptRequest.plan(zapRequests[subId], noteIds, now) ?: return@launch
+            zapRequests[subId] = plan.state
+            // [#1085] 読み込みリレーだけに張る（カラムのタイムラインと同じ。Web の useZapReceipts と同じ送り先）。
+            // 以前は接続中の全リレー向けで、一時的につないだリレーにも id 300 件のフィルタを送っていた。
+            subscribeRead(subId, *plan.filters.toTypedArray())
+        }
+    }
+
+    /** [#1085] Zap の受け取りの購読ごとに、直前に聞いた内容。relayDispatcher 上でだけ触る。 */
+    private val zapRequests = mutableMapOf<String, ZapReceiptRequest.State>()
+
+    /** [#1085] 次は全件を聞き直す（キャッシュを消した・読み込みリレーが変わった）。 */
+    private fun resetZapRequests() {
+        scope.launch(relayDispatcher) { zapRequests.clear() }
     }
 
     // ---- [#270] 投稿詳細の反応集計（リアクション内訳 / リプライ・リポスト数） ----
@@ -7325,8 +7803,11 @@ class EventRepository(
     private fun updateDmRelayList(e: NostrEvent) {
         if ((dmRelaysAtByAuthor[e.pubkey] ?: 0L) >= e.createdAt) return
         dmRelaysAtByAuthor[e.pubkey] = e.createdAt
+        // [#1101] 相手の DM リレーは相手が書いたもの（そこへ gift wrap を送りに行く）。公開の wss:// だけ。
+        // 自分の DM リレーは自分で選んだものなので、今までどおり ws:// も通す。
         val urls = e.tags.filter { it.size >= 2 && it[0] == "relay" }.map { normalizeRelayUrl(it[1]) }
-            .filter { it.startsWith("wss://") || it.startsWith("ws://") }.distinct()
+            .filter { if (e.pubkey == myPubkey) it.startsWith("wss://") || it.startsWith("ws://") else externalRelayAllowed(it) }
+            .distinct()
         dmRelaysByAuthor.value = dmRelaysByAuthor.value + (e.pubkey to urls)
         // 自分の DM リレーが判明したら、そこへも接続して追加購読する（読み込みリレーの dm_inbox は維持。[#970] 合わせて Web と同じ範囲）。
         if (e.pubkey == myPubkey && urls.isNotEmpty()) {
@@ -7506,11 +7987,14 @@ class EventRepository(
         server: String? = null,
     ): String? =
         withContext(Dispatchers.Default) {
+            // [#1105] 送る直前に、取り除けるメタデータ（撮影場所など）を必ず落とす。画面側の加工を通らずに来たもの
+            // （プロフィールのアイコン・圧縮が終わる前に送った添付・動画）も、ここで止める。
+            val payload = app.nostrdeck.model.UploadSanitizer.clean(bytes, mime)
             val targets = if (server != null) listOfNotNull(q.mediaServerByUrl(server).executeAsOneOrNull())
             else q.enabledMediaServers().executeAsList()
             for (s in targets) {
                 val url = runCatching {
-                    uploadToServer(s.url, UploadProtocol.of(s.protocol), bytes, mime, filename, noTransform)
+                    uploadToServer(s.url, UploadProtocol.of(s.protocol), payload, mime, filename, noTransform)
                 }.getOrNull()
                 if (!url.isNullOrBlank()) return@withContext url
             }
@@ -7708,6 +8192,10 @@ class EventRepository(
 
         /** 引用/返信ヒント + インデクサで一時接続するリレーの上限（接続数の暴発防止）。 */
         const val HINT_RELAY_CAP = 16
+        /** [#1084] ヒントのリレーへの取得 REQ 1 本あたりの id の数。 */
+        const val HINT_FETCH_CHUNK = 100
+        /** [#1084] ヒントのリレーへの取得 REQ を開けておく時間の既定（[hintFetchOpenMs]）。 */
+        const val HINT_FETCH_OPEN_MS = 10_000L
 
         /** [#1024] Yo の対象（相手の kind:0）を取りに行くとき、相手の書き込みリレーから足す本数の上限。 */
         const val YO_AUTHOR_RELAYS = 3
@@ -7780,6 +8268,9 @@ class EventRepository(
         const val CLIENT_NAME = "Nostrism"
 
         /** [#137] OGP 取得時に名乗るブラウザ風 UA（Amazon 等のボット拒否を避ける）。 */
+        /** NIP-05（nostr.json）・LNURL のメタの応答として読む大きさの上限。 */
+        const val NIP05_MAX_BYTES = 4_000_000   // 全員分を 1 つの nostr.json で返すサイトがある
+        const val LNURL_MAX_BYTES = 512_000     // metadata に画像（base64）を入れるサービスがある
         const val OGP_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
 
@@ -7887,6 +8378,8 @@ class EventRepository(
 
 
         const val EMOJI_LIST_TAGS_KEY = "emoji_list_tags"
+        const val RELAY_LIST_KEY = "relay_list_tags"   // [#1109] 反映済みの kind:10002 の生タグ + created_at（OwnListBackup）
+        const val RELAY_LIST_PRUNE_KEY = "relay_list_prune_pending"   // [#1109] "1" = 次の起動で、控えた版から外れた行を消す
         const val EMOJI_SETS_KEY = "emoji_sets"   // [#1049] 参照している絵文字セット（kind:30030）の控え
         const val EMOJI_MAKER_LAST = "emoji_maker_last"   // [#834] 絵文字作成フォームの前回の設定（端末ごと・同期しない）
         const val NICKNAMES_KEY = "nicknames_tags"         // [#1040] 復号したニックネームのタグ + created_at（OwnListBackup）
@@ -7925,5 +8418,6 @@ class EventRepository(
 
         /** [#416] 会話ごとの既読基準時刻（`dm_seen:<pubkey>` = unix 秒）。 */
         const val DM_SEEN_PREFIX = "dm_seen:"
+        const val LAST_ACCOUNT_KEY = "last_account_pubkey"   // [#1102] 最後にログインしていた公開鍵（端末内の状態の持ち主）
     }
 }

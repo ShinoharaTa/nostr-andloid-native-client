@@ -75,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,7 +151,11 @@ fun LiveChannelRoom(
     LaunchedEffect(msgIds) { repo.subscribeChannelReactions("${spec.id}_rx", msgIds) }
     // 本文中の npub メンションを @表示名 に解決するための名前マップ。
     val names by remember { repo.profileNames() }.collectAsState(emptyMap())
-    val scope = rememberCoroutineScope()
+    // [#1117] 署名を伴う発行。署名の失敗（外部の署名アプリで拒否・時間切れ、解錠前）を受けてトーストで知らせる。
+    // 以前は画面のスコープで投げっぱなしで、受ける箇所が無くアプリが落ちた。
+    val launchSigned = rememberSignedLauncher()
+    val toast = rememberToaster()
+    val sendFailedMsg = stringResource(Res.string.dm_send_failed)
     // [#421] デッキのカラムは ⋯（[rememberColumnMenuActions]）に出すので、ここではデッキの外のときだけヘッダに出す。
     val joinItem = if (menu == null) rememberChannelJoinItem(channelId) else null
     val followingItem = if (menu == null) rememberChannelFollowingItem(channelId, spec.title) else null   // [#1061]
@@ -160,9 +165,13 @@ fun LiveChannelRoom(
         names = names,
         highlightMessageId = highlightMessageId,
         onOpenProfile = onOpenProfile,
-        onSend = { text, replyTo -> scope.launch { repo.publishChannelMessage(channelId, text, replyTo?.event) } },
-        onReact = { target, content, url -> scope.launch { repo.publishReaction(target, content, url, announce = true) } },   // [#732]
-        onReactMade = { target, made -> scope.launch { repo.publishMadeReaction(target, made) } },   // [#775]
+        // [#1117] 送れたかどうかを入力欄へ返す（送れなかったら、入力欄が文と返信先を戻す）。
+        onSend = { text, replyTo ->
+            signedOrFalse { repo.publishChannelMessage(channelId, text, replyTo?.event) }
+                .also { ok -> if (!ok) toast(sendFailedMsg) }
+        },
+        onReact = { target, content, url -> launchSigned { repo.publishReaction(target, content, url, announce = true) } },   // [#732]
+        onReactMade = { target, made -> launchSigned { repo.publishMadeReaction(target, made) } },   // [#775]
     )
 }
 
@@ -184,7 +193,8 @@ fun ChannelRoomColumn(
     menu: ColumnMenuActions? = null,
     onBack: (() -> Unit)? = null,
     names: Map<String, String> = emptyMap(),
-    onSend: ((String, ChannelMessage?) -> Unit)? = null,
+    /** 発言を送る。送れたら true（[#1117] false なら入力欄が文と返信先を戻す。失敗の知らせは呼び出し側が出す）。 */
+    onSend: (suspend (String, ChannelMessage?) -> Boolean)? = null,
     onReact: ((NostrEvent, String, String?) -> Unit)? = null,
     /** [#775] ピッカーの「絵文字を作る」で作った絵文字でリアクションする。null なら作るボタンを出さない。 */
     onReactMade: ((NostrEvent, MadeEmoji) -> Unit)? = null,
@@ -335,7 +345,12 @@ fun ChannelRoomColumn(
             Composer(
                 replyingTo = replyingTo,
                 onCancelReply = { replyingTo = null },
-                onSend = { text -> onSend(text, replyingTo); replyingTo = null },
+                onSend = { text ->
+                    // [#1117] 返信先は送信と同時に外し、送れなかったら戻す（待つ間に別の返信先を選んでいたら、そちらを残す）。
+                    val target = replyingTo
+                    replyingTo = null
+                    onSend(text, target).also { ok -> if (!ok && replyingTo == null) replyingTo = target }
+                },
                 onFocusChanged = {
                     inputFocused = it
                     DeckTextInputFocus.set(shortcutToken, it)   // [#858]
@@ -613,7 +628,10 @@ private fun MessageMenu(
         ReportDialog(
             onPick = { type ->
                 showReport = false
-                scope.launch { repo?.reportNote(m.event, type); toast(getString(Res.string.reported_toast)) }
+                // [#1117] 署名できなかったら「通報しました」を出さず、失敗を知らせる（投げっぱなしだと落ちる）。
+                scope.launch {
+                    toast(getString(if (signedOrFalse { repo?.reportNote(m.event, type) }) Res.string.reported_toast else Res.string.signed_action_failed))
+                }
             },
             onDismiss = { showReport = false },
         )
@@ -746,7 +764,8 @@ private fun Bubble(
 private fun Composer(
     replyingTo: ChannelMessage?,
     onCancelReply: () -> Unit,
-    onSend: (String) -> Unit,
+    /** 送れたら true。false なら文を入力欄へ戻す（[#1117]）。 */
+    onSend: suspend (String) -> Boolean,
     onFocusChanged: (Boolean) -> Unit = {},
 ) {
     val repo = LocalRepository.current
@@ -797,17 +816,30 @@ private fun Composer(
     val hasMedia = images.isNotEmpty() || videos.isNotEmpty()
     val canSend = (text.isNotBlank() || hasMedia) && !sending
     val uploadFailMsg = stringResource(Res.string.chat_upload_failed)
+    // [#1117] 入力欄は送信と同時に空にし（続けて打てるように）、送れなかったら文を戻す。以前は結果を見ずに
+    // 空にしていたので、署名に失敗すると（外部の署名アプリで拒否・時間切れ、解錠前）打った文が消えた。
+    val sendOrRestore: suspend (String) -> Unit = { body ->
+        if (!onSend(body)) {
+            val restored = restoreUnsentText(field.text, body)
+            field = TextFieldValue(restored, TextRange(restored.length))
+        }
+    }
     val send = {
         if (canSend) {
             if (!hasMedia) {
-                onSend(text.trim()); field = TextFieldValue("")
+                val body = text.trim()
+                field = TextFieldValue("")
+                scope.launch { sendOrRestore(body) }
             } else {
                 // メディアがあるときは先にアップロードし、URL を本文へ連結して送る。
                 sending = true
                 val body = text.trim()
                 scope.launch {
                     // [#685] 端末で変換済みの動画はサーバの再変換を断る（no_transform）。
-                    val urls = images.map { it.processed ?: it.src }.map { p -> repo?.uploadImage(p.bytes, p.mime, p.name) } +
+                    // [#1105] 圧縮が終わる前に送っても、元の画像（撮影場所などが入ったまま）は送らない。その場で加工してから送る
+                    // （投稿シートと同じ）。
+                    val urls = images.map { it.processed ?: processImage(it.src, imgPrefs.maxDimFor(resolution), imgPrefs.quality, it.edit) }
+                        .map { p -> repo?.uploadImage(p.bytes, p.mime, p.name) } +
                         videos.map { v ->
                             val p = v.processed ?: v.src
                             repo?.uploadImage(p.bytes, p.mime, p.name, noTransform = p !== v.src)
@@ -815,12 +847,14 @@ private fun Composer(
                     if (urls.any { it.isNullOrBlank() }) {
                         // 1件でも失敗したらメディア欠けで送らない。添付は残して再試行できるようにする。
                         toast(uploadFailMsg)
+                        sending = false
                     } else {
-                        onSend((listOf(body) + urls.filterNotNull()).filter { it.isNotBlank() }.joinToString("\n"))
                         field = TextFieldValue("")
                         images.clear(); videos.clear()
+                        sending = false
+                        // [#1117] 送れなかったら、アップロード済みの URL ごと文を戻す（もう一度送ればそのまま送れる）。
+                        sendOrRestore((listOf(body) + urls.filterNotNull()).filter { it.isNotBlank() }.joinToString("\n"))
                     }
-                    sending = false
                 }
             }
         }

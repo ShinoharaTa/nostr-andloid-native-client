@@ -48,9 +48,12 @@ object ImageProxy {
         val clean = url.trim()
         if (clean.isBlank()) return clean
         val host = hostOf(clean)
-        if (host in blockedHosts) return clean
         // 手元のサーバー（開発中のメディアサーバー・ストア用スクリーンショットのデモ画像）は公開プロキシから取れないので通さない。
-        if (host == "localhost" || host == "127.0.0.1" || host == "[::1]") return clean
+        // 他人の投稿の URL でも当てはまるので、[localPassthrough] を立てたとき（デモ・開発）だけにする。
+        if (localPassthrough && isLocalHost(host)) return clean
+        // プロキシに拒否されたホストは元 URL のまま返す（配信元へ直接つなぐ）。直接つないでよい URL のときだけ
+        // （拒否の学習に内部のアドレスが入っても、端末から内部の機器へは取りに行かない）。
+        if (host in blockedHosts && directAllowed(clean)) return clean
         val enc = clean.encodeURLParameter()
         val q = if (saver) minOf(quality, 60) else quality
         // 縮める基準（幅 w= か高さ h=）。縦横比は保たれる。
@@ -67,6 +70,23 @@ object ImageProxy {
      * 配信元へ直接つなぎたくない画像（[#1024] Yo に付いた絵。送り主が選んだ URL）は、true のときだけ読み込む。
      */
     fun viaProxy(url: String): Boolean = originOf(proxied(url)) != null
+
+    /**
+     * 手元のサーバー（localhost）の画像を、プロキシを通さずに直接読むか。ストア用スクリーンショットのデモと開発のときだけ true にする。
+     * 既定は false: 他人の投稿に書かれた `http://localhost:…` の画像を、端末の中へ取りに行かない。
+     */
+    @kotlin.concurrent.Volatile var localPassthrough: Boolean = false
+
+    private fun isLocalHost(host: String?): Boolean = host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+
+    /**
+     * 画像を、プロキシを通さずに配信元から直接取ってよい URL か。公開の https のホストだけ
+     * （[app.nostrdeck.model.OutboundUrl.isPublicHttps]。ポートは問わない）。プロキシで取れなかったときの取り直しと、
+     * プロキシを通さない読み込みの前に確かめる。URL は他人が書いたものなので、確かめないと、プロキシで取れない URL
+     * （内部のアドレスなど）を書くだけで、表示した人の端末から直接取りに行かせられる。
+     */
+    fun directAllowed(url: String): Boolean =
+        app.nostrdeck.model.OutboundUrl.isPublicWeb(url, anyPort = true) || (localPassthrough && isLocalHost(hostOf(url.trim())))
 
     /**
      * [proxied] が生成した URL から元画像 URL を復元する（プロキシ URL でなければ null）。
@@ -89,6 +109,28 @@ object ImageProxy {
         if (h in blockedHosts) return
         blockedHosts = blockedHosts + h  // copy-on-write
     }
+
+    /** [#1088] 「小さく出す画像」とみなす表示の大きさ（px。長い辺）。アイコン・カスタム絵文字・リンクカードの絵。 */
+    const val SMALL_TARGET_MAX_PX = 512
+
+    /** [#1088] 小さく出す画像を元 URL から直接取るときの、元のサイズの上限（バイト）。 */
+    const val SMALL_ORIGIN_MAX_BYTES = 1_000_000L
+
+    /**
+     * [#1088] 表示の大きさ（px。決まっていない辺は null）が「小さく出す画像」か。
+     * 両方とも決まっていなければ（元の大きさのまま出す）小さいとはみなさない。
+     */
+    fun isSmallTarget(widthPx: Int?, heightPx: Int?): Boolean {
+        val edge = listOfNotNull(widthPx, heightPx).maxOrNull() ?: return false
+        return edge <= SMALL_TARGET_MAX_PX
+    }
+
+    /**
+     * [#1088] 小さく出す画像を元 URL から直接取るのをやめるか（[contentLength] は元のサイズ。分からなければ null）。
+     * プロキシに拒否されたホストの画像は縮められないので、40dp のアイコンに数 MB の原寸を取ることがあった。
+     * サイズが分からないものは今までどおり取る。
+     */
+    fun originTooLarge(contentLength: Long?): Boolean = contentLength != null && contentLength > SMALL_ORIGIN_MAX_BYTES
 
     /** URL からホスト部（小文字）を取り出す。`scheme://host[:port]/...` 前提。失敗時 null。 */
     private fun hostOf(url: String): String? {

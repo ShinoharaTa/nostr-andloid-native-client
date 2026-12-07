@@ -1,9 +1,8 @@
+- Reduced data and battery use while reading timelines
+- On mobile data, video covers (first frame) are not loaded; loaded covers are reused
+- Avatars that fail to load show an initial
 - Fixed profile posts not loading or stopping; pinned posts are labeled
 - Filter notifications to people you follow
 - Single images are shown uncropped
 - Tap a reaction emoji in notifications to enlarge it and add custom emoji to your list
 - Faster emoji picker; custom emoji follow your list's order
-- "Mark all as read" in DMs
-- Bottom navigation bar option for single column (Settings → Display)
-- Hide chosen public chats from Following
-- Nicknames only you can see (profile ⋯)

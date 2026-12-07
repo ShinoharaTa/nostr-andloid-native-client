@@ -54,6 +54,9 @@ import okio.Path.Companion.toPath
 /** [#150] 既定リレー。端末の言語で切替（日本語なら日本リレーを含む）。初回シードのみに使う。 */
 private val DEFAULT_RELAYS = app.nostrdeck.data.defaultRelaysFor(java.util.Locale.getDefault().language)
 
+/** 共有シートから 1 回で受け取る画像の枚数の上限。 */
+private const val SHARED_IMAGE_MAX = 20
+
 class MainActivity : ComponentActivity() {
 
     // [#78] 未捕捉例外でアプリごと落とさない防御の底。リレーIO等の非同期例外はログに留める
@@ -187,16 +190,16 @@ class MainActivity : ComponentActivity() {
                     }
                     // [#201] 画像1枚（EXTRA_STREAM の単一 Uri）。受信側には読取権限が付与済み。
                     type.startsWith("image/") -> {
-                        val uri = intent.streamUri()
-                        if (uri != null) ExternalIntents.post(ExternalIntent.ShareImage(listOf(uri.toString())))
+                        val uris = listOfNotNull(intent.streamUri()).sharedImageUris()
+                        if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris))
                     }
                 }
             }
             // [#201] 共有ターゲット（複数）: EXTRA_STREAM の Uri 一覧を添付付きコンポーザーへ。
             Intent.ACTION_SEND_MULTIPLE -> {
                 if (intent.type?.startsWith("image/") != true) return
-                val uris = intent.streamUris()
-                if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris.map { it.toString() }))
+                val uris = intent.streamUris().sharedImageUris()
+                if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris))
             }
             // [#101] nostr: ディープリンク（nostr:npub1… / nostr://npub1… の両形式を許容）。
             Intent.ACTION_VIEW -> {
@@ -233,6 +236,12 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         else getParcelableExtra(Intent.EXTRA_STREAM)
 
+    /** 共有で受け取る URI は、ほかのアプリの content URI だけ（[app.nostrdeck.ui.SharedImageInput]）。枚数にも上限を付ける。 */
+    private fun List<Uri>.sharedImageUris(): List<String> =
+        map { it.toString() }
+            .filter { app.nostrdeck.ui.SharedImageInput.acceptableUri(it, packageName) }
+            .take(SHARED_IMAGE_MAX)
+
     @Suppress("DEPRECATION")
     private fun Intent.streamUris(): List<Uri> =
         (if (Build.VERSION.SDK_INT >= 33) getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -252,6 +261,8 @@ class MainActivity : ComponentActivity() {
         // [#358] バックグラウンド5分で全リレー接続を一時停止（モバイル通信量対策）。
         // onStart の onForeground() が対で再開する。
         if (::repository.isInitialized) repository.onBackground()
+        // [#1140] 再生中の動画を止める（裏で再生と通信を続けない）。onStart では再開しない（戻ったら、もう一度押す）。
+        app.nostrdeck.ui.ExoPlayerPool.pauseAll()
     }
 
     override fun onDestroy() {
@@ -275,7 +286,37 @@ class MainActivity : ComponentActivity() {
  * （= 一時的な失敗で圧縮を無駄に諦めない）。
  */
 internal object ProxyFallbackInterceptor : Interceptor {
+    /** [#1088] 取れないと分かった URL。しばらく取りに行かない。 */
+    private val failures = app.nostrdeck.ui.ImageFetchFailures()
+
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        val key = chain.request.data as? String
+        if (key != null && synchronized(failures) { failures.recentlyFailed(key, System.currentTimeMillis()) }) {
+            return ErrorResult(null, chain.request, ImageSkipped("recently failed"))
+        }
+        val result = try {
+            load(chain)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            rememberFailure(key, t)
+            throw t
+        }
+        if (result is ErrorResult) rememberFailure(key, result.throwable)
+        return result
+    }
+
+    private suspend fun load(chain: Interceptor.Chain): ImageResult {
+        val data = chain.request.data
+        // プロキシを通さない URL（拒否されたと学習済みのホスト等）。元のサイズのまま取ることになる。
+        if (data is String && ImageProxy.originOf(data) == null) {
+            // 配信元へ直接つなぐ読み込み。公開の https のホストだけ（URL は他人が書いたもの。内部のアドレスへ取りに行かない）。
+            if ((data.startsWith("http://", ignoreCase = true) || data.startsWith("https://", ignoreCase = true)) &&
+                !ImageProxy.directAllowed(data)
+            ) return ErrorResult(null, chain.request, ImageSkipped("not a public https url"))
+            oversizedForSmallTarget(chain, data)?.let { return it }
+            return chain.proceed()
+        }
         val result = try {
             chain.proceed()
         } catch (c: CancellationException) {
@@ -290,21 +331,107 @@ internal object ProxyFallbackInterceptor : Interceptor {
     /** リクエストがプロキシ URL なら元 URL で取り直す。プロキシ URL でなければ null。 */
     private suspend fun retryWithOrigin(chain: Interceptor.Chain, cause: Throwable?): ImageResult? {
         val origin = ImageProxy.originOf(chain.request.data) ?: return null
+        // 元 URL で取り直すのは、公開の https のホストだけ。プロキシで取れない URL（内部のアドレスなど）を書くだけで、
+        // 表示した人の端末から直接取りに行かせられないようにする。
+        if (!ImageProxy.directAllowed(origin)) return null
         // ポリシー拒否(400/403)のホストだけ学習して以後プロキシを回避する。
         if (isPolicyBlock(cause)) ImageProxy.markProxyBlocked(origin)
+        oversizedForSmallTarget(chain, origin)?.let { return it }
         val retry = chain.request.newBuilder().data(origin).build()
         return chain.withRequest(retry).proceed()
     }
 
-    /** 失敗原因が「プロキシによる恒久的な拒否」(HTTP 400/403)かどうか。 */
-    private fun isPolicyBlock(cause: Throwable?): Boolean {
+    /**
+     * [#1088] 小さく出す画像（アイコン・カスタム絵文字など）を元 URL から直接取るとき、元のサイズが上限を超えていたら
+     * 取らずに失敗として返す（表示は既定の絵）。プロキシに拒否されたホストは縮められないので、40dp のアイコンに
+     * 数 MB の原寸を取っていた。大きく出す画像（投稿の画像）と、サイズの分からないものは今までどおり取る。
+     */
+    private suspend fun oversizedForSmallTarget(chain: Interceptor.Chain, url: String): ImageResult? {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        val width = (chain.size.width as? coil3.size.Dimension.Pixels)?.px
+        val height = (chain.size.height as? coil3.size.Dimension.Pixels)?.px
+        if (!ImageProxy.isSmallTarget(width, height)) return null
+        // もう端末にあるものは聞かない（取る量は増えない。表示も待たせない）。
+        if (cachedOnDisk(chain.request.context, url)) return null
+        val length = OriginSize.contentLength(url)
+        if (!ImageProxy.originTooLarge(length)) return null
+        return ErrorResult(null, chain.request, ImageSkipped("origin is $length bytes"))
+    }
+
+    private suspend fun cachedOnDisk(context: android.content.Context, url: String): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            listOfNotNull(
+                SingletonImageLoader.get(context).diskCache,
+                app.nostrdeck.ui.EmojiImageCache.loader(context).diskCache,
+            ).any { cache -> runCatching { cache.openSnapshot(url)?.use { true } ?: false }.getOrDefault(false) }
+        }
+
+    private fun rememberFailure(key: String?, cause: Throwable) {
+        if (key == null || cause is CancellationException) return
+        val definitive = when {
+            cause is ImageSkipped -> cause.message != "recently failed"   // 期限を延ばさない
+            else -> app.nostrdeck.ui.ImageFetchFailures.isDefinitive(httpStatusOf(cause), io = isIoFailure(cause))
+        }
+        if (definitive) synchronized(failures) { failures.record(key, System.currentTimeMillis()) }
+    }
+
+    private fun httpStatusOf(cause: Throwable?): Int? {
         var e: Throwable? = cause
         var depth = 0
         while (e != null && depth < 8) {
-            if (e is HttpException) return e.response.code == 400 || e.response.code == 403
+            if (e is HttpException) return e.response.code
+            e = e.cause
+            depth++
+        }
+        return null
+    }
+
+    private fun isIoFailure(cause: Throwable?): Boolean {
+        var e: Throwable? = cause
+        var depth = 0
+        while (e != null && depth < 8) {
+            if (e is java.io.IOException) return true
             e = e.cause
             depth++
         }
         return false
+    }
+
+    /** 失敗原因が「プロキシによる恒久的な拒否」(HTTP 400/403)かどうか。 */
+    private fun isPolicyBlock(cause: Throwable?): Boolean {
+        val code = httpStatusOf(cause)
+        return code == 400 || code == 403
+    }
+}
+
+/** [#1088] 取りに行かずに失敗として返した（しばらく前に取れなかった・元のサイズが大きすぎる）。 */
+internal class ImageSkipped(message: String) : RuntimeException(message)
+
+/**
+ * [#1088] 元 URL の画像のサイズ（HEAD の Content-Length）。小さく出す画像を直接取る前にだけ聞く。
+ * 結果は URL ごとに覚える（セッション内）。取れなければ null（今までどおり取る）。
+ */
+internal object OriginSize {
+    private const val UNKNOWN = -1L
+    private val client by lazy {
+        okhttp3.OkHttpClient.Builder().callTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
+    private val known = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 500
+    }
+
+    suspend fun contentLength(url: String): Long? {
+        synchronized(known) { known[url] }?.let { return it.takeIf { n -> n != UNKNOWN } }
+        val length = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                // 圧縮を頼まない（Content-Length を元のサイズで受け取る）。
+                val request = okhttp3.Request.Builder().url(url).head().header("Accept-Encoding", "identity").build()
+                client.newCall(request).execute().use { r ->
+                    if (r.isSuccessful) r.header("Content-Length")?.toLongOrNull() else null
+                }
+            }.getOrNull()
+        } ?: UNKNOWN
+        synchronized(known) { known[url] = length }
+        return length.takeIf { it != UNKNOWN }
     }
 }

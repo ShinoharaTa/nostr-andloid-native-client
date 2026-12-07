@@ -9,6 +9,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,7 +69,9 @@ fun Avatar(
 @Composable
 private fun AvatarCircle(seed: String, pictureUrl: String?, modifier: Modifier) {
     val shape = CircleShape
-    if (!pictureUrl.isNullOrBlank()) {
+    // [#1088] 取れなかった画像（消えた・大きすぎて取らなかった）は、画像なしと同じイニシャルにする（空の丸のままにしない）。
+    var failed by remember(pictureUrl) { mutableStateOf(false) }
+    if (!pictureUrl.isNullOrBlank() && !failed) {
         AsyncImage(
             model = ImageRequest.Builder(LocalPlatformContext.current)
                 .data(ImageProxy.proxied(pictureUrl, width = 256, quality = 80, animated = true))
@@ -73,6 +79,7 @@ private fun AvatarCircle(seed: String, pictureUrl: String?, modifier: Modifier) 
             contentDescription = seed,
             modifier = modifier.clip(shape).background(DeckColors.Surface3),
             contentScale = ContentScale.Crop,
+            onError = { failed = true },
         )
     } else {
         Box(
@@ -137,7 +144,8 @@ private fun earPath(cx: Float, cy: Float, r: Float, halfW: Float, base: Float, t
 /** 角丸四角版（チャンネルアイコン等）。親 Box を満たす。猫耳の対象外。 */
 @Composable
 fun AvatarSquare(seed: String, pictureUrl: String? = null, modifier: Modifier = Modifier) {
-    if (!pictureUrl.isNullOrBlank()) {
+    var failed by remember(pictureUrl) { mutableStateOf(false) }   // [#1088] 取れなければイニシャル
+    if (!pictureUrl.isNullOrBlank() && !failed) {
         AsyncImage(
             model = ImageRequest.Builder(LocalPlatformContext.current)
                 .data(ImageProxy.proxied(pictureUrl, width = 128, quality = 80, animated = true))
@@ -145,6 +153,7 @@ fun AvatarSquare(seed: String, pictureUrl: String? = null, modifier: Modifier = 
             contentDescription = seed,
             modifier = modifier.fillMaxSize().clip(RoundedCornerShape(DeckRadius.Md)),
             contentScale = ContentScale.Crop,
+            onError = { failed = true },
         )
     } else {
         Box(

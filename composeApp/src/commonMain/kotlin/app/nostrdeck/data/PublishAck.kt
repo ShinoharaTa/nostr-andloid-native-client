@@ -30,4 +30,13 @@ object PublishAck {
      * 上限を超えたものも対象外（手動の再送でだけ送る）。
      */
     fun shouldAutoRetry(attempts: Long): Boolean = attempts in 1 until MAX_AUTO_RETRY
+
+    /**
+     * [#1125] いま自動再送を走らせてよいか。つながっているリレーが 1 つも無いあいだは走らせない。
+     * 圏外のまま前面へ戻るたびに再送すると、送れるはずのない試行で回数（[MAX_AUTO_RETRY]）を使い切り、
+     * リアクションやリストの更新のように手動の「再送」が無いものは、回線が戻っても送られなくなる。
+     * 走らせなかったときは、間隔の制限（[RETRY_MIN_INTERVAL_SEC]）の起点も進めない（つながった時点ですぐ試せるように）。
+     */
+    fun canRetryNow(connectedRelays: Int, nowSec: Long, lastRetrySec: Long): Boolean =
+        connectedRelays > 0 && nowSec - lastRetrySec >= RETRY_MIN_INTERVAL_SEC
 }

@@ -10,11 +10,12 @@ import {
   useNicknames,
 } from "../../lib/nicknames";
 import { unixNow } from "../../lib/time";
-import { readRelays, requestOnce, subscribe, writeRelays } from "../../nostr/pool";
+import { refetchReached } from "../../nostr/ownReplaceable";
+import { readRelays, subscribe, writeRelays } from "../../nostr/pool";
 import { PublishError, type PublishFailure, publishEvent } from "../../nostr/publish";
 import type { Signer } from "../../nostr/signer";
 import { eventStore } from "../../nostr/store";
-import { currentSigner, useSession } from "../../signer/session";
+import { currentSigner, onSignerChange, useSession } from "../../signer/session";
 
 /**
  * [#1041] ニックネームの同期と保存（ネイティブ #1040 の EventRepository.setNickname / updateNicknames の Web 版）。
@@ -96,7 +97,8 @@ async function accept(me: string, event: NostrEvent): Promise<void> {
     tags = [];
   } else {
     try {
-      const cipher = currentSigner()?.nip44;
+      // 利用者の操作ではないので background（パスキーが未解錠でも、案内を積み続けない）
+      const cipher = currentSigner({ background: true })?.nip44;
       const parsed: unknown = cipher ? JSON.parse(await cipher.decrypt(me, event.content)) : null;
       if (isTagList(parsed)) tags = parsed;
     } catch {
@@ -115,6 +117,8 @@ async function accept(me: string, event: NostrEvent): Promise<void> {
 /**
  * ログイン中のアカウントのニックネームを、控えから戻し、リレーの最新版に追従する（起動時に 1 度）。
  * ログアウト・アカウントの切り替えではストアを空に戻す。戻り値は止める関数。
+ * [#1118] 同じアカウントのまま署名者が変わったら（パスキー保護中のアカウントの解錠など）、ロックを外して
+ * 手元の最新版を復号し直す。起動時は未解錠で復号できず、その版をロック済みとして二度と見なくなるため。
  */
 export function startNicknames(): () => void {
   let current: { me: string; subscription: Subscription } | null = null;
@@ -140,8 +144,16 @@ export function startNicknames(): () => void {
   };
   follow(useSession.getState().pubkey);
   const unsubscribe = useSession.subscribe((state) => follow(state.pubkey));
+  const unsubscribeSigner = onSignerChange(() => {
+    const me = current?.me;
+    if (!me || useSession.getState().pubkey !== me) return;
+    useNicknames.setState({ lockedAt: 0 });
+    const event = eventStore.getReplaceable(NICKNAMES_KIND, me, NICKNAMES_D);
+    if (event) void accept(me, event);
+  });
   return () => {
     unsubscribe();
+    unsubscribeSigner();
     current?.subscription.unsubscribe();
     current = null;
   };
@@ -169,14 +181,14 @@ async function setNicknameNow(me: string, target: string, nickname: string | nul
   const cipher = signer.nip44;
   if (!cipher) throw new NicknameError("no-cipher");
 
-  // complete = 少なくとも 1 つのリレーが応答した、error = どこからも応答が無かった
-  const reached = await new Promise<boolean>((resolve) => {
-    requestOnce(
-      [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
-      [{ kinds: [NICKNAMES_KIND], authors: [me], "#d": [NICKNAMES_D], limit: 1 }],
-      OWN_NICKNAMES_REFETCH_MS,
-    ).subscribe({ complete: () => resolve(true), error: () => resolve(false) });
-  });
+  // [#1124] 手元にもリレーにも版が無いときは、書き込みリレーの半数以上が応答していなければ「まだ無い」と
+  // 決めない（refetchReached）
+  const reached = await refetchReached(
+    [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
+    [{ kinds: [NICKNAMES_KIND], authors: [me], "#d": [NICKNAMES_D], limit: 1 }],
+    OWN_NICKNAMES_REFETCH_MS,
+    () => eventStore.getReplaceable(NICKNAMES_KIND, me, NICKNAMES_D) !== undefined,
+  );
   if (!reached) throw new NicknameError("unreachable");
   const latest = eventStore.getReplaceable(NICKNAMES_KIND, me, NICKNAMES_D);
   if (latest) await accept(me, latest);

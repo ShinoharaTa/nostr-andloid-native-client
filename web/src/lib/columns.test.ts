@@ -237,6 +237,10 @@ describe("editTemplate / editText / editRelays", () => {
     const hashtag = build("HASHTAG", { text: "#nostr" }, NONE, 100);
     expect(editTemplate(hashtag)).toBe("HASHTAG");
     expect(editText(hashtag)).toBe("nostr");
+    // [#1119] 大文字まじりの入力は小文字のタグにする（本文のタグを押して開く経路と同じ）
+    const upper = build("HASHTAG", { text: " #Nostr " }, NONE, 100);
+    expect(upper.title).toBe("#nostr");
+    expect(upper.filter.hashtags).toEqual(["nostr"]);
 
     const following = build("FOLLOWING", {}, NONE, 100);
     expect(editTemplate(following)).toBeNull();

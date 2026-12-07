@@ -3,9 +3,12 @@ import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createPasskeyVault,
+  getPasskeyVault,
   isPasskeySupported,
   PASSKEY_ROW_ID,
   type PasskeyVaultRow,
+  setPasskeyVaultForTest,
+  usePasskeyLock,
   type WebAuthnCredential,
   type WebAuthnCredentials,
 } from "./passkeyVault";
@@ -399,6 +402,100 @@ describe("unprotect", () => {
 
     expect(await db.vault.get(PASSKEY_ROW_ID)).toBeDefined();
     expect(await db.vault.get(VAULT_ROW_ID)).toBeUndefined();
+  });
+});
+
+describe("[#1118] 状態の購読（subscribe / usePasskeyLock）", () => {
+  /** 通知のたびに、その時点の状態（保護・解錠）を控える */
+  function watch(vault: ReturnType<typeof createPasskeyVault>) {
+    const seen: string[] = [];
+    const stop = vault.subscribe(() => {
+      seen.push(!vault.isProtected() ? "none" : vault.isUnlocked() ? "unlocked" : "locked");
+    });
+    return { seen, stop };
+  }
+
+  it("登録は 1 回だけ知らせる（途中の「保護中だが未解錠」を見せない）。解除・消去でも知らせる", async () => {
+    const { localVault, vault } = await setup();
+    await localVault.importPrivateKey(generateSecretKey());
+    const { seen, stop } = watch(vault);
+
+    await vault.enroll();
+    expect(seen).toEqual(["unlocked"]);
+
+    expect(await vault.unprotect()).toBe(true);
+    expect(seen).toEqual(["unlocked", "none"]);
+
+    await vault.enroll();
+    await vault.clear();
+    expect(seen).toEqual(["unlocked", "none", "unlocked", "none"]);
+
+    // 状態が変わらない操作では知らせない。購読をやめた後も知らせない
+    await vault.clear();
+    await vault.storedPubkey();
+    stop();
+    await vault.enroll();
+    expect(seen).toEqual(["unlocked", "none", "unlocked", "none"]);
+  });
+
+  it("起動し直した保管は、読み込みで未解錠（locked）、解錠で unlocked を知らせる。解錠の失敗では知らせない", async () => {
+    const { db, localVault, creds, vault } = await setup();
+    await localVault.importPrivateKey(generateSecretKey());
+    await vault.enroll();
+    const failing = createPasskeyVault({
+      database: async () => db,
+      credentials: () => fakeCredentials({ failGet: true }),
+      rpId: () => "test.example",
+    });
+    const failed = watch(failing);
+    await failing.storedPubkey();
+    expect(await failing.unlock()).toBeNull();
+    expect(failed.seen).toEqual(["locked"]);
+
+    const restarted = createPasskeyVault({
+      database: async () => db,
+      credentials: () => creds,
+      rpId: () => "test.example",
+    });
+    const { seen } = watch(restarted);
+    await restarted.storedPubkey();
+    expect(seen).toEqual(["locked"]);
+    await restarted.unlock();
+    expect(seen).toEqual(["locked", "unlocked"]);
+  });
+
+  it("usePasskeyLock はアプリの保管（getPasskeyVault()）の状態を写す", async () => {
+    const before = getPasskeyVault();
+    try {
+      const { db, localVault, creds, vault } = await setup();
+      await localVault.importPrivateKey(generateSecretKey());
+      await vault.enroll();
+      // アプリの保管でないものの変化は写さない
+      expect(usePasskeyLock.getState().state).toBe("none");
+
+      const restarted = createPasskeyVault({
+        database: async () => db,
+        localVault: () => localVault,
+        credentials: () => creds,
+        rpId: () => "test.example",
+      });
+      setPasskeyVaultForTest(restarted);
+      expect(usePasskeyLock.getState().state).toBe("none");
+      await restarted.storedPubkey();
+      expect(usePasskeyLock.getState().state).toBe("locked");
+      await restarted.unlock();
+      expect(usePasskeyLock.getState().state).toBe("unlocked");
+      await restarted.unprotect();
+      expect(usePasskeyLock.getState().state).toBe("none");
+
+      // 差し替えたら、新しい保管の状態に合わせる（前の保管の変化はもう写さない）
+      setPasskeyVaultForTest(vault);
+      expect(usePasskeyLock.getState().state).toBe("unlocked");
+      await restarted.clear();
+      expect(usePasskeyLock.getState().state).toBe("unlocked");
+    } finally {
+      setPasskeyVaultForTest(before);
+    }
   });
 });
 

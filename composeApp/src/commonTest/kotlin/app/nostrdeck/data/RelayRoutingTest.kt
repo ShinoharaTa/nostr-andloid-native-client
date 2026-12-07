@@ -33,6 +33,27 @@ class RelayRoutingTest {
         assertEquals(emptySet<String>() to read, RelayRouting.retarget(emptySet(), read))
     }
 
+    /**
+     * [#1084] つながったリレーへの張り直し。配信先を限定しない購読（自分のリスト類・取得用の REQ）は、
+     * 読み込みリレーとカラムが掴んだ接続にだけ張り直す。ヒントやインデクサへの一時接続には、限定 REQ だけ。
+     */
+    @Test
+    fun transient_relays_get_only_their_targeted_subscriptions_on_connect() {
+        val pinned = setOf("wss://chat.example")
+        assertTrue(RelayRouting.servesUnlimited("wss://yabu.me", read, pinned))
+        assertTrue(RelayRouting.servesUnlimited("wss://chat.example", read, pinned))
+        assertFalse(RelayRouting.servesUnlimited("wss://hint.example", read, pinned))
+        // 読み込みリレーがまだ分からない間（空）は、どこにも広げない（分かった時点で補う）。
+        assertFalse(RelayRouting.servesUnlimited("wss://yabu.me", emptySet(), emptySet()))
+
+        // 限定しない購読: 読み込みリレーには張り直し、一時接続には張り直さない。
+        assertTrue(RelayRouting.replaysOnConnect("wss://yabu.me", null, unlimited = true))
+        assertFalse(RelayRouting.replaysOnConnect("wss://hint.example", null, unlimited = false))
+        // 限定した購読: 配信先に含むリレーへ（一時接続でも）。含まなければ読み込みリレーでも張らない。
+        assertTrue(RelayRouting.replaysOnConnect("wss://hint.example", setOf("wss://hint.example"), unlimited = false))
+        assertFalse(RelayRouting.replaysOnConnect("wss://yabu.me", setOf("wss://hint.example"), unlimited = true))
+    }
+
     /** [#885] 一時接続のうち閉じてよいもの: リストに無く、限定 REQ の配信先でもなく、カラムが掴んでもいないもの。 */
     @Test
     fun idle_transients_exclude_list_targeted_and_pinned() {

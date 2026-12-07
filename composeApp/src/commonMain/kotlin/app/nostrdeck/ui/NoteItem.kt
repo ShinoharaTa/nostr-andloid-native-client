@@ -111,6 +111,8 @@ fun NoteItem(
 ) {
   val repo = LocalRepository.current
   val scope = rememberCoroutineScope()
+  // [#1117] 署名を伴う発行（リポスト・リアクション・通報）の入口。署名の失敗（拒否・時間切れ・解錠前）で落とさず、トーストで知らせる。
+  val launchSigned = rememberSignedLauncher(scope)
   val clipboard = rememberClipboardCopy()
   val me by (repo?.loggedInPubkey()?.collectAsState(null) ?: remember { mutableStateOf<String?>(null) })
   val bookmarks by (repo?.bookmarkIdsFlow()?.collectAsState() ?: remember { mutableStateOf(emptyList<String>()) })
@@ -141,6 +143,8 @@ fun NoteItem(
   var showReactionPicker by remember { mutableStateOf(false) }
   // ファボ/リアクションの取り消しは kind:5（削除イベント）の発行を伴うため、確認を挟む。
   var confirmUnreact by remember { mutableStateOf(false) }
+  // [#1139] ♡ の連打よけ（送信中と、結果がこの行の表示に届くまでは受け付けない。[DefaultReactionGate]）。
+  val reactGate = remember(note.event.id) { DefaultReactionGate() }
   // [#93] フォロー解除は kind:3（フォローリスト）の再発行を伴うため、確認を挟む。
   var confirmUnfollow by remember { mutableStateOf(false) }
   // [#94] ミュートは表示への影響が大きいため、確認してから実行する。
@@ -219,8 +223,8 @@ fun NoteItem(
         val nav = LocalNoteNav.current
         ReplyContextLine(
             name = parent.author.name,
-            // [#326] メディアのみの親は text="" になる。1行プレビューは空より生URLのほうが情報になる。
-            content = parent.text?.takeIf { it.isNotBlank() } ?: parent.event.content,
+            // [#1133] 注意書き（NIP-36）つきの返信元は、本文を出さず「センシティブな内容」だけ。
+            content = replyPreviewContent(parent, stringResource(Res.string.cw_sensitive)),
             avatarSeed = parent.event.pubkey,
             avatarUrl = parent.author.pictureUrl,
             onClick = nav?.let { { it.onEvent(parent.event.id) } },
@@ -373,7 +377,7 @@ fun NoteItem(
                         DeckDropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.note_repost)) },
-                                onClick = { repostMenu = false; scope.launch { repo?.publishRepost(note.event) } },
+                                onClick = { repostMenu = false; launchSigned { repo?.publishRepost(note.event) } },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.note_quote_repost)) },
@@ -385,10 +389,19 @@ fun NoteItem(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DefaultReactionButton(
                             content = defaultReaction.first, active = note.mineReacted,
+                            // [#1139] 処理中は押せなくする。素早く 2 回押すと、2 回目が手元に入った自分の kind:7 を見つけて
+                            // 確認なしで取り消し（kind:5）を出していた（署名が遅いと、逆に kind:7 を 2 つ出していた）。
+                            enabled = !reactGate.busy(note.mineReacted),
                             onClick = {
                                 // 付与済み→取り消し(kind:5)は確認を挟む。未付与→即送信。絵文字ピッカーは別途何度でも可。
-                                if (note.mineReacted) confirmUnreact = true
-                                else scope.launch { repo?.reactWithDefault(note.event) }
+                                when (reactionTap(note.mineReacted, reactGate.busy(note.mineReacted))) {
+                                    ReactionTap.IGNORE -> Unit
+                                    ReactionTap.CONFIRM_UNREACT -> confirmUnreact = true
+                                    ReactionTap.SEND -> {
+                                        val shown = note.mineReacted
+                                        launchSigned { reactGate.run(shown, expect = true) { repo?.reactWithDefault(note.event) } }
+                                    }
+                                }
                             },
                         )
                         // [#932] 付いたリアクションの数（すべての絵文字の合計）。ボタンの余白の分だけ左へ寄せ、
@@ -466,13 +479,22 @@ fun NoteItem(
                         }
                         DropdownMenuItem(
                             text = { Text(if (isBookmarked) stringResource(Res.string.note_unbookmark) else stringResource(Res.string.note_bookmark)) },
-                            onClick = { moreMenu = false; scope.launch { repo?.toggleBookmark(note.event.id) } },
+                            onClick = {
+                                moreMenu = false
+                                // [#1139] 発行の前に自分のリストを取り直すので数秒かかる。この行のスコープは行と一緒に止まり、
+                                // 行が画面から外れると黙って中断されていたので、最後までやりきる（ミュートと同じ）。
+                                scope.launch { withContext(NonCancellable) { repo?.toggleBookmark(note.event.id) } }
+                            },
                         )
                         // 自分の投稿だけ「プロフィールに固定」。他人はミュート。
                         if (isMine) {
                             DropdownMenuItem(
                                 text = { Text(if (isPinned) stringResource(Res.string.note_unpin_profile) else stringResource(Res.string.note_pin_profile)) },
-                                onClick = { moreMenu = false; scope.launch { repo?.togglePinned(note.event.id) } },
+                                onClick = {
+                                    moreMenu = false
+                                    // [#1139] ブックマークと同じく、行が画面から外れても最後までやりきる。
+                                    scope.launch { withContext(NonCancellable) { repo?.togglePinned(note.event.id) } }
+                                },
                             )
                             // [#319] NIP-09 削除リクエスト。自分の投稿だけ。確実に消える操作では
                             // ないので Warn 色にし、確認ダイアログでその旨を明示する。
@@ -633,9 +655,12 @@ fun NoteItem(
           confirmLabel = stringResource(Res.string.note_delete_confirm), destructive = true,
           onConfirm = {
               confirmDelete = false
+              // [#1139] 手元から消すとこの行も無くなる（スコープが止まる）ので、トーストまで最後までやりきる。
               scope.launch {
-                  val ok = repo?.requestDelete(note.event) == true
-                  toast(getString(if (ok) Res.string.note_delete_sent else Res.string.note_delete_failed))
+                  withContext(NonCancellable) {
+                      val ok = repo?.requestDelete(note.event) == true
+                      toast(getString(if (ok) Res.string.note_delete_sent else Res.string.note_delete_failed))
+                  }
               }
           },
           onDismiss = { confirmDelete = false },
@@ -647,7 +672,12 @@ fun NoteItem(
           title = stringResource(Res.string.unreact_title),
           text = stringResource(Res.string.unreact_text),
           confirmLabel = stringResource(Res.string.unreact_confirm), destructive = true,
-          onConfirm = { confirmUnreact = false; scope.launch { repo?.toggleReaction(note.event) } },
+          onConfirm = {
+              confirmUnreact = false
+              // [#1139] 取り消しも、結果が表示に届くまでは ♡ を受け付けない（その間に確認して取り消すと、付け直しになる）。
+              val shown = note.mineReacted
+              launchSigned { reactGate.run(shown, expect = false) { repo?.toggleReaction(note.event) } }
+          },
           onDismiss = { confirmUnreact = false },
       )
   }
@@ -708,17 +738,17 @@ fun NoteItem(
   // 絵文字リアクションピッカー（NIP-25/30）。選択で kind:7 を送る。
   if (showReactionPicker) {
       ReactionPickerSheet(
-          onPick = { content, imageUrl -> scope.launch { repo?.publishReaction(note.event, content, imageUrl, announce = true) } },   // [#732]
+          onPick = { content, imageUrl -> launchSigned { repo?.publishReaction(note.event, content, imageUrl, announce = true) } },   // [#732]
           onDismiss = { showReactionPicker = false },
           targetNote = note,
-          onMake = { made -> scope.launch { repo?.publishMadeReaction(note.event, made) } },   // [#775]
+          onMake = { made -> launchSigned { repo?.publishMadeReaction(note.event, made) } },   // [#775]
       )
   }
 
   // [#6] 通報（NIP-56 kind:1984）。理由を選んで報告イベントを発行する。
   if (showReport) {
       ReportDialog(
-          onPick = { type -> showReport = false; scope.launch { repo?.reportNote(note.event, type); toast(getString(Res.string.reported_toast)) } },
+          onPick = { type -> showReport = false; launchSigned { repo?.reportNote(note.event, type); toast(getString(Res.string.reported_toast)) } },
           onDismiss = { showReport = false },
       )
   }
@@ -838,9 +868,10 @@ private val ReactStarColor = Color(0xFFF5B301)
  * [reaction] タップ直後に色を反映（楽観的更新でラグ体感を消す）。kind:7 送信中はスピナー、
  * リレーからのエコーで [active]=true になったら pending 解除（remember(active) の再初期化）。
  * 送信失敗時は数秒で pending を解除して元に戻す。付与済み＝塗り＋鮮色、未付与＝枠線＋淡色。
+ * [#1139] [enabled] = false の間は押しても何もしない（前の操作の処理中。[DefaultReactionGate]）。
  */
 @Composable
-internal fun DefaultReactionButton(content: String, active: Boolean, onClick: () -> Unit) {
+internal fun DefaultReactionButton(content: String, active: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val isStar = content == "⭐" || content == "★"
     var pending by remember(active) { mutableStateOf(false) }
     LaunchedEffect(pending) { if (pending && !active) { delay(6000); pending = false } }
@@ -858,6 +889,8 @@ internal fun DefaultReactionButton(content: String, active: Boolean, onClick: ()
     }
     Box(
         Modifier.size(DeckDensity.ActionSize).clip(CircleShape).clickable {   // [#675]
+            // [#1139] 処理中のタップは、ここで受けて捨てる（clickable ごと無効にすると、タップが行に抜けて投稿が開く）。
+            if (!enabled) return@clickable
             if (!active) pending = true   // 楽観的に押下状態へ
             onClick()
         },

@@ -8,7 +8,15 @@ import { resetNip46ForTest, setNip46PoolForTest } from "./nip46";
 import { getNip46Store, NIP46_ROW_ID } from "./nip46Store";
 import { createNwcStore, getNwcStore, NWC_ROW_ID, setNwcStoreForTest } from "./nwcStore";
 import { createPasskeyVault, getPasskeyVault, PASSKEY_ROW_ID, setPasskeyVaultForTest } from "./passkeyVault";
-import { currentSigner, LoginError, SESSION_FLAG_KEY, SESSION_KEY, useSession } from "./session";
+import {
+  currentSigner,
+  LoginError,
+  onSignerChange,
+  SESSION_FLAG_KEY,
+  SESSION_KEY,
+  signerKey,
+  useSession,
+} from "./session";
 import { createKeyVault, type KeyVaultDb, VAULT_ROW_ID } from "./webKeyVault";
 
 afterEach(() => {
@@ -543,6 +551,80 @@ describe("パスキー保護(#543)", () => {
 
     expect(signer).toBeNull();
     expect(useToast.getState().queue).toContain("パスキーで解錠してください");
+  });
+
+  it("[#1118] 未解錠の間、裏の処理からの案内は 1 度だけ。利用者の操作でも同じトーストを積み続けない", async () => {
+    const db = await installTestVault();
+    const pubkey = await enrollPasskeyAndRestart(db, generateSecretKey());
+    saveSession(pubkey, "local");
+    await useSession.getState().restore();
+
+    // 裏で呼ぶ処理（DM の開始・ミュートリストの読み込み・リレーごとの AUTH への応答）は、何度呼んでも 1 度だけ
+    expect(currentSigner({ background: true })).toBeNull();
+    expect(currentSigner({ background: true })).toBeNull();
+    expect(useToast.getState().queue).toEqual(["パスキーで解錠してください"]);
+    useToast.setState({ queue: [] });
+    expect(currentSigner({ background: true })).toBeNull();
+    expect(useToast.getState().queue).toEqual([]);
+
+    // 利用者の操作では出すが、待ち行列に同じものがある間は積まない
+    expect(currentSigner()).toBeNull();
+    expect(currentSigner()).toBeNull();
+    expect(currentSigner()).toBeNull();
+    expect(useToast.getState().queue).toEqual(["パスキーで解錠してください"]);
+
+    // 表示し終えた後の操作ではもう一度出す
+    useToast.setState({ queue: [] });
+    expect(currentSigner()).toBeNull();
+    expect(useToast.getState().queue).toEqual(["パスキーで解錠してください"]);
+    useToast.setState({ queue: [] });
+
+    // 解錠してから起動し直した（また未解錠になった）ら、裏の処理からの案内をもう一度出す
+    await getPasskeyVault().unlock();
+    expect(currentSigner({ background: true })).not.toBeNull();
+    setPasskeyVaultForTest(createPasskeyVault({ database: async () => db }));
+    await getPasskeyVault().storedPubkey();
+    expect(currentSigner({ background: true })).toBeNull();
+    expect(useToast.getState().queue).toEqual(["パスキーで解錠してください"]);
+  });
+
+  it("[#1118] 解錠・保護の解除・登録で onSignerChange が呼ばれ、その時点で新しい署名者を返す", async () => {
+    const db = await installTestVault();
+    const pubkey = await enrollPasskeyAndRestart(db, generateSecretKey());
+    saveSession(pubkey, "local");
+    await useSession.getState().restore();
+    expect(signerKey()).toBe(`local:${pubkey}:locked`);
+
+    /** 知らせを受けた時点の signerKey() と、署名者があったか */
+    const seen: [string, boolean][] = [];
+    const stop = onSignerChange(() => seen.push([signerKey(), currentSigner({ background: true }) !== null]));
+
+    expect(await getPasskeyVault().unlock()).toBe(pubkey);
+    expect(seen).toEqual([[`local:${pubkey}:unlocked`, true]]);
+
+    // 保護の解除: 同じアカウントのまま鍵の置き場が local 行へ戻る（控えていた署名者は使えなくなる）
+    expect(await getPasskeyVault().unprotect()).toBe(true);
+    expect(seen.at(-1)).toEqual([`local:${pubkey}:none`, true]);
+
+    // ログアウト
+    useSession.getState().logout();
+    expect(seen.at(-1)).toEqual(["", false]);
+    const count = seen.length;
+
+    // 購読をやめた後は呼ばれない
+    stop();
+    useSession.setState({ status: "in", method: "nip46", pubkey });
+    expect(seen).toHaveLength(count);
+  });
+
+  it("[#1118] signerKey はログイン方式とアカウントで決まり、未ログインは空", () => {
+    expect(signerKey()).toBe("");
+    useSession.setState({ status: "in", method: "nip07", pubkey: PUBKEY });
+    expect(signerKey()).toBe(`nip07:${PUBKEY}`);
+    useSession.setState({ status: "in", method: "local", pubkey: PUBKEY });
+    expect(signerKey()).toBe(`local:${PUBKEY}:none`);
+    useSession.setState({ status: "out", method: null, pubkey: null });
+    expect(signerKey()).toBe("");
   });
 
   it("[条件D] 解錠すればローカル鍵と同じ Signer で署名できる", async () => {
