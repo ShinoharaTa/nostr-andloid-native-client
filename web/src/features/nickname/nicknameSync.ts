@@ -10,7 +10,8 @@ import {
   useNicknames,
 } from "../../lib/nicknames";
 import { unixNow } from "../../lib/time";
-import { readRelays, requestOnce, subscribe, writeRelays } from "../../nostr/pool";
+import { refetchReached } from "../../nostr/ownReplaceable";
+import { readRelays, subscribe, writeRelays } from "../../nostr/pool";
 import { PublishError, type PublishFailure, publishEvent } from "../../nostr/publish";
 import type { Signer } from "../../nostr/signer";
 import { eventStore } from "../../nostr/store";
@@ -180,14 +181,14 @@ async function setNicknameNow(me: string, target: string, nickname: string | nul
   const cipher = signer.nip44;
   if (!cipher) throw new NicknameError("no-cipher");
 
-  // complete = 少なくとも 1 つのリレーが応答した、error = どこからも応答が無かった
-  const reached = await new Promise<boolean>((resolve) => {
-    requestOnce(
-      [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
-      [{ kinds: [NICKNAMES_KIND], authors: [me], "#d": [NICKNAMES_D], limit: 1 }],
-      OWN_NICKNAMES_REFETCH_MS,
-    ).subscribe({ complete: () => resolve(true), error: () => resolve(false) });
-  });
+  // [#1124] 手元にもリレーにも版が無いときは、書き込みリレーの半数以上が応答していなければ「まだ無い」と
+  // 決めない（refetchReached）
+  const reached = await refetchReached(
+    [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
+    [{ kinds: [NICKNAMES_KIND], authors: [me], "#d": [NICKNAMES_D], limit: 1 }],
+    OWN_NICKNAMES_REFETCH_MS,
+    () => eventStore.getReplaceable(NICKNAMES_KIND, me, NICKNAMES_D) !== undefined,
+  );
   if (!reached) throw new NicknameError("unreachable");
   const latest = eventStore.getReplaceable(NICKNAMES_KIND, me, NICKNAMES_D);
   if (latest) await accept(me, latest);

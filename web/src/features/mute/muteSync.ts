@@ -2,7 +2,8 @@ import type { NostrEvent } from "nostr-tools/pure";
 import { Subscription, timer } from "rxjs";
 import { INDEXER_RELAYS, LOADING_TIMEOUT_MS } from "../../lib/columnRequest";
 import { unixNow } from "../../lib/time";
-import { readRelays, requestOnce, subscribe, writeRelays } from "../../nostr/pool";
+import { refetchReached } from "../../nostr/ownReplaceable";
+import { readRelays, subscribe, writeRelays } from "../../nostr/pool";
 import { PublishError, type PublishFailure, publishEvent } from "../../nostr/publish";
 import type { Signer } from "../../nostr/signer";
 import { eventStore } from "../../nostr/store";
@@ -149,16 +150,17 @@ export function startMuteList(): () => void {
 
 // ---- 変える（ネイティブ publishMuteList / muteUserPrivate / unmuteUser / addMuteWord / removeMuteWord） ----
 
-/** 自分の kind:10000 をリレーとインデクサから取り直す。どこからも応答が無ければ MuteListError("no-mute-list") */
+/**
+ * 自分の kind:10000 をリレーとインデクサから取り直す。どこからも応答が無ければ MuteListError("no-mute-list")。
+ * 手元にもリレーにも無いときは、書き込みリレーの半数以上が応答していなければ同じ扱い（#1124 refetchReached）
+ */
 async function refetchOwnMuteList(me: string): Promise<NostrEvent | null> {
-  // complete = 少なくとも 1 つのリレーが応答した、error = どこからも応答が無かった
-  const reached = await new Promise<boolean>((resolve) => {
-    requestOnce(
-      [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
-      [{ kinds: [10000], authors: [me], limit: 1 }],
-      OWN_MUTELIST_REFETCH_MS,
-    ).subscribe({ complete: () => resolve(true), error: () => resolve(false) });
-  });
+  const reached = await refetchReached(
+    [...new Set([...readRelays(), ...writeRelays(), ...INDEXER_RELAYS])],
+    [{ kinds: [10000], authors: [me], limit: 1 }],
+    OWN_MUTELIST_REFETCH_MS,
+    () => eventStore.getReplaceable(10000, me) !== undefined,
+  );
   if (!reached) throw new MuteListError("no-mute-list");
   return eventStore.getReplaceable(10000, me) ?? null;
 }

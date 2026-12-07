@@ -1,7 +1,7 @@
 import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { EMPTY, throwError } from "rxjs";
+import { throwError } from "rxjs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { followOwnRelayList } from "../../nostr/outbox";
 import {
@@ -19,6 +19,7 @@ import { eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
 import { renderWithRouter } from "../../test/renderWithRouter";
+import { allAnswered } from "../../test/requestOnce";
 import { useToast } from "../../ui/toast";
 import { RelaySection } from "./RelaySection";
 
@@ -80,7 +81,7 @@ async function save() {
 }
 
 it("wss:// だけ追加でき、削除・Read / Write の切り替えをして保存すると kind:10002 を発行する", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   renderWithRouter(<RelaySection />);
   // 一覧は既定 → 手動 → NIP-65、URL 昇順（ネイティブ allRelays と同じ）
   expect(rows()).toEqual(["nos.lol", "relay.damus.io"]);
@@ -121,7 +122,7 @@ it("wss:// だけ追加でき、削除・Read / Write の切り替えをして�
 });
 
 it("ws:// は追加せず、Web 版では使えない旨を出す（#776）", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   renderWithRouter(<RelaySection />);
 
   await addRelay("ws://localhost:7777");
@@ -133,7 +134,7 @@ it("ws:// は追加せず、Web 版では使えない旨を出す（#776）", as
 });
 
 it("NIP-65 にある ws:// のリレーは一覧に「Web 版では接続できません」として出し、接続しない（#776）", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   eventStore.add(
     finalizeEvent(
       {
@@ -175,7 +176,7 @@ it("NIP-65 にある ws:// のリレーは一覧に「Web 版では接続でき�
 });
 
 it("[#1110] 他の端末で外したリレーは一覧から消え、「保存」しても復活しない（手動の行は残る）", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   const relayList = (urls: string[], createdAt: number) =>
     finalizeEvent(
       { kind: 10002, created_at: createdAt, tags: urls.map((url) => ["r", url]), content: "" },
@@ -213,7 +214,7 @@ it("[#1110] 他の端末で外したリレーは一覧から消え、「保存�
 });
 
 it("各行に source（NIP-65 / 手動 / 既定）のヒントを出す", async () => {
-  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  vi.mocked(requestOnce).mockImplementation(allAnswered);
   // read:false なので既定は外れず残る（既定・NIP-65 の両方のヒントを 1 画面で確かめられる）
   applyOwnRelayList(me, [{ url: "wss://mine.example/", read: false, write: true }], 1_000);
   renderWithRouter(<RelaySection />);
@@ -276,7 +277,7 @@ it("AUTH（NIP-42）への応答は 3 択で、既定は DM/自分のリレー�
 
 describe("候補から追加（おすすめ）", () => {
   it("開くとフォロー中の kind:10002 を集計して多い順に件数つきで出し、押すと即座に接続先へ入る（発行しない）", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     const followKeys = [generateSecretKey(), generateSecretKey(), generateSecretKey()];
     eventStore.add(
       finalizeEvent(
@@ -328,7 +329,7 @@ describe("候補から追加（おすすめ）", () => {
   });
 
   it("集計できない（フォローが無い）ときは定番の候補を出し、押すと即座に足す（発行しない）", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     renderWithRouter(<RelaySection />);
 
     await userEvent.click(screen.getByRole("button", { name: "▼ 候補から追加（おすすめ）" }));
