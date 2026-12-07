@@ -8,12 +8,16 @@
  */
 import type { Env } from "../../server/env";
 
+// このスクリプトはテンプレートリテラルの中身がそのままブラウザで動く。バックスラッシュと \${ を使わない
+// （リテラルの中ではエスケープが 1 段消えるので、正規表現の \/ が / になって構文エラーになり、旧 SW の更新に
+// 失敗して解除されないままになっていた）。構文と動きは src/test/legacySw.test.ts で確かめる。
+
 export const LEGACY_SW_SCRIPT = `self.addEventListener("install",()=>self.skipWaiting());
 self.addEventListener("activate",(event)=>{event.waitUntil((async()=>{
 try{const keys=await caches.keys();await Promise.all(keys.map((k)=>caches.delete(k)));}catch{}
 try{await self.registration.unregister();}catch{}
 try{const clients=await self.clients.matchAll({type:"window",includeUncontrolled:true});
-for(const c of clients){try{const u=new URL(c.url);if(u.pathname.startsWith("/app")){u.pathname=u.pathname.replace(/^/app/?/,"/");await c.navigate(u.href);}}catch{}}}catch{}
+for(const c of clients){try{const u=new URL(c.url);if(u.pathname==="/app"||u.pathname.startsWith("/app/")){u.pathname=u.pathname.slice(4)||"/";await c.navigate(u.href);}}catch{}}}catch{}
 })());});
 `;
 
