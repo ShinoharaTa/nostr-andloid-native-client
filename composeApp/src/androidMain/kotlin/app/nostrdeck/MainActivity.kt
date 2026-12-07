@@ -54,6 +54,9 @@ import okio.Path.Companion.toPath
 /** [#150] 既定リレー。端末の言語で切替（日本語なら日本リレーを含む）。初回シードのみに使う。 */
 private val DEFAULT_RELAYS = app.nostrdeck.data.defaultRelaysFor(java.util.Locale.getDefault().language)
 
+/** 共有シートから 1 回で受け取る画像の枚数の上限。 */
+private const val SHARED_IMAGE_MAX = 20
+
 class MainActivity : ComponentActivity() {
 
     // [#78] 未捕捉例外でアプリごと落とさない防御の底。リレーIO等の非同期例外はログに留める
@@ -187,16 +190,16 @@ class MainActivity : ComponentActivity() {
                     }
                     // [#201] 画像1枚（EXTRA_STREAM の単一 Uri）。受信側には読取権限が付与済み。
                     type.startsWith("image/") -> {
-                        val uri = intent.streamUri()
-                        if (uri != null) ExternalIntents.post(ExternalIntent.ShareImage(listOf(uri.toString())))
+                        val uris = listOfNotNull(intent.streamUri()).sharedImageUris()
+                        if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris))
                     }
                 }
             }
             // [#201] 共有ターゲット（複数）: EXTRA_STREAM の Uri 一覧を添付付きコンポーザーへ。
             Intent.ACTION_SEND_MULTIPLE -> {
                 if (intent.type?.startsWith("image/") != true) return
-                val uris = intent.streamUris()
-                if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris.map { it.toString() }))
+                val uris = intent.streamUris().sharedImageUris()
+                if (uris.isNotEmpty()) ExternalIntents.post(ExternalIntent.ShareImage(uris))
             }
             // [#101] nostr: ディープリンク（nostr:npub1… / nostr://npub1… の両形式を許容）。
             Intent.ACTION_VIEW -> {
@@ -232,6 +235,12 @@ class MainActivity : ComponentActivity() {
     private fun Intent.streamUri(): Uri? =
         if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         else getParcelableExtra(Intent.EXTRA_STREAM)
+
+    /** 共有で受け取る URI は、ほかのアプリの content URI だけ（[app.nostrdeck.ui.SharedImageInput]）。枚数にも上限を付ける。 */
+    private fun List<Uri>.sharedImageUris(): List<String> =
+        map { it.toString() }
+            .filter { app.nostrdeck.ui.SharedImageInput.acceptableUri(it, packageName) }
+            .take(SHARED_IMAGE_MAX)
 
     @Suppress("DEPRECATION")
     private fun Intent.streamUris(): List<Uri> =
