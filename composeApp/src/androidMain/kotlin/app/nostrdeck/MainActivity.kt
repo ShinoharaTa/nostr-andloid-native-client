@@ -261,6 +261,8 @@ class MainActivity : ComponentActivity() {
         // [#358] バックグラウンド5分で全リレー接続を一時停止（モバイル通信量対策）。
         // onStart の onForeground() が対で再開する。
         if (::repository.isInitialized) repository.onBackground()
+        // [#1140] 再生中の動画を止める（裏で再生と通信を続けない）。onStart では再開しない（戻ったら、もう一度押す）。
+        app.nostrdeck.ui.ExoPlayerPool.pauseAll()
     }
 
     override fun onDestroy() {

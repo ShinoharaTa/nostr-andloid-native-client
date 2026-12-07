@@ -1,6 +1,8 @@
 package app.nostrdeck.ui
 
 import android.content.Context
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -45,7 +47,7 @@ object ExoPlayerPool {
         pool[url]?.let { return it }
         val player = ExoPlayer.Builder(context.applicationContext).build().apply {
             setMediaItem(MediaItem.fromUri(url))
-            volume = 0f          // 既定ミュート（TL を流しても静か）
+            setMuted(this, true) // 既定ミュート（TL を流しても静か）。ミュートの間は音声フォーカスを取らない
             prepare()
         }
         pool[url] = player
@@ -63,6 +65,38 @@ object ExoPlayerPool {
         p.playWhenReady = false
         VideoPlaybackArbiter.onRelease(p)
     }
+
+    /**
+     * [#1140] アプリが裏に回ったとき（Activity の onStop）に、生かしている全プレイヤーを一時停止する。
+     * 以前は、止めるのがコンポジションから外れたときの [recycle] だけで、再生中にホームへ戻ると
+     * 再生と通信（バッファの取得）が続いた。位置は残す。戻ってきても自動では再開しない（もう一度押す）。
+     * ExoPlayer はメインスレッドから触る（onStop はメインスレッド）。
+     */
+    @Synchronized
+    fun pauseAll() {
+        pool.values.forEach { it.playWhenReady = false }
+    }
+
+    /** 音を出す動画として OS に伝える属性（音声フォーカスの種類・通話などでの扱いに使われる）。 */
+    private val movieAudio: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+
+    /**
+     * [#1140] ミュートの切り替え。音を出すときだけ音声フォーカスを ExoPlayer に扱わせる（handleAudioFocus）。
+     *  - 音あり: 再生を始めるとフォーカスを取り（ほかのアプリの音楽は止まる）、通話や別アプリの再生で
+     *    フォーカスを失うと止まる（一時的な喪失なら、戻ったときに再開する）
+     *  - ミュート（既定）: フォーカスを取らない。無音の動画を流しただけで、ほかのアプリの音楽を止めない
+     * 再生中に切り替えると、その場でフォーカスを取る／手放す。
+     */
+    fun setMuted(player: ExoPlayer, muted: Boolean) {
+        player.volume = if (muted) 0f else 1f
+        player.setAudioAttributes(movieAudio, /* handleAudioFocus = */ !muted)
+    }
+
+    /** いまミュートか（プールから戻ったプレイヤーは、前に選んだ音の状態のまま）。 */
+    fun isMuted(player: ExoPlayer): Boolean = player.volume == 0f
 
     private fun evictIfNeeded() {
         while (pool.size > MAX) {
