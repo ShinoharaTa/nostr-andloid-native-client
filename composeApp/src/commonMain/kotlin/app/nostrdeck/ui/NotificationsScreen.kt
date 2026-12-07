@@ -87,10 +87,11 @@ fun NotificationsScreen(state: DeckState) {
         repo.subscribeNotifications("notifications")
         onDispose { repo.unsubscribeColumn("notifications") }
     }
-    val all = remember { repo.notificationsFeed() }.collectAsState().value
     // 通知タブ（全幅）は常にミュートを適用（カラムのような目トグルは無し）。
     val mute = rememberMuteMatcher()
     val followingOnly = EventRepository.NOTIFICATIONS_SCREEN_ID in repo.notifFollowingOnlyColumns().collectAsState().value
+    // [#1131] 相手で絞ってから 200 件を取る（Zap の受領は相手で絞れないので、下の絞り込みも残す）
+    val all = remember(followingOnly) { repo.notificationsFeed(followingOnly, hideMuted = true) }.collectAsState().value
     val items = rememberFollowingOnly(all.filterNot { mute.muted(it) }, followingOnly)
     val listState = rememberLazyListState()
     // [#991] 見ているときに「通知」を押したら先頭（最新）へ戻す。指で触って止められたときも要求は消す。
@@ -216,8 +217,10 @@ fun NotificationsColumn(
         repo.subscribeNotifications(spec.id)
         onDispose { repo.unsubscribeColumn(spec.id) }
     }
-    val all = remember(spec.id) { repo.notificationsFeed() }.collectAsState().value
     val followingOnly = spec.id in repo.notifFollowingOnlyColumns().collectAsState().value
+    // [#1131] 相手で絞ってから 200 件を取る（Zap の受領は相手で絞れないので、下の絞り込みも残す）
+    val hideMuted = !revealMuted && mute != null
+    val all = remember(spec.id, followingOnly, hideMuted) { repo.notificationsFeed(followingOnly, hideMuted) }.collectAsState().value
     val items = rememberFollowingOnly(if (revealMuted || mute == null) all else all.filterNot { mute.muted(it) }, followingOnly)
     val openNotice = rememberNotificationOpener(state)  // [#837]
     // [#222] 通知カラムも j/k 選択と Enter/o（対象を開く）に対応する。

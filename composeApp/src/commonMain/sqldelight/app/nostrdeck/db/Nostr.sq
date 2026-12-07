@@ -590,12 +590,19 @@ GROUP BY e.kind;
 -- リアクション(kind7)・NIP-22 コメント(kind1111)[#380] を新しい順に。自分自身の操作は除外。
 -- [#419] DM(kind:14) はここに入れない。1通ごとに出すと通知欄が埋まり、起動時に消されない DM の
 -- 履歴が LIMIT の枠を占めるため。未読のある会話だけを Kotlin 側で合流させる（dmNotices）。
+-- [#1131] 相手の条件は LIMIT の前に掛ける（後で絞ると、フォロー外・ミュート済みの相手からの通知が 200 件を占めたとき空になる）。
+--  :muted = 除く相手（ミュート）。:anyone = 1 なら相手を絞らない。0 なら :authors（フォロー中）の相手だけ。
+--  Zap の受領（9735）の相手は署名者ではなく P タグの送り主なので、ここでは相手で絞らず、画面で絞る。
+--  端末の今より :futureSec 秒を超えて先の時刻のものは窓に入れない（未来の時刻のイベントが先頭に居座り続けないように）。
 notificationsFor:
 SELECT DISTINCT event.* FROM event
 JOIN event_tag ON event.id = event_tag.event_id
 WHERE event_tag.tag = 'p' AND event_tag.value = :me
   AND event.kind IN (1, 1111, 6, 16, 7, 9735)
   AND event.pubkey != :me
+  AND event.created_at <= CAST(strftime('%s', 'now') AS INTEGER) + :futureSec
+  AND (event.kind = 9735 OR event.pubkey NOT IN :muted)
+  AND (:anyone = 1 OR event.kind = 9735 OR event.pubkey IN :authors)
 ORDER BY event.created_at DESC
 LIMIT 200;
 

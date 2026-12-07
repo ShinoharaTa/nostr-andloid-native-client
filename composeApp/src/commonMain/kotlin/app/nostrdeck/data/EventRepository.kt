@@ -2406,6 +2406,18 @@ class EventRepository(
     }
     fun notificationsFeed(): StateFlow<List<NotificationUi>> = notificationsCache
 
+    /**
+     * [#1131] 「フォロー中のみ」（[followingOnly]）・ミュートを隠す（[hideMuted]）の通知。相手で絞ってから 200 件を取る
+     * （[NotificationWindow]）。Zap の受領は相手で絞らずに入るので、画面側の絞り込みはそのまま掛ける。
+     */
+    fun notificationsFeed(followingOnly: Boolean, hideMuted: Boolean): StateFlow<List<NotificationUi>> =
+        if (!followingOnly && !hideMuted) notificationsCache
+        else notificationsScopedCache.getValue(followingOnly to hideMuted).value
+    private val notificationsScopedCache: Map<Pair<Boolean, Boolean>, Lazy<StateFlow<List<NotificationUi>>>> =
+        listOf(true to false, false to true, true to true).associateWith { (f, m) ->
+            lazy { buildNotificationsFeed(f, m).stateIn(scope, feedSharing, emptyList()) }
+        }
+
     // ---- [#9] DM の未読（最終閲覧時刻方式）。[#405] 通知の未読カウントは廃止した ----
     //
     // [#416] 既読は**会話ごと**に持つ。以前はアプリ全体で1つの時刻しか無く、DM 画面を
@@ -2476,11 +2488,11 @@ class EventRepository(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun buildNotificationsFeed(): Flow<List<NotificationUi>> =
+    private fun buildNotificationsFeed(followingOnly: Boolean = false, hideMuted: Boolean = false): Flow<List<NotificationUi>> =
         myPubkeyFlow.flatMapLatest { me ->
             if (me == null) flowOf(emptyList())
             else combine(
-                q.notificationsFor(me).asFlow().mapToList(Dispatchers.Default),
+                notificationRows(me, followingOnly, hideMuted),
                 profilesFlow,
                 noteMetaFlow,  // [#403] 自分の♡/リポスト状態。無いと通知内の投稿でボタン押下が反映されない
                 dmConversationsCache,  // [#419] 未読のある DM 会話を1件ずつ混ぜる
@@ -2495,6 +2507,25 @@ class EventRepository(
                 (notices + dmNotices(convos.orEmpty())).sortedByDescending { it.createdAt }
             }.flowOn(Dispatchers.Default)
         }
+
+    /** [#1131] 通知の窓の行。相手の条件（フォロー中・ミュート）を SQL に渡してから 200 件を取る。 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun notificationRows(me: String, followingOnly: Boolean, hideMuted: Boolean): Flow<List<Event>> =
+        combine(
+            if (followingOnly) follows else flowOf(emptyList()),
+            if (hideMuted) mutedUsersFlow() else flowOf(emptySet()),
+        ) { f, m -> NotificationWindow.plan(followingOnly, hideMuted, f, m) }
+            .distinctUntilChanged()
+            .flatMapLatest { plan ->
+                val flows = (plan.authorChunks ?: listOf(null)).map { authors ->
+                    q.notificationsFor(
+                        me, NotificationWindow.FUTURE_TOLERANCE_SEC, plan.muted, if (authors == null) 1L else 0L, authors.orEmpty(),
+                    ).asFlow().mapToList(Dispatchers.Default)
+                }
+                flows.singleOrNull() ?: combine(flows) { lists ->
+                    NotificationWindow.newest(lists.toList(), NotificationWindow.LIMIT, { it.created_at }, { it.id })
+                }
+            }
 
     /** [#1024] 自分が送った Yo（[Yo.recipientOf] を満たすもの）の、相手ごとのいちばん新しい時刻。 */
     private fun myLatestYoTo(rows: List<Event>, now: Long): Map<String, Long> {
