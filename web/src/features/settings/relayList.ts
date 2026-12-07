@@ -113,5 +113,11 @@ export async function publishRelayList(
     if (e instanceof PublishError) throw new RelayListError(e.reason, { cause: e });
     throw e;
   }
-  applyOwnRelayList(me, prefs);
+  // [#1110] 表へ反映するのは発行した一覧（read / write のどちらかがある行）と、その版の created_at。
+  // 両方オフの行は kind:10002 に入らないので、NIP-65 の行としては残さない（手動の行はそのまま残る）
+  applyOwnRelayList(
+    me,
+    prefs.filter((p) => p.read || p.write),
+    template.created_at,
+  );
 }

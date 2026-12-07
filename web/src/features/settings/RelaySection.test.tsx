@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { EMPTY, throwError } from "rxjs";
@@ -174,10 +174,48 @@ it("NIP-65 にある ws:// のリレーは一覧に「Web 版では接続でき�
   }
 });
 
+it("[#1110] 他の端末で外したリレーは一覧から消え、「保存」しても復活しない（手動の行は残る）", async () => {
+  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  const relayList = (urls: string[], createdAt: number) =>
+    finalizeEvent(
+      { kind: 10002, created_at: createdAt, tags: urls.map((url) => ["r", url]), content: "" },
+      meKey,
+    );
+  eventStore.add(relayList(["wss://a.example", "wss://b.example", "wss://c.example"], 1_000));
+  const subscription = followOwnRelayList(me);
+  try {
+    renderWithRouter(<RelaySection />);
+    await addRelay("wss://manual.example");
+    expect(rows()).toEqual(["manual.example", "a.example", "b.example", "c.example"]);
+
+    // 他の端末で c を外した版が届く
+    await act(async () => {
+      eventStore.add(relayList(["wss://a.example", "wss://b.example"], 2_000));
+    });
+    expect(rows()).toEqual(["manual.example", "a.example", "b.example"]);
+    expect(useRelays.getState().read).not.toContain("wss://c.example/");
+    expect(useRelays.getState().write).not.toContain("wss://c.example/");
+
+    await save();
+
+    expect(vi.mocked(publishEvent)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(publishEvent).mock.calls[0][0]).toMatchObject({
+      kind: 10002,
+      tags: [
+        ["r", "wss://a.example"],
+        ["r", "wss://b.example"],
+        ["r", "wss://manual.example"],
+      ],
+    });
+  } finally {
+    subscription.unsubscribe();
+  }
+});
+
 it("各行に source（NIP-65 / 手動 / 既定）のヒントを出す", async () => {
   vi.mocked(requestOnce).mockReturnValue(EMPTY);
   // read:false なので既定は外れず残る（既定・NIP-65 の両方のヒントを 1 画面で確かめられる）
-  applyOwnRelayList(me, [{ url: "wss://mine.example/", read: false, write: true }]);
+  applyOwnRelayList(me, [{ url: "wss://mine.example/", read: false, write: true }], 1_000);
   renderWithRouter(<RelaySection />);
 
   const list = screen.getByRole("list", { name: "リレーの一覧" });

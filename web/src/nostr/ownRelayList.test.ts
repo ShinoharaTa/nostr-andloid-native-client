@@ -17,7 +17,7 @@ import {
   useRelays,
 } from "./pool";
 import { publishEvent, resetPublishQueueForTest } from "./publish";
-import { addVerified } from "./store";
+import { addVerified, eventStore } from "./store";
 
 // 自分の kind:10002 の取得だけ差し替える（プール・集合・購読は本物。テストの WebSocket は接続しない）
 vi.mock("./pool", async (importOriginal) => ({
@@ -135,9 +135,49 @@ it("手元にある新しい版（DB から戻した分・後から届いた分�
   follow(me);
   expect(useRelays.getState().read).toEqual(["wss://cached.example/"]);
 
-  // ネイティブ applyRelayList と同じ合成規則: 新しい版に無い NIP-65 行も消えない（default だけ外れる）
+  // [#1110] 新しい版に無い NIP-65 の行は外す（ほかの端末で外したリレーを読み書きし続けない）
   addVerified(relayList([["r", "wss://newer.example"]], 2_000));
-  expect(useRelays.getState().read).toEqual(["wss://cached.example/", "wss://newer.example/"]);
+  expect(useRelays.getState().read).toEqual(["wss://newer.example/"]);
+});
+
+it("[#1110] 前回の起動で新しい版を反映済みなら、DB から戻した古い版では巻き戻さない", () => {
+  vi.mocked(requestOnce).mockReturnValue(EMPTY);
+  addVerified(
+    relayList(
+      [
+        ["r", "wss://a.example"],
+        ["r", "wss://b.example"],
+        ["r", "wss://c.example"],
+      ],
+      1_000,
+    ),
+  );
+  follow(me);
+  const newer = relayList(
+    [
+      ["r", "wss://a.example"],
+      ["r", "wss://b.example"],
+    ],
+    2_000,
+  );
+  addVerified(newer);
+  expect(useRelays.getState().read).toEqual(["wss://a.example/", "wss://b.example/"]);
+
+  // 次の起動: ストアには古い版しか無い（新しい版は DB に残っていなかった）
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  eventStore.remove(newer.id);
+  addVerified(
+    relayList(
+      [
+        ["r", "wss://a.example"],
+        ["r", "wss://b.example"],
+        ["r", "wss://c.example"],
+      ],
+      1_000,
+    ),
+  );
+  follow(me);
+  expect(useRelays.getState().read).toEqual(["wss://a.example/", "wss://b.example/"]);
 });
 
 it("nostrism.relays があっても NIP-65 を優先する（手動リレーへ引き継ぐだけ。#585 挙動1.8）", () => {

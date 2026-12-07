@@ -193,10 +193,14 @@ describe("自分のリレー表（loadRelayTable / addRelay / removeRelay / setR
   it("applyOwnRelayList は同じ url で NIP-65 が手動・既定より勝ち、read のあるリレーが来たら既定を外す", () => {
     loadRelayTable("me1");
     addRelay("wss://manual-only.example");
-    applyOwnRelayList("me1", [
-      { url: "wss://manual-only.example/", read: false, write: true },
-      { url: "wss://nip65-only.example/", read: true, write: true },
-    ]);
+    applyOwnRelayList(
+      "me1",
+      [
+        { url: "wss://manual-only.example/", read: false, write: true },
+        { url: "wss://nip65-only.example/", read: true, write: true },
+      ],
+      1_000,
+    );
     expect(relayRows()).toEqual(
       expect.arrayContaining([
         { url: "wss://manual-only.example/", read: false, write: true, source: "nip65" },
@@ -215,7 +219,7 @@ describe("自分のリレー表（loadRelayTable / addRelay / removeRelay / setR
   it("受信した NIP-65 に含まれない手動追加は消えない（ネイティブ applyRelayList の合成規則）", () => {
     loadRelayTable("me1");
     addRelay("wss://manual.example");
-    applyOwnRelayList("me1", [{ url: "wss://nip65.example/", read: true, write: true }]);
+    applyOwnRelayList("me1", [{ url: "wss://nip65.example/", read: true, write: true }], 1_000);
     expect(relayRows()).toEqual(
       expect.arrayContaining([
         { url: "wss://manual.example/", read: true, write: true, source: "manual" },
@@ -225,6 +229,83 @@ describe("自分のリレー表（loadRelayTable / addRelay / removeRelay / setR
     expect(useRelays.getState().read).toEqual(
       expect.arrayContaining(["wss://manual.example/", "wss://nip65.example/"]),
     );
+  });
+
+  describe("[#1110] 新しい版に無い NIP-65 の行を外す", () => {
+    const rw = (url: string) => ({ url, read: true, write: true });
+    const A = "wss://a.example/";
+    const B = "wss://b.example/";
+    const C = "wss://c.example/";
+    const MANUAL = "wss://manual.example/";
+
+    it("{A,B,C} → {A,B} で C の行が消え、読み書きの対象からも外れる。手で足した行は残る", () => {
+      loadRelayTable("me1");
+      addRelay(MANUAL);
+      applyOwnRelayList("me1", [rw(A), rw(B), rw(C)], 1_000);
+      expect(useRelays.getState().read).toEqual([MANUAL, A, B, C]);
+
+      applyOwnRelayList("me1", [rw(A), rw(B)], 2_000);
+
+      expect(relayRows()).toEqual([
+        { ...rw(MANUAL), source: "manual" },
+        { ...rw(A), source: "nip65" },
+        { ...rw(B), source: "nip65" },
+      ]);
+      expect(useRelays.getState()).toEqual({ read: [MANUAL, A, B], write: [MANUAL, A, B], source: "nip65" });
+      // 「保存」が作る一覧（表の全行）にも C は入らない。再読み込みしても戻らない
+      loadRelayTable("me1");
+      expect(relayRows().map((r) => r.url)).toEqual([MANUAL, A, B]);
+    });
+
+    it("古い版をあとから適用しても巻き戻らない（再読み込みの後でも）", () => {
+      loadRelayTable("me1");
+      applyOwnRelayList("me1", [rw(A), rw(B), rw(C)], 1_000);
+      applyOwnRelayList("me1", [rw(A), rw(B)], 2_000);
+
+      applyOwnRelayList("me1", [rw(A), rw(B), rw(C)], 1_000);
+      expect(relayRows().map((r) => r.url)).toEqual([A, B]);
+
+      // 次の起動で、DB から戻した古い版が先に届いても同じ
+      unloadRelayTable();
+      loadRelayTable("me1");
+      applyOwnRelayList("me1", [rw(A), rw(B), rw(C)], 1_000);
+      expect(relayRows().map((r) => r.url)).toEqual([A, B]);
+      // 同じ版の再適用・新しい版は反映する
+      applyOwnRelayList("me1", [rw(A), rw(B)], 2_000);
+      expect(relayRows().map((r) => r.url)).toEqual([A, B]);
+      applyOwnRelayList("me1", [rw(C)], 3_000);
+      expect(relayRows().map((r) => r.url)).toEqual([C]);
+    });
+
+    it("適用済みの版はアカウントごと（別のアカウントの版と比べない）", () => {
+      loadRelayTable("me1");
+      applyOwnRelayList("me1", [rw(A)], 5_000);
+      applyOwnRelayList("me2", [rw(B)], 1_000);
+      expect(relayRows().map((r) => r.url)).toEqual([B]);
+    });
+
+    it("読めるリレーが 1 つも無くなる版（空・write だけ）では、既定を戻して読めるようにする", () => {
+      const defaults = DEFAULTS.map((url) => normalizeURL(url));
+      loadRelayTable("me1");
+      applyOwnRelayList("me1", [rw(A)], 1_000);
+      expect(relayRows().map((r) => r.url)).toEqual([A]);
+
+      applyOwnRelayList("me1", [{ url: B, read: false, write: true }], 2_000);
+      expect(relayRows()).toEqual([
+        { url: B, read: false, write: true, source: "nip65" },
+        ...defaults.map((url) => ({ url, read: true, write: true, source: "default" })),
+      ]);
+
+      applyOwnRelayList("me1", [], 3_000);
+      expect(relayRows()).toEqual(
+        defaults.map((url) => ({ url, read: true, write: true, source: "default" })),
+      );
+      // 手で足した読めるリレーがあれば、既定は戻さない
+      addRelay(MANUAL);
+      applyOwnRelayList("me1", [rw(A)], 4_000);
+      applyOwnRelayList("me1", [], 5_000);
+      expect(relayRows()).toEqual([{ ...rw(MANUAL), source: "manual" }]);
+    });
   });
 });
 
