@@ -2989,14 +2989,14 @@ class EventRepository(
      */
     fun purgeFeedCache(filter: ReqFilter) {
         val ids = when {
-            filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
+            filter.hashtags.isNotEmpty() -> hashtagQuery(filter.hashtags)
             filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
             // [#1093] リレーを指定したグローバルは、そのカラムに並ぶ分（指定リレーから届いた投稿）だけを破棄する。
             else -> columnRelays(filter).let { relays ->
                 if (relays.isEmpty()) q.recentNotes(300L) else q.recentNotesFromRelays(relays, 300L)
             }
-        }.executeAsList().map { it.id }
+        }.executeAsList().map { it.id }.distinct()
         q.transaction { ids.forEach { id -> q.deleteEventById(id); q.deleteTagsForEvent(id); q.deleteRelaysForEvent(id) } }
     }
 
@@ -3023,8 +3023,12 @@ class EventRepository(
         if (filter.lang == ContentLang.JA && filter.hashtags.isEmpty() && filter.authors.isEmpty() &&
             filter.search.isNullOrBlank()
         ) return japaneseRows(filter)
+        // [#1120] タグだけのカラム。タグが複数なら、どれかが付いた投稿を出す（REQ は全部のタグを聞いているのに、
+        // 表示は最初のタグしか読んでいなかった）。2 つ以上のタグが付いた投稿は JOIN で重複するので 1 件にまとめる。
+        if (filter.hashtags.isNotEmpty()) {
+            return hashtagQuery(filter.hashtags).asFlow().mapToList(Dispatchers.Default).map { rows -> rows.distinctBy { it.id } }
+        }
         return when {
-            filter.hashtags.isNotEmpty() -> q.feedByHashtag(filter.hashtags.first().lowercase())
             // [#134] プロフィール（投稿+リポスト）: kind:6/16 を含む要求は専用クエリで。
             filter.isAuthorsWithReposts() -> return authorRowLimits
                 .map { it[filter] ?: AUTHOR_ROWS_INITIAL }
@@ -3040,6 +3044,12 @@ class EventRepository(
                 if (relays.isEmpty()) q.recentNotes(300L) else q.recentNotesFromRelays(relays, 300L)
             }
         }.asFlow().mapToList(Dispatchers.Default)
+    }
+
+    /** [#1120] タグのカラムの読み出し。1 つならそのタグ、複数ならどれか（t タグは小文字で索引している）。 */
+    private fun hashtagQuery(hashtags: List<String>): app.cash.sqldelight.Query<Event> {
+        val tags = hashtags.map { it.lowercase() }.distinct()
+        return if (tags.size == 1) q.feedByHashtag(tags.single()) else q.feedByHashtagsAny(tags, 300L)
     }
 
     /**
