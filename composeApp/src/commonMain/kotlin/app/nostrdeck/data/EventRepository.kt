@@ -207,6 +207,11 @@ class EventRepository(
      */
     private val offline: Boolean = false,
     /**
+     * [#1101] 他人のイベントに書かれたリレー（リレーヒント・チャンネルのリレー・相手の DM リレー）として、
+     * `ws://` や手元のアドレスも受け付ける。**テスト専用**（テスト内で立てるリレーは ws://127.0.0.1）。通常は false。
+     */
+    private val allowLocalRelayHints: Boolean = false,
+    /**
      * [#1040] 自分のリストの取り直し・プロフィールの解決で聞きに行くインデクサ。通常は [INDEXER_RELAYS]。
      * テストは空にする: 取り直しのあいだインデクサに一時接続が残り、そこへも発行が届く（発行先 = write ∪ 接続中）ので、
      * テスト内のリレーだけを使うつもりのテストが、テスト用の鍵のイベントを公開のリレーへ出してしまう。
@@ -226,7 +231,7 @@ class EventRepository(
      * [#50] 設定リストで read(Inbox) 有効なリレー（=常設接続すべき集合、正規化 URL）。
      * 接続数(N/M)・ステータス一覧はこの集合だけを対象にし、インデクサ/ヒント等の一時接続は数えない。
      */
-    private var listRelays: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var listRelays: Set<String> = emptySet()
     /** 新規リレー接続時に張り直すための購読中フィルタ（subId→filters）。 */
     private val activeSubs = mutableMapOf<String, List<Filter>>()
     /** relays / activeSubs への全アクセスを直列化する単一スレッド相当のディスパッチャ（CME 回避）。 */
@@ -808,6 +813,7 @@ class EventRepository(
             delay(delayMs)
             withContext(relayDispatcher) {
                 activeSubs.remove(subId)
+                untrackSub(subId)
                 // [#1084] CLOSE は REQ を送ったリレーにだけ送る（限定 REQ を、送っていない全リレーへ CLOSE していた）
                 val targets = subTargets.remove(subId)
                 relays.filterKeys { RelayRouting.sendsTo(it, targets) }.values.forEach { it.unsubscribe(subId) }
@@ -822,12 +828,49 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             activeSubs[subId] = list
             subTargets.remove(subId)  // 全リレー対象（限定なし）
+            trackSub(subId, list, null)
             relays.values.forEach { it.subscribe(subId, *list.toTypedArray()) }
         }
     }
 
     /** subId ごとの配信先リレー限定（グローバルの複数リレー選択用）。未登録=全リレー。 */
     private val subTargets = mutableMapOf<String, Set<String>>()
+
+    /**
+     * [#1101] いま張っている購読（subId → フィルタと配信先）の写し。受信スレッド（[onMessage]）から読むために、
+     * [activeSubs] / [subTargets] を書き換えるたびに差し替える（書くのは relayDispatcher 上だけ）。
+     */
+    private class SubSpec(val filters: List<Filter>, val targets: Set<String>?)
+    @kotlin.concurrent.Volatile private var subSpecs: Map<String, SubSpec> = emptyMap()
+    private fun trackSub(subId: String, filters: List<Filter>, targets: Set<String>?) {
+        subSpecs = subSpecs + (subId to SubSpec(filters, targets))
+    }
+    private fun untrackSub(subId: String) { subSpecs = subSpecs - subId }
+
+    /**
+     * [#1101] 他人のイベントに書かれたリレーへつないでよいか。公開の `wss://` だけ（[RelayHints.isPublic]）。
+     * `ws://` や localhost・プライベートアドレスを通すと、投稿を表示しただけで、見た人の端末から LAN 内の機器へ
+     * 接続を出させられる（Android は平文を許可、iOS は ArbitraryLoads）。
+     */
+    /** [#1101] 自分の読み込みリレーか（受信スレッドやディスパッチャの外から見てよい）。 */
+    private fun relayKnown(url: String): Boolean = url in listRelays
+
+    private fun externalRelayAllowed(url: String): Boolean =
+        if (allowLocalRelayHints) url.startsWith("wss://") || url.startsWith("ws://") else RelayHints.isPublic(url)
+
+    /**
+     * [#1101] [relayKey] から届いたイベントを取り込んでよいか。自分の読み込みリレー（自分で選んだリレー）は今までどおり。
+     * それ以外（リレーヒント・インデクサ・アウトボックス・チャンネルなどで一時的につないだ先）からは、
+     * **そのリレーへ送った購読**の id が付いていて、**そのフィルタに合う**ものだけを取り込む。
+     * つないだ先は何でも送ってこられるので、確かめないと、ids を 1 件頼んだだけの相手から自分宛ての kind:1059
+     * （DM のスパム。外部署名なら復号の要求も通数ぶん飛ぶ）や無関係な投稿を流し込める。
+     */
+    private fun acceptsEventFrom(relayKey: String, subId: String, e: NostrEvent): Boolean {
+        if (relayKey in listRelays) return true
+        val spec = subSpecs[subId] ?: return false
+        if (!RelayRouting.sendsTo(relayKey, spec.targets)) return false
+        return FilterMatch.matchesAny(spec.filters, e)
+    }
 
     /**
      * 指定リレーだけへ購読（未接続なら接続する）。[targets] が空なら全リレーへ。
@@ -840,6 +883,7 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             activeSubs[subId] = list
             subTargets[subId] = norm
+            trackSub(subId, list, norm)
             norm.forEach { ensureRelay(it) }  // 選択リレーへ接続保証
             relays.filterKeys { it in norm }.values.forEach { it.subscribe(subId, *list.toTypedArray()) }
         }
@@ -864,6 +908,7 @@ class EventRepository(
             val targets = listRelays
             activeSubs[subId] = list
             subTargets[subId] = targets
+            trackSub(subId, list, targets)
             readSubs += subId
             relays.filterKeys { it in targets }.values.forEach { it.subscribe(subId, *list.toTypedArray()) }
         }
@@ -878,6 +923,7 @@ class EventRepository(
             val old = subTargets[subId].orEmpty()
             if (old == read) return@forEach
             subTargets[subId] = read
+            trackSub(subId, filters, read)
             val (close, open) = RelayRouting.retarget(old, read)
             close.forEach { relays[it]?.unsubscribe(subId) }
             coverageSubs.value[subId]?.let { sub ->   // [#955] 外れたリレーは下限の計算に残さない
@@ -898,6 +944,7 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             activeSubs.remove(subId)
             subTargets.remove(subId)
+            untrackSub(subId)
             readSubs.remove(subId)
             zapRequests.remove(subId)   // [#1085] 張り直すときは全件から
             relays.values.forEach { it.unsubscribe(subId) }
@@ -2073,7 +2120,8 @@ class EventRepository(
         scope.launch(relayDispatcher) {
             for (raw in urls) {
                 val url = normalizeRelayUrl(raw)
-                if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
+                // [#1101] チャンネルのリレーはチャンネルを作った人が書いたもの。つないである先か、公開の wss:// だけ
+                if (!relays.containsKey(url) && !externalRelayAllowed(url)) continue
                 transientPins.getOrPut(url) { mutableSetOf() }.add(owner)
                 // [#1084] 一時接続としてつないであったリレーを掴んだら、限定しない購読（チャンネルの REQ など）を補う
                 if (relays.containsKey(url)) { serveUnlimitedIfNeeded(url); continue }
@@ -3996,8 +4044,8 @@ class EventRepository(
             withContext(relayDispatcher) {
                 for (raw in hints) {
                     val url = normalizeRelayUrl(raw)
-                    if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
                     if (relays.containsKey(url)) continue
+                    if (!externalRelayAllowed(url)) continue   // [#1101]
                     if (hintRelays.size >= HINT_RELAY_CAP) break
                     if (hintRelays.add(url)) ensureRelay(url)
                 }
@@ -4048,7 +4096,8 @@ class EventRepository(
                 while (true) pending.add(hintedEventRequests.receive())
             }
             val batch = pending.map { (id, hints) ->
-                id to hints.map { normalizeRelayUrl(it) }.filter { it.startsWith("wss://") || it.startsWith("ws://") }
+                // [#1101] もうつないであるリレー（自分のリレーなど）はそのまま。新しくつなぐ先は公開の wss:// だけ
+                id to hints.map { normalizeRelayUrl(it) }.filter { relayKnown(it) || externalRelayAllowed(it) }
             }
             pending.clear()
             if (offline) continue   // [store]
@@ -4092,8 +4141,8 @@ class EventRepository(
                 var added = 0
                 for (raw in hints) {
                     val url = normalizeRelayUrl(raw)
-                    if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
                     if (relays.containsKey(url)) continue
+                    if (!externalRelayAllowed(url)) continue   // [#1101]
                     if (hintRelays.size >= HINT_RELAY_CAP) break
                     if (hintRelays.add(url)) { ensureRelay(url); added++ }
                 }
@@ -4303,6 +4352,8 @@ class EventRepository(
     private fun onMessage(msg: RelayMessage, client: RelayClient) {
         when (msg) {
             is RelayMessage.Event -> {
+                // [#1101] 一時的につないだリレーからは、頼んだ購読に合うイベントだけを取り込む
+                if (!acceptsEventFrom(normalizeRelayUrl(client.url), msg.subscriptionId, msg.event)) return
                 ingestChannel.trySend(msg.event to client.url)
                 coverageSubs.value[msg.subscriptionId]?.let {   // [#955]
                     coverageSignals.trySend(
@@ -7416,8 +7467,11 @@ class EventRepository(
     private fun updateDmRelayList(e: NostrEvent) {
         if ((dmRelaysAtByAuthor[e.pubkey] ?: 0L) >= e.createdAt) return
         dmRelaysAtByAuthor[e.pubkey] = e.createdAt
+        // [#1101] 相手の DM リレーは相手が書いたもの（そこへ gift wrap を送りに行く）。公開の wss:// だけ。
+        // 自分の DM リレーは自分で選んだものなので、今までどおり ws:// も通す。
         val urls = e.tags.filter { it.size >= 2 && it[0] == "relay" }.map { normalizeRelayUrl(it[1]) }
-            .filter { it.startsWith("wss://") || it.startsWith("ws://") }.distinct()
+            .filter { if (e.pubkey == myPubkey) it.startsWith("wss://") || it.startsWith("ws://") else externalRelayAllowed(it) }
+            .distinct()
         dmRelaysByAuthor.value = dmRelaysByAuthor.value + (e.pubkey to urls)
         // 自分の DM リレーが判明したら、そこへも接続して追加購読する（読み込みリレーの dm_inbox は維持。[#970] 合わせて Web と同じ範囲）。
         if (e.pubkey == myPubkey && urls.isNotEmpty()) {

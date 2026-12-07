@@ -96,6 +96,8 @@ class LocalRelay {
                             stored = events.filter { e -> filters.any { matches(it, e) } }
                         }
                         stored.forEach { session.send(Frame.Text(eventMessage(subId, it))) }
+                        // [#1101] 頼まれていないイベントを、頼まれた購読の id を付けて送る（行儀の悪いリレーの再現）
+                        unsolicited.forEach { session.send(Frame.Text(eventMessage(subId, it))) }
                         session.send(Frame.Text("""["EOSE","$subId"]"""))
                     }
                     "CLOSE" -> {
@@ -110,6 +112,9 @@ class LocalRelay {
     }
 
     private fun eventMessage(subId: String, e: JsonObject): String = """["EVENT","$subId",$e]"""
+
+    /** [#1101] REQ のたびに、フィルタに関係なく送りつけるイベント（頼んでいないものを送ってくるリレー）。 */
+    @Volatile var unsolicited: List<JsonObject> = emptyList()
 
     private fun matches(f: JsonObject, e: JsonObject): Boolean {
         fun strings(key: String): List<String>? = (f[key] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }
