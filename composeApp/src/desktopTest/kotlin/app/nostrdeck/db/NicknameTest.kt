@@ -191,7 +191,11 @@ class NicknameTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             SignerProvider.use(LocalSigner(InMemoryKeyVault().apply { importPrivateKey(me.secret) }))
-            val repo = EventRepository(createDatabase(DriverFactory(newDbFile("nickname-offline"))), scope, emptyList(), offline = true)
+            // [#1090] 取り直しは誰も返事をしないまま打ち切りまで待つ。本番の 5 秒を待たないよう短くする。
+            val repo = EventRepository(
+                createDatabase(DriverFactory(newDbFile("nickname-offline"))), scope, emptyList(),
+                offline = true, ownRefetchTimeoutMs = 200,
+            )
             repo.start()
             withTimeout(5_000) { repo.loggedInPubkey().first { it == me.pubkey } }
             // リレーにつながらない: 別の端末の変更を消さないよう、保存しない
