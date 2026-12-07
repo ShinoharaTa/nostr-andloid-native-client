@@ -106,6 +106,12 @@ const MENTION_DELAY_MS = 120;
 const EMOJI_SUGGEST_MAX = 12;
 const EMPTY_THREAD_DRAFT: ThreadDraft = { segs: [], edit: 0 };
 
+/**
+ * 送信中の連投の進み具合。sent = 送れた段落の数、dropped = そのうち下書きから外し終えた数、
+ * dropSent = 先頭の count 件を下書きから外す
+ */
+type ThreadFlight = { sent: number; dropped: number; dropSent(count: number): void };
+
 /** 添付を選ぶ input の accept（スマホではカメラ / ギャラリーが開く） */
 const ATTACH_ACCEPT = "image/*,video/*";
 
@@ -123,8 +129,10 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
   const { mode } = request;
   const dialog = useRef<HTMLDialogElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const me = useSession((s) => s.pubkey);
+  // [#1138] 下書きはアカウントごと（me の下書きだけを読み書きする）
   const [value, setValue] = useState<TextState>(() => {
-    const draft = mode === "new" ? loadDraft() : "";
+    const draft = mode === "new" ? loadDraft(me) : "";
     const text = draft.trim() === "" ? "" : draft;
     return { text, cursor: text.length };
   });
@@ -134,12 +142,13 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
   const [sendError, setSendError] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [mentionHits, setMentionHits] = useState<ProfileHit[]>([]);
-  const me = useSession((s) => s.pubkey);
   const profile = useProfile(me ?? undefined);
   const emojis = useCustomEmojis(me);
   const pinned = usePinnedHashtags(me);
   const [used] = useState(loadUsedHashtags);
   const controller = useRef<AbortController | null>(null);
+  /** 送信中の連投（連投でなければ null）。「キャンセル」が、送れた段落を下書きから外すのに使う（#1138） */
+  const threadFlight = useRef<ThreadFlight | null>(null);
   // コードで本文を変えたら、描画後にカーソルを合わせて本文へフォーカスを戻す
   const moveCursor = useRef(false);
   // 添付（選んだ時点で圧縮を始め、アップロードは送信時。ネイティブ ComposeSheet と同じ）
@@ -203,7 +212,7 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
   // 連投（新規投稿のみ）。積んだ段落 + 本文がスレッドの何番目か。下書きは閉じたときに保存する（本文の下書きとは
   // 違い、キー入力のたびには保存しない。ネイティブ ComposeSheet の onDispose と同じ）
   const [thread, setThread] = useState<ThreadDraft>(() =>
-    mode === "new" ? (loadThreadDraft() ?? EMPTY_THREAD_DRAFT) : EMPTY_THREAD_DRAFT,
+    mode === "new" ? (loadThreadDraft(me) ?? EMPTY_THREAD_DRAFT) : EMPTY_THREAD_DRAFT,
   );
   const threadSegments = thread.segs;
   const editIdx = thread.edit;
@@ -214,19 +223,23 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
   useLayoutEffect(() => {
     latestThread.current = thread;
   });
+  /** この投稿シートを開いたアカウント（連投の下書きの持ち主） */
+  const [owner] = useState(me);
   useEffect(() => {
     return () => {
       if (mode !== "new" || sentOk.current || discardedThread.current) return;
-      saveThreadDraft(latestThread.current.segs, latestThread.current.edit);
+      // [#1138] 開いたアカウントのままのときだけ保存する（ログアウト・切り替えで閉じたときに、消した下書きを戻さない）
+      if (useSession.getState().pubkey !== owner) return;
+      saveThreadDraft(owner, latestThread.current.segs, latestThread.current.edit);
     };
-  }, [mode]);
+  }, [mode, owner]);
 
   /** 本文を変える（新規投稿は入力のたびに下書きへ保存） */
   function update(next: TextState, fromCode: boolean) {
     if (next === value) return;
     if (fromCode) moveCursor.current = true;
     setValue(next);
-    if (mode === "new") saveDraft(next.text);
+    if (mode === "new") saveDraft(me, next.text);
   }
 
   /** 閉じる操作の入口（✗・背景・Esc / 戻る）。書きかけ・添付ありなら確認を挟む。送信中は閉じない */
@@ -485,6 +498,39 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
     setUploadPercent(null);
     let media: PostMedia[] = [];
     let sentCount = 0;
+    /**
+     * [#533] 連投のうち送れた段落（先頭の count 件）を下書きから外し、残りだけを新しい連投の下書きにする
+     * （送れた段落を送り直すと二重投稿になる。root/reply は次に送るときに新しく組み直す）。
+     * 途中の失敗と、途中の「キャンセル」（#1138）の両方で通す
+     */
+    const dropSent = (count: number) => {
+      const sources = threadStepSources(raw, media, editIdx);
+      const pending = sources.slice(count);
+      // 添付はもともと editIdx の段落に付けていた。まだ送れていなければ次に引き継ぎ、送れていれば
+      // 別の段落へ誤って付かないよう外す。
+      const mediaPending = media.length > 0 && editIdx >= count;
+      const currentPos = mediaPending ? editIdx - count : 0;
+      const newBody = pending[currentPos];
+      // [#1138] 本文は残りの中での元の位置（currentPos）に置く。先頭（0）に置くと、添付付きの本文が
+      // 前の段落を追い越して、送り直しの順番が入れ替わる
+      setThread({
+        segs: [...pending.slice(0, currentPos), ...pending.slice(currentPos + 1)],
+        edit: currentPos,
+      });
+      update({ text: newBody, cursor: newBody.length }, true);
+      if (media.length > 0 && !mediaPending) {
+        for (const a of list) {
+          URL.revokeObjectURL(a.preview);
+          if (a.edited) URL.revokeObjectURL(a.edited);
+        }
+        previews.current.clear();
+        setAttachments([]);
+        setProcessedSizes(new Map());
+      }
+      showToast(t("web_compose_thread_partial", count));
+    };
+    const flight: ThreadFlight = { sent: 0, dropped: 0, dropSent };
+    threadFlight.current = isThread ? flight : null;
     try {
       // 添付は先にアップロードする（1 件でも失敗したら投稿しない）
       if (list.length > 0) {
@@ -516,6 +562,7 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
           rootId = rootId ?? signed.id;
           prevId = signed.id;
           sentCount += 1;
+          flight.sent = sentCount;
         }
       } else {
         const draft =
@@ -529,47 +576,39 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
       }
       // ネイティブと同じく、返信・引用の送信でも新規投稿の下書きを消す
       sentOk.current = true;
-      clearDraft();
-      clearThreadDraft();
+      clearDraft(me);
+      clearThreadDraft(me);
       closeCompose();
     } catch (e) {
-      // キャンセル済み（もう編集に戻っている）
-      if (ac.signal.aborted || (e instanceof PublishError && e.reason === "aborted")) return;
-      if (isThread && sentCount > 0) {
-        // [#533] 送れた段落はもう二度と送らない（送り直すと二重投稿になる）ので下書きから外し、
-        // 失敗した段落から先だけを新しい連投の下書きに残す（root/reply は次に送るときに新しく組み直す）。
-        const sources = threadStepSources(raw, media, editIdx);
-        const pending = sources.slice(sentCount);
-        // 添付はもともと editIdx の段落に付けていた。まだ送れていなければ次に引き継ぎ、送れていれば
-        // 別の段落へ誤って付かないよう外す。
-        const mediaPending = media.length > 0 && editIdx >= sentCount;
-        const currentPos = mediaPending ? editIdx - sentCount : 0;
-        const newBody = pending[currentPos];
-        setThread({ segs: [...pending.slice(0, currentPos), ...pending.slice(currentPos + 1)], edit: 0 });
-        update({ text: newBody, cursor: newBody.length }, true);
-        if (media.length > 0 && !mediaPending) {
-          for (const a of list) {
-            URL.revokeObjectURL(a.preview);
-            if (a.edited) URL.revokeObjectURL(a.edited);
-          }
-          previews.current.clear();
-          setAttachments([]);
-          setProcessedSizes(new Map());
-        }
-        showToast(t("web_compose_thread_partial", sentCount));
-      } else {
-        setSendError(t("compose_send_failed"));
+      if (ac.signal.aborted || (e instanceof PublishError && e.reason === "aborted")) {
+        // キャンセル済み（もう編集に戻っている）。連投の送れた分は cancelSend が外してある（#1138）。
+        // 中止が署名後の確認を過ぎていて、外した後にもう 1 件送れていたときだけ、ここで外し直す
+        if (isThread && sentCount > flight.dropped) dropSent(sentCount);
+        return;
       }
+      if (isThread && sentCount > 0) dropSent(sentCount);
+      else setSendError(t("compose_send_failed"));
       setSending(false);
     } finally {
       if (controller.current === ac) controller.current = null;
+      if (threadFlight.current === flight) threadFlight.current = null;
     }
   }
 
-  /** 送信中の「キャンセル」: アップロード・署名待ちを打ち切って編集に戻る（本文・添付は残す） */
+  /**
+   * 送信中の「キャンセル」: アップロード・署名待ちを打ち切って編集に戻る（本文・添付は残す）。
+   * [#1138] 連投で既に送れた段落があれば、その場で下書きから外す（残したままだと、送り直しで 1 段落目から別の id で
+   * 出し直して二重投稿になる）。止めた署名が返るのを待たない（署名アプリの応答が遅いと、その間に送り直せてしまう）
+   */
   function cancelSend() {
     controller.current?.abort();
     controller.current = null;
+    const flight = threadFlight.current;
+    threadFlight.current = null;
+    if (flight !== null && flight.sent > 0) {
+      flight.dropped = flight.sent;
+      flight.dropSent(flight.sent);
+    }
     setSending(false);
   }
 
@@ -872,9 +911,9 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
           onConfirm={() => {
             // 返信・引用の破棄では新規投稿の下書きを消さない（ネイティブの onDispose と同じ）
             if (mode === "new") {
-              clearDraft();
+              clearDraft(me);
               discardedThread.current = true;
-              clearThreadDraft();
+              clearThreadDraft(me);
             }
             closeCompose();
           }}
