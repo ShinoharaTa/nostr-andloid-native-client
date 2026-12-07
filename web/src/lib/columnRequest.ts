@@ -56,11 +56,20 @@ export type RequestPlan = { relays: readonly string[]; filters: Filter[] } | nul
 export type ViewPlan = { filters: Filter[]; predicate?: (e: NostrEvent) => boolean; bySeenRelay?: boolean };
 export type Ctx = { me: string | null; follows: readonly string[] | null; relays: readonly string[] };
 
-/** ReqFilter → NIP-01 のフィルタ（ネイティブの toProtocol） */
+/**
+ * [#1119] #t に入れるタグ（小文字）。t タグは小文字で付けるのが慣習で、表示（viewFor）も小文字で読む。
+ * 保存済みのカラム（直す前に大文字まじりで作ったもの・ネイティブから同期したもの）は filter に入力のままのタグを
+ * 持っているので、送る側で揃える（ネイティブは REQ をそのまま送り、表示だけ小文字で読む）
+ */
+function tagValues(hashtags: readonly string[]): string[] {
+  return [...new Set(hashtags.map((h) => h.toLowerCase()))];
+}
+
+/** ReqFilter → NIP-01 のフィルタ（ネイティブの toProtocol。#t は小文字にする #1119） */
 export function toProtocol(f: ReqFilter, limit: number): Filter {
   const filter: Filter = { kinds: f.kinds.length > 0 ? f.kinds : [1] };
   if (f.authors.length > 0) filter.authors = f.authors;
-  if (f.hashtags.length > 0) filter["#t"] = f.hashtags;
+  if (f.hashtags.length > 0) filter["#t"] = tagValues(f.hashtags);
   if (f.channelId !== null) filter["#e"] = [f.channelId];
   if (f.search !== null) filter.search = f.search;
   filter.limit = limit;
@@ -71,7 +80,7 @@ export function toProtocol(f: ReqFilter, limit: number): Filter {
 export function toSearchProtocols(f: ReqFilter, limit: number): Filter[] {
   return [
     ...f.words.map((w) => ({ kinds: [1], search: w, limit })),
-    ...(f.hashtags.length > 0 ? [{ kinds: [1], "#t": f.hashtags, limit }] : []),
+    ...(f.hashtags.length > 0 ? [{ kinds: [1], "#t": tagValues(f.hashtags), limit }] : []),
   ];
 }
 
@@ -243,13 +252,14 @@ export function viewFor(spec: ColumnSpec, ctx: Ctx): ViewPlan {
       };
     }
     case "HASHTAG":
-      // 表示は先頭のタグを小文字にして t タグで読む（ネイティブ feedByHashtag。REQ はタグをそのまま送る）
+      // 表示は先頭のタグを小文字にして t タグで読む（ネイティブ feedByHashtag。REQ も小文字で送る #1119）
       if (f.hashtags.length > 0) return { filters: [{ kinds: [1], "#t": [f.hashtags[0].toLowerCase()] }] };
       break;
   }
   if (spec.kind === "GLOBAL" && f.words.length > 0) {
     const words = f.words.map((w) => w.toLowerCase());
-    const hashtags = new Set(f.hashtags);
+    // [#1119] REQ（toSearchProtocols）と同じ小文字のタグで照合する
+    const hashtags = new Set(tagValues(f.hashtags));
     return {
       filters: [{ kinds: [1] }],
       predicate: (e) => {
