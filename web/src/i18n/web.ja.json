@@ -384,6 +384,8 @@
   "web_zap_other_wallets_hint": "入っているウォレットを選んでください（入っていないものは開けません）。",
   "web_zap_qr_title": "スマホのウォレットで読み取ってください",
   "web_zap_qr_enlarge": "QR を大きく表示",
+  "web_zap_invoice_amount_mismatch": "請求書の金額が指定した金額と違うため、支払いを中止しました。",
+  "web_zap_amount_out_of_range": "この相手に送れる金額は %1$d〜%2$d sats です。",
   "web_reaction_emoji_enlarge": "%1$s を拡大",
   "web_reaction_emoji_add": "絵文字リストに追加",
   "web_reaction_emoji_adding": "追加しています…",

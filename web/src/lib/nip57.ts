@@ -26,6 +26,50 @@ export function bolt11Sats(invoice: string): number {
   }
 }
 
+/** bech32 のデータ部（区切りの `1` の後ろ）に使える文字だけ */
+const BECH32_DATA = /^[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+$/;
+/** bolt11 の hrp（区切りの `1` の前）。`ln` + ネットワーク + 額（先頭に 0 を置かない数 + 乗数）。額は省ける */
+const BOLT11_HRP = /^ln(?:bcrt|bc|tbs|tb)(?:([1-9]\d*)([munp]?))?$/;
+
+/**
+ * [#1099] bolt11 invoice の金額（msat）。支払う前に、頼んだ額と照らすために厳密に読む（[bolt11Sats] は表示用で
+ * sats に切り捨て、読めないものを 0 にするので照合には使えない）。
+ * 額の書かれていない請求書（ウォレットが額を決められる）・読めない文字列・1 msat に満たない端数は null。
+ * hrp は bech32 の決まりどおり最後の `1` で区切り、データ部の文字と大文字小文字の混在も見る（ウォレットと違う
+ * 読み方をしないため）。前後の空白や `lightning:` も読まない（ウォレットへ渡す文字列そのものを見る）。
+ * チェックサムは見ない（壊れた請求書はウォレットが断る。ここで確かめるのは額だけ）。
+ */
+export function bolt11Msats(invoice: string): number | null {
+  const lower = invoice.toLowerCase();
+  if (invoice !== lower && invoice !== invoice.toUpperCase()) return null;
+  const sep = lower.lastIndexOf("1");
+  if (sep < 0 || !BECH32_DATA.test(lower.slice(sep + 1))) return null;
+  const match = BOLT11_HRP.exec(lower.slice(0, sep));
+  if (!match || match[1] === undefined) return null;
+  const n = Number(match[1]);
+  if (!Number.isSafeInteger(n)) return null;
+  let msat: number;
+  switch (match[2]) {
+    case "m":
+      msat = n * 100_000_000;
+      break;
+    case "u":
+      msat = n * 100_000;
+      break;
+    case "n":
+      msat = n * 100;
+      break;
+    case "p":
+      // 1 pBTC = 0.1 msat。端数の出る額は bolt11 として不正
+      if (n % 10 !== 0) return null;
+      msat = n / 10;
+      break;
+    default:
+      msat = n * 100_000_000_000;
+  }
+  return Number.isSafeInteger(msat) ? msat : null;
+}
+
 /** 最初の description タグの JSON（オブジェクトのときだけ）。無い・壊れていれば null */
 export function zapRequestOf(tags: string[][]): Record<string, unknown> | null {
   const json = tags.find((t) => t[0] === "description")?.[1];
