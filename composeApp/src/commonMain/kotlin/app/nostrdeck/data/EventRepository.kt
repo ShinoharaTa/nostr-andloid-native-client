@@ -294,7 +294,7 @@ class EventRepository(
      */
     fun profilesByPubkeysFlow(pubkeys: List<String>): Flow<Map<String, app.nostrdeck.db.Profile>> =
         if (pubkeys.isEmpty()) flowOf(emptyMap())
-        else q.profilesByPubkeys(pubkeys).asFlow().mapToList(Dispatchers.Default)
+        else SqlInList.flow(pubkeys) { q.profilesByPubkeys(it).asFlow().mapToList(Dispatchers.Default) }
             .map { list -> list.associateBy { it.pubkey } }
             .flowOn(Dispatchers.Default)
 
@@ -1936,9 +1936,10 @@ class EventRepository(
             if (authors.isEmpty()) flowOf(emptyList())
             else combine(
                 // [M8-repost] kind:1 + kind:6/16 リポストを含めて取得し、表示用に展開する。
-                q.feedFollowingWithReposts(authors, 0L).asFlow().mapToList(Dispatchers.Default),
+                // [#1122] フォローが多いと IN の変数が SQLite の上限を超えるので、分けて引く（LIMIT は SQL と同じ）。
+                SqlInList.flow(authors, SqlInList.newestEvents(300)) { q.feedFollowingWithReposts(it, 0L).asFlow().mapToList(Dispatchers.Default) },
                 // [#793] パブリックチャットの発言（kind:42）。件数の枠は投稿と別（Nostr.sq の feedFollowingChat）。
-                q.feedFollowingChat(authors, hiddenChannels).asFlow().mapToList(Dispatchers.Default),
+                SqlInList.flow(authors, SqlInList.newestEvents(100)) { q.feedFollowingChat(it, hiddenChannels).asFlow().mapToList(Dispatchers.Default) },
                 profilesFlow,
                 noteMetaFlow,  // [M10] 自分の♡/リポスト済み状態（ボタンのハイライト用）
                 channelNamesFlow(),  // [#793] 発言先のチャンネル名（kind:40 が届けば組み直す）
@@ -2874,7 +2875,7 @@ class EventRepository(
     private fun profilesByNickname(query: String, matches: (String, String) -> Boolean): List<Profile> {
         val hits = nicknamesRep.state.value.filter { (_, name) -> matches(name.lowercase(), query) }
         if (hits.isEmpty()) return emptyList()
-        val rows = q.profilesByPubkeys(hits.keys.toList()).executeAsList().associateBy { it.pubkey }
+        val rows = SqlInList.list(hits.keys.toList()) { q.profilesByPubkeys(it).executeAsList() }.associateBy { it.pubkey }
         return hits.entries.sortedBy { it.value.lowercase() }.map { (pubkey, _) ->
             val r = rows[pubkey]
             Profile(
@@ -3003,9 +3004,11 @@ class EventRepository(
      * UI は DB Flow を読むため一旦空になり、貼り直した REQ の受信で埋め直される（=リロード）。
      */
     fun purgeFeedCache(filter: ReqFilter) {
-        val ids = when {
+        val ids = if (filter.hashtags.isEmpty() && filter.authors.isNotEmpty()) {
+            // [#1122] 著者が多いと IN の変数が SQLite の上限を超えるので、分けて引く。
+            SqlInList.list(filter.authors, SqlInList.newestEvents(300)) { q.feedByAuthors(it, 0L).executeAsList() }.map { it.id }
+        } else when {
             filter.hashtags.isNotEmpty() -> hashtagQuery(filter.hashtags)
-            filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
             // [#1093] リレーを指定したグローバルは、そのカラムに並ぶ分（指定リレーから届いた投稿）だけを破棄する。
             else -> columnRelays(filter).let { relays ->
@@ -3049,9 +3052,14 @@ class EventRepository(
                 .map { it[filter] ?: AUTHOR_ROWS_INITIAL }
                 .distinctUntilChanged()
                 .flatMapLatest { limit ->
-                    q.feedAuthorsWithReposts(filter.authors, 0L, limit.toLong()).asFlow().mapToList(Dispatchers.Default)
+                    SqlInList.flow(filter.authors, SqlInList.newestEvents(limit)) {
+                        q.feedAuthorsWithReposts(it, 0L, limit.toLong()).asFlow().mapToList(Dispatchers.Default)
+                    }
                 }
-            filter.authors.isNotEmpty() -> q.feedByAuthors(filter.authors, 0L)
+            // [#1122] リストのカラムなど、著者が多いと IN の変数が SQLite の上限を超えるので、分けて引く。
+            filter.authors.isNotEmpty() -> return SqlInList.flow(filter.authors, SqlInList.newestEvents(300)) {
+                q.feedByAuthors(it, 0L).asFlow().mapToList(Dispatchers.Default)
+            }
             !filter.search.isNullOrBlank() -> q.feedBySearch(filter.search)
             // [#1093] リレーを指定したグローバルは、指定したリレーから届いた投稿だけ（ほかのカラムが別のリレーから
             // 受け取った投稿を混ぜない）。指定が無ければ DB の kind:1 全部。
@@ -3082,14 +3090,17 @@ class EventRepository(
      */
     private fun japaneseRows(filter: ReqFilter): Flow<List<Event>> {
         val relays = columnRelays(filter)
-        return (if (filter.withFollows) follows else flowOf(emptyList())).flatMapLatest { authors ->
-            val query = when {
-                relays.isEmpty() && authors.isEmpty() -> q.notesByGlob(ContentLang.KANA_GLOB, LANG_ROWS)
-                relays.isEmpty() -> q.notesByGlobOrAuthors(ContentLang.KANA_GLOB, authors, LANG_ROWS)
-                authors.isEmpty() -> q.notesByGlobFromRelays(ContentLang.KANA_GLOB, relays, LANG_ROWS)
-                else -> q.notesByGlobFromRelaysOrAuthors(ContentLang.KANA_GLOB, relays, authors, LANG_ROWS)
+        return (if (filter.withFollows) follows else flowOf(emptyList())).flatMapLatest { followed ->
+            // [#1122] フォローが多いと IN の変数が SQLite の上限を超えるので、分けて引く。
+            SqlInList.flow(followed, SqlInList.newestEvents(LANG_ROWS.toInt())) { authors ->
+                val query = when {
+                    relays.isEmpty() && authors.isEmpty() -> q.notesByGlob(ContentLang.KANA_GLOB, LANG_ROWS)
+                    relays.isEmpty() -> q.notesByGlobOrAuthors(ContentLang.KANA_GLOB, authors, LANG_ROWS)
+                    authors.isEmpty() -> q.notesByGlobFromRelays(ContentLang.KANA_GLOB, relays, LANG_ROWS)
+                    else -> q.notesByGlobFromRelaysOrAuthors(ContentLang.KANA_GLOB, relays, authors, LANG_ROWS)
+                }
+                query.asFlow().mapToList(Dispatchers.Default)
             }
-            query.asFlow().mapToList(Dispatchers.Default)
         }
     }
 
@@ -5502,7 +5513,8 @@ class EventRepository(
     private fun notesByIds(ids: List<String>): Flow<List<NoteUi>> =
         if (ids.isEmpty()) flowOf(emptyList())
         else combine(
-            q.eventsByIds(ids).asFlow().mapToList(Dispatchers.Default), profilesFlow, noteMetaFlow,
+            // [#1122] ブックマークが多いと IN の変数が SQLite の上限を超えるので、分けて引く（並びは下で ids に合わせる）。
+            SqlInList.flow(ids) { q.eventsByIds(it).asFlow().mapToList(Dispatchers.Default) }, profilesFlow, noteMetaFlow,
         ) { rows, profiles, meta ->
             val byPubkey = profiles.associateBy { it.pubkey }
             val byId = rows.associateBy { it.id }
@@ -7529,7 +7541,10 @@ class EventRepository(
     /** [#903] 対象（最後の e）が [targetIds] のどれかである kind:7 / 16（名前解決込み）。名前未取得の人は kind:0 を要求する。 */
     private fun reactionNodesFlow(targetIds: List<String>): Flow<List<ReactionTree.Node>> =
         if (targetIds.isEmpty()) flowOf(emptyList())
-        else q.reactionNodesForTargets(targetIds).asFlow().mapToList(Dispatchers.Default)
+        // [#1122] 反応が多い投稿は、次の段の対象 id が SQLite の変数の上限を超えるので、分けて引く。
+        else SqlInList.flow(targetIds, SqlInList.oldestFirst({ it.id }, { it.created_at })) {
+            q.reactionNodesForTargets(it).asFlow().mapToList(Dispatchers.Default)
+        }
             .map { rows ->
                 rows.filter { it.pname.isNullOrBlank() }.map { it.pubkey }.distinct().forEach { requestProfile(it) }
                 rows.map { row ->
