@@ -710,3 +710,152 @@ it("[#1115] 張り直しで limit を超える分が届いたら、穴より古�
   });
   expect(result.current.events.map((e) => e.content)).toEqual(["張り直しの後", "張り直しの前"]);
 });
+
+it("[#1114] live = false の間は REQ を張らず、true に戻ったら同じ受信記録を渡して張り直す（取得範囲は残す）", () => {
+  const tag = `live${Date.now()}`;
+  const spec: ColumnSpec = { ...HASHTAG, id: "c_live", filter: { ...HASHTAG.filter, hashtags: [tag] } };
+  const key = generateSecretKey();
+  act(() => {
+    eventStore.add(signed(1, key, [["t", tag]], "new", 2_000));
+    eventStore.add(signed(1, key, [["t", tag]], "old", 1_000));
+  });
+
+  // 離れたカラムとして始まる: 張らない・読み込み中にしない・手元の投稿は出す
+  const { result, rerender } = renderHook(({ live }) => useColumnFeed(spec, { live }), {
+    initialProps: { live: false },
+  });
+  expect(vi.mocked(subscribeProgress)).not.toHaveBeenCalled();
+  expect(result.current.loading).toBe(false);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new", "old"]);
+
+  // 近づいた: 張る（受信記録の入れ物を渡す）
+  rerender({ live: true });
+  expect(vi.mocked(subscribeProgress)).toHaveBeenCalledTimes(1);
+  const firstCall = vi.mocked(subscribeProgress).mock.calls[0];
+  expect(firstCall.slice(0, 2)).toEqual([RELAYS, [{ kinds: [1], "#t": [tag], limit: 100 }]]);
+  const received = firstCall[2];
+  expect(received).toBeInstanceOf(Map);
+  expect(result.current.loading).toBe(true);
+  const first = lastPaged().progress;
+  // 2_000 まで取れた（聞いた件数ぶん届いたので、まだ先がある）→ それより古い手元の投稿は出さない
+  act(() => arrive(first, "wss://a/", [2_000]));
+  expect(result.current.loading).toBe(false);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new"]);
+
+  // 離れた: 購読をやめる。下限（取得範囲）と表示はそのまま
+  rerender({ live: false });
+  expect(first.observed).toBe(false);
+  expect(result.current.loading).toBe(false);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new"]);
+
+  // また近づいた: 同じ受信記録で張り直す（since 差分になる）。下限は数え直さない
+  rerender({ live: true });
+  expect(vi.mocked(subscribeProgress)).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(subscribeProgress).mock.calls[1][2]).toBe(received);
+  expect(result.current.events.map((e) => e.content)).toEqual(["new"]);
+
+  // refresh() は全量を取り直すので、受信記録を捨てる
+  act(() => result.current.refresh());
+  expect(vi.mocked(subscribeProgress)).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(subscribeProgress).mock.calls[2][2]).toBeInstanceOf(Map);
+  expect(vi.mocked(subscribeProgress).mock.calls[2][2]).not.toBe(received);
+});
+
+it("[#1114] live を渡さないカラム（デッキの外）は、今までどおり受信記録を渡さない", () => {
+  renderHook(() => useColumnFeed(HASHTAG));
+  expect(vi.mocked(subscribeProgress).mock.calls[0]).toHaveLength(2);
+});
+
+it("[#1114] フォロー中: フォローが 500 人を超えたら 500 人ずつの別の REQ にし、遡りも REQ ごとの境界から聞く", () => {
+  const follows = Array.from({ length: 700 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+  act(() => {
+    eventStore.add(
+      signed(
+        3,
+        meKey,
+        follows.map((p) => ["p", p]),
+      ),
+    );
+  });
+  const { result } = renderHook(() => useColumnFeed(FOLLOWING));
+
+  // authors = フォロー 700 人 + 自分 = 701 人 → 500 人と 201 人の 2 つの REQ（混ぜる通知・自分のリアクションは今までどおり 1 つ）
+  const calls = vi.mocked(subscribeProgress).mock.calls;
+  const authors = [...follows, me];
+  expect(calls.map((c) => c[1])).toEqual([
+    [{ kinds: [1, 6, 16, 5, 1111, 42], authors: authors.slice(0, 500), limit: 100 }],
+    [{ kinds: [1, 6, 16, 5, 1111, 42], authors: authors.slice(500), limit: 100 }],
+  ]);
+  expect(vi.mocked(subscribeTo)).toHaveBeenCalledTimes(1);
+  const [first, second] = vi
+    .mocked(subscribeProgress)
+    .mock.results.map((r) => r.value as Subject<RelayProgress>);
+
+  // 同じリレーでも REQ ごとに取れた幅が違う: 1 つ目は 3_000 まで、2 つ目は 1_000 まで → 下限は 3_000
+  act(() => arrive(first, "wss://a/", [5_000, 3_000]));
+  act(() => arrive(second, "wss://a/", [4_000, 1_000]));
+  act(() => {
+    eventStore.add(signed(1, meKey, [], "下限より新しい", 3_500));
+    eventStore.add(signed(1, meKey, [], "下限より古い", 2_000));
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["下限より新しい"]);
+
+  // 遡り: 下限で止まっている 1 つ目の REQ を、その境界から同じ authors で聞く
+  vi.spyOn(Date, "now").mockReturnValue(3_100_000);
+  act(() => result.current.loadOlder());
+  vi.mocked(Date.now).mockRestore();
+  const asked = vi.mocked(requestFrom).mock.calls.map((c) => ({ relay: c[0], filters: c[1] }));
+  expect(asked).toContainEqual({
+    relay: "wss://a/",
+    filters: [{ kinds: [1, 6, 16, 5, 1111, 42], authors: authors.slice(0, 500), limit: 100, until: 3_000 }],
+  });
+  for (const a of asked) expect(a.filters[0].authors?.length).toBeLessThanOrEqual(500);
+});
+
+it("[#1114] ステータス: フォローが 500 人を超えたら 500 人ずつの別の REQ にする", () => {
+  const follows = Array.from({ length: 1_000 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+  act(() => {
+    eventStore.add(
+      signed(
+        3,
+        meKey,
+        follows.map((p) => ["p", p]),
+      ),
+    );
+  });
+  const status: ColumnSpec = { ...HASHTAG, id: "c_status_many", kind: "STATUS" };
+  renderHook(() => useColumnFeed(status));
+
+  const sizes = vi.mocked(subscribeTo).mock.calls.map((c) => c[1].map((f) => f.authors?.length));
+  expect(sizes).toEqual([[500], [500], [1]]);
+  expect(vi.mocked(subscribeProgress)).not.toHaveBeenCalled();
+});
+
+it("[#1114][#1115] 止めていたカラムを動かし直したとき、差分が limit に達していたら境界を置き直す", () => {
+  const tag = `livegap${Date.now()}`;
+  const spec: ColumnSpec = { ...HASHTAG, id: "c_live_gap", filter: { ...HASHTAG.filter, hashtags: [tag] } };
+  const key = generateSecretKey();
+  act(() => {
+    eventStore.add(signed(1, key, [["t", tag]], "戻った後", 9_000));
+    eventStore.add(signed(1, key, [["t", tag]], "離れる前", 2_000));
+  });
+  const { result, rerender } = renderHook(({ live }) => useColumnFeed(spec, { live }), {
+    initialProps: { live: true },
+  });
+  act(() => {
+    lastPaged().progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(lastPaged().progress, "wss://a/", [2_000, 1_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["戻った後", "離れる前"]);
+
+  // 離れて、戻る: 張り直した REQ に最新 100 件（8_000 まで）が届いた。2_000 〜 8_000 の間が抜けている
+  rerender({ live: false });
+  rerender({ live: true });
+  act(() => {
+    lastPaged().progress.next({ type: "OPEN", from: "wss://a/" });
+    arrive(lastPaged().progress, "wss://a/", [9_000, 8_000]);
+  });
+  expect(result.current.events.map((e) => e.content)).toEqual(["戻った後"]);
+  act(() => result.current.loadOlder());
+  expect(olderRequest(0).filters).toEqual([{ kinds: [1], "#t": [tag], limit: 100, until: 8_000 }]);
+});

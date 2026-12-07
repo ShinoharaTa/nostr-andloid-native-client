@@ -202,6 +202,40 @@ export function followsFilterFor(spec: ColumnSpec, ctx: Ctx): Filter | null {
 }
 
 /**
+ * [#1114] 1 つの REQ の authors に入れる人数の上限（リストカラムの LIST_COLUMN_AUTHOR_CAP と同じ 500）。
+ * フォローが多いと、全員を 1 つの REQ に入れたメッセージが大きくなり、リレーによっては受け付けない
+ */
+export const AUTHORS_PER_REQ = 500;
+
+/**
+ * [#1114] authors が size 人を超えるフィルタを、size 人ずつのフィルタに分ける（ほかの条件は同じ。limit は分けた 1 つずつに掛かる）。
+ * 超えなければ元のフィルタ 1 つ（同じ参照）
+ */
+export function splitAuthors(filter: Filter, size = AUTHORS_PER_REQ): Filter[] {
+  const authors = filter.authors;
+  if (!authors || authors.length <= size) return [filter];
+  const parts: Filter[] = [];
+  for (let i = 0; i < authors.length; i += size)
+    parts.push({ ...filter, authors: authors.slice(i, i + size) });
+  return parts;
+}
+
+/**
+ * [#1114] フィルタ群を REQ ごとに分ける。authors が size 人以下のフィルタは今までどおり 1 つの REQ にまとめ、
+ * 超えるフィルタは分けた 1 つずつを別の REQ にする（1 つの REQ に並べると、メッセージの大きさは変わらない）
+ */
+export function requestGroups(filters: readonly Filter[], size = AUTHORS_PER_REQ): Filter[][] {
+  const together: Filter[] = [];
+  const split: Filter[][] = [];
+  for (const filter of filters) {
+    const parts = splitAuthors(filter, size);
+    if (parts.length === 1) together.push(filter);
+    else for (const part of parts) split.push([part]);
+  }
+  return together.length > 0 ? [together, ...split] : split;
+}
+
+/**
  * [#955] リレーごとの取得範囲を数え、リレーごとに自分の境界から遡るカラムの REQ（plan.filters の 1 つ）。
  * フォロー中の投稿と、通常のカラム（検索・通知・ふぁぼ・ステータス以外。ネイティブ subscribeColumn / subscribeFollowing）。
  * 対象外は null（いちばん古い投稿の時刻から全リレーへ聞く）。フォロー中に混ぜる通知・自分のリアクションは数えない

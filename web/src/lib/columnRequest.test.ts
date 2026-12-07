@@ -9,8 +9,10 @@ import {
   mixViewsFor,
   outboxAuthorsFor,
   requestFor,
+  requestGroups,
   SEARCH_RELAYS,
   seenOnColumnRelays,
+  splitAuthors,
   viewFor,
 } from "./columnRequest";
 import { buildColumn, buildJapaneseColumn, type ColumnSpec, DEFAULT_COLUMNS } from "./columns";
@@ -451,5 +453,39 @@ describe("リレーを指定したグローバルは、指定したリレーか�
     expect(viewFor(build("GLOBAL", {}, NONE, 1), ctx({ follows: [FOLLOW] }))).toEqual({
       filters: [{ kinds: [1] }],
     });
+  });
+});
+
+describe("[#1114] authors の多いフィルタを分ける", () => {
+  const authors = Array.from({ length: 1_201 }, (_, i) => i.toString(16).padStart(64, "0"));
+
+  it("splitAuthors: 500 人を超えたら 500 人ずつ（ほかの条件は同じ）。超えなければ元のフィルタのまま", () => {
+    const filter = { kinds: [1], authors, limit: 100 };
+    expect(splitAuthors(filter)).toEqual([
+      { kinds: [1], authors: authors.slice(0, 500), limit: 100 },
+      { kinds: [1], authors: authors.slice(500, 1_000), limit: 100 },
+      { kinds: [1], authors: authors.slice(1_000), limit: 100 },
+    ]);
+    const small = { kinds: [1], authors: authors.slice(0, 500), limit: 100 };
+    expect(splitAuthors(small)).toEqual([small]);
+    expect(splitAuthors(small)[0]).toBe(small);
+    const none = { kinds: [1], "#t": ["nostr"], limit: 100 };
+    expect(splitAuthors(none)[0]).toBe(none);
+  });
+
+  it("requestGroups: 分けないフィルタは 1 つの REQ にまとめ、分けたフィルタは 1 つずつ別の REQ にする", () => {
+    const notif = { kinds: [7], "#p": [ME], limit: 200 };
+    const mine = { kinds: [7], authors: [ME], limit: 100 };
+    expect(requestGroups([notif, mine])).toEqual([[notif, mine]]);
+    expect(requestGroups([])).toEqual([]);
+
+    const big = { kinds: [30315], authors, limit: 500 };
+    expect(requestGroups([big])).toEqual([
+      [{ kinds: [30315], authors: authors.slice(0, 500), limit: 500 }],
+      [{ kinds: [30315], authors: authors.slice(500, 1_000), limit: 500 }],
+      [{ kinds: [30315], authors: authors.slice(1_000), limit: 500 }],
+    ]);
+    expect(requestGroups([notif, big])).toHaveLength(4);
+    expect(requestGroups([notif, big])[0]).toEqual([notif]);
   });
 });

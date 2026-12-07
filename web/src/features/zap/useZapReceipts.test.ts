@@ -49,6 +49,22 @@ describe("zapTargetIds", () => {
 });
 
 describe("useZapReceipts", () => {
+  it("[#1114] live = false の間は張らず、true に戻ったら張る（離れたデッキのカラム）", () => {
+    const ids = [id(1), id(2)];
+    const { rerender } = renderHook(({ live }) => useZapReceipts(ids, live), {
+      initialProps: { live: false },
+    });
+    expect(subscribeTo).not.toHaveBeenCalled();
+
+    rerender({ live: true });
+    expect(subscribeTo).toHaveBeenCalledTimes(1);
+    const sub = vi.mocked(subscribeTo).mock.results[0].value as Subject<"EOSE">;
+    expect(sub.observed).toBe(true);
+
+    rerender({ live: false });
+    expect(sub.observed).toBe(false);
+  });
+
   it("先頭 300 件の id で kinds:[9735] #e limit:500 を read リレーへ張り、アンマウントで CLOSE", () => {
     const ids = Array.from({ length: ZAP_NOTE_LIMIT + 5 }, (_, i) => id(i));
     const { unmount } = renderHook(() => useZapReceipts(ids));

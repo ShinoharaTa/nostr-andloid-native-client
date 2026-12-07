@@ -231,6 +231,44 @@ describe("自分のリレー表（loadRelayTable / addRelay / removeRelay / setR
     );
   });
 
+  it("[#1114] read / write の中身が同じなら配列を作り直さない（Write だけの切り替え・同じ内容の kind:10002）", () => {
+    loadRelayTable("me1");
+    applyOwnRelayList(
+      "me1",
+      [
+        { url: "wss://a.example/", read: true, write: true },
+        { url: "wss://b.example/", read: true, write: false },
+      ],
+      1_000,
+    );
+    const before = useRelays.getState();
+    expect(before.read).toEqual(["wss://a.example/", "wss://b.example/"]);
+
+    // Write だけ切り替えた: read の配列はそのまま、write は入れ替わる
+    setRelayReadWrite("wss://b.example/", true, true);
+    expect(useRelays.getState().read).toBe(before.read);
+    expect(useRelays.getState().write).toEqual(["wss://a.example/", "wss://b.example/"]);
+
+    // 同じ内容の kind:10002 がもう一度届いた: read も write もそのまま
+    const settled = useRelays.getState();
+    applyOwnRelayList(
+      "me1",
+      [
+        { url: "wss://a.example/", read: true, write: true },
+        { url: "wss://b.example/", read: true, write: true },
+      ],
+      1_000,
+    );
+    expect(useRelays.getState().read).toBe(settled.read);
+    expect(useRelays.getState().write).toBe(settled.write);
+
+    // 中身が変われば入れ替わる
+    setRelayReadWrite("wss://b.example/", false, true);
+    expect(useRelays.getState().read).toEqual(["wss://a.example/"]);
+    expect(useRelays.getState().read).not.toBe(settled.read);
+    expect(useRelays.getState().write).toBe(settled.write);
+  });
+
   describe("[#1110] 新しい版に無い NIP-65 の行を外す", () => {
     const rw = (url: string) => ({ url, read: true, write: true });
     const A = "wss://a.example/";
