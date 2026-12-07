@@ -3791,7 +3791,7 @@ class EventRepository(
         return confirmPublish(row.event_id, notify = false)
     }
 
-    private var lastRetryAt = 0L
+    @kotlin.concurrent.Volatile private var lastRetryAt = 0L
 
     /**
      * 未送信を送り直す（復帰時・再接続時）。同じ署名済みイベントを送るので二重投稿にならない。
@@ -3799,9 +3799,14 @@ class EventRepository(
      */
     fun retryUnsent() {
         val now = currentUnixTime()
-        if (now - lastRetryAt < PublishAck.RETRY_MIN_INTERVAL_SEC) return
-        lastRetryAt = now
+        val previous = lastRetryAt
+        if (now - previous < PublishAck.RETRY_MIN_INTERVAL_SEC) return
+        lastRetryAt = now   // 続けて呼ばれても 1 回だけ走るよう、先に起点を進める
         scope.launch(Dispatchers.Default) {
+            // [#1125] つながっているリレーが無いあいだは再送しない（送れない試行で回数を使い切らない）。
+            // 走らせなかったので、間隔の起点は戻す（つながった時点ですぐ試せるように）。
+            val connected = withContext(relayDispatcher) { relays.values.count { it.state.value == RelayConnState.CONNECTED } }
+            if (!PublishAck.canRetryNow(connected, now, previous)) { lastRetryAt = previous; return@launch }
             q.pendingPublishes().executeAsList()
                 .filter { PublishAck.shouldAutoRetry(it.attempts) }
                 .forEach { row -> launch { resend(row) } }
