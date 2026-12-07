@@ -476,7 +476,7 @@ describe("[#1118] パスキー保護中のアカウント", () => {
     usePasskeyLock.setState({ state: "unlocked" });
   }
 
-  it("未解錠で始めて解錠すると、署名者ありで始まり直して購読・復号する（DB の DM は消さない）", async () => {
+  it("未解錠で始めて解錠すると、署名者ありで始まり直して購読・復号する（DB の DM は消さず、解錠してから出す）", async () => {
     const database = await openDb();
     const saved: DmMessageRow = {
       owner: me,
@@ -495,11 +495,14 @@ describe("[#1118] パスキー保護中のアカウント", () => {
     await vi.waitFor(() => expect(useDm.getState().loaded).toBe(true));
     expect(useDm.getState()).toMatchObject({ nip17: "no-nip44", nip04: "no-nip04" });
     expect(vi.mocked(subscribeUnstored)).not.toHaveBeenCalled();
-    expect(contents()).toEqual(["before unlock"]);
+    // 未解錠のあいだは保存済みの DM を出さない（DB には残す）
+    expect(contents()).toEqual([]);
+    expect(useDm.getState().locked).toBe(true);
+    expect(await database.dmMessages.count()).toBe(1);
 
     unlock();
     await subscribed();
-    expect(useDm.getState()).toMatchObject({ owner: me, nip17: "ok", nip04: "ok" });
+    expect(useDm.getState()).toMatchObject({ owner: me, nip17: "ok", nip04: "ok", locked: false });
     expect(filters).toEqual([
       { kinds: [1059], "#p": [me] },
       { kinds: [4], "#p": [me] },
@@ -511,6 +514,30 @@ describe("[#1118] パスキー保護中のアカウント", () => {
 
     feed.next(wrapFromAlice("after unlock"));
     await vi.waitFor(() => expect(contents()).toEqual(["after unlock", "before unlock"]));
+  });
+
+  it("パスキー保護を使っていないアカウントは、保存済みの DM をすぐ出す（locked にならない）", async () => {
+    for (const method of ["local", "nip07", "nip46"] as const) {
+      const database = await openDb();
+      await database.dmMessages.put({
+        owner: me,
+        id: `saved-${method}`,
+        peer: ALICE,
+        sender: ALICE,
+        content: `saved ${method}`,
+        tags: [],
+        createdAt: 1_600_000_000,
+        proto: "nip17",
+      });
+      usePasskeyLock.setState({ state: "none" });
+      login(method);
+      const stop = start(database);
+      await vi.waitFor(() => expect(contents()).toEqual([`saved ${method}`]));
+      expect(useDm.getState().locked).not.toBe(true);
+      stop();
+      useSession.setState({ status: "loading", method: null, pubkey: null });
+      useDm.getState().reset(null);
+    }
   });
 
   it("解錠済みのまま状態が変わらなければ始まり直さない。保護の解除（鍵の置き場が変わる）では始まり直す", async () => {

@@ -1,6 +1,8 @@
 import { create } from "zustand";
+import { t } from "../../i18n";
 import { getNwcStore } from "../../signer/nwcStore";
-import { useSession } from "../../signer/session";
+import { isPasskeyLocked, useSession } from "../../signer/session";
+import { showToast } from "../../ui/toast";
 import { NwcClient, type NwcConnection, NwcError, parseNwcUri } from "./nwc";
 
 /** UI 表示用の接続状態（secret は含めない）。ネイティブ NwcState と同じ */
@@ -87,8 +89,15 @@ export function disconnectNwc(): void {
   useNwc.setState({ connection: null });
 }
 
-/** invoice を支払う（Zap ダイアログの確認後に呼ぶ）。未接続なら NwcError("unavailable") */
+/**
+ * invoice を支払う（Zap ダイアログの確認後に呼ぶ）。未接続なら NwcError("unavailable")。
+ * パスキーで保護した鍵が未解錠なら、解錠を求めて NwcError("locked")（ウォレットには何も送らない）
+ */
 export async function payInvoiceWithNwc(invoice: string): Promise<void> {
+  if (isPasskeyLocked()) {
+    showToast(t("web_passkey_unlock_request"));
+    throw new NwcError("locked");
+  }
   const current = client;
   if (!current) throw new NwcError("unavailable", "NWC not connected");
   await current.payInvoice(invoice);

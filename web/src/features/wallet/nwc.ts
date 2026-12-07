@@ -54,9 +54,11 @@ export const NWC_PAY_TIMEOUT_MS = 90_000;
 /**
  * invalid-uri = 接続文字列が読めない、no-info = ウォレットの info が届かない、
  * unsupported = info に pay_invoice が無い、timeout = 応答が無い、
- * wallet-error = ウォレットがエラー応答、unavailable = リレーに送れない・保管先が使えない
+ * wallet-error = ウォレットがエラー応答、unavailable = リレーに送れない・保管先が使えない、
+ * locked = パスキーで保護した鍵が未解錠なので支払わない
  */
 export type NwcFailure =
+  | "locked"
   | "invalid-uri"
   | "no-info"
   | "unsupported"

@@ -8,7 +8,7 @@ import type { DmMessageRow, NostrismDb } from "../../db/schema";
 import { INDEXER_RELAYS, LOADING_TIMEOUT_MS } from "../../lib/columnRequest";
 import { readRelays, readRelays$, requestOnce, subscribeUnstored } from "../../nostr/pool";
 import { eventStore } from "../../nostr/store";
-import { currentSigner, onSignerChange, signerKey, useSession } from "../../signer/session";
+import { currentSigner, isPasskeyLocked, onSignerChange, signerKey, useSession } from "../../signer/session";
 import { createDecryptQueue, type DecryptQueue, type DecryptResult } from "./decryptQueue";
 import { dmRelaysFromEvent } from "./dmRelays";
 import { clearSeen, loadSeen } from "./dmSeen";
@@ -87,6 +87,7 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
  * [#1118] 同じアカウントのまま署名者が変わったとき（パスキーの解錠・登録・解除）は、DB も既読も消さずに
  * 新しい署名者で始め直す。begin は署名者を 1 度だけ取るので、起動時に未解錠（署名者なし）で始めたままだと
  * 購読を張らず、解錠しても「送れません」のままになる。
+ * パスキーの未解錠のあいだは、DB に保存済みの DM も読み込まない（useDm の locked。解錠で始め直したときに読む）。
  */
 export function startDm(opts: { database?: NostrismDb | null } = {}): () => void {
   const target = opts.database !== undefined ? opts.database : db;
@@ -149,11 +150,14 @@ function begin(
   serial: (label: string, op: (database: NostrismDb) => Promise<void>) => Promise<void>,
   restart = false,
 ): Running {
-  if (restart) {
-    useDm.setState({ loaded: false, pending: 0, decrypting: false, paused: false });
+  // パスキーの未解錠のあいだは、端末に保存済みの復号済み DM も出さない（解錠したら startDm が始め直して読み込む）
+  const locked = isPasskeyLocked();
+  if (restart && !locked) {
+    useDm.setState({ loaded: false, pending: 0, decrypting: false, paused: false, locked: false });
   } else {
     useDm.getState().reset(me);
-    loadSeen(me);
+    useDm.setState({ locked });
+    if (!restart) loadSeen(me);
   }
   // 利用者の操作ではないので background（未解錠の案内を積み続けない。解錠されたら startDm が始め直す）
   const signer = currentSigner({ background: true });
@@ -310,6 +314,7 @@ function begin(
   void serial("Failed to load", async (database) => {
     await database.dmMessages.where("owner").notEqual(me).delete();
     await database.dmProcessed.where("owner").notEqual(me).delete();
+    if (locked) return;
     const rows = await database.dmMessages.where("owner").equals(me).toArray();
     const done = await database.dmProcessed.where("owner").equals(me).toArray();
     if (stopped) return;

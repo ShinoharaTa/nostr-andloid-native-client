@@ -8,6 +8,7 @@ import { requestZapInvoice } from "../../lib/lnurl";
 import { eventStore } from "../../nostr/store";
 import { installDialogPolyfill } from "../../test/dialog";
 import { useToast } from "../../ui/toast";
+import { NwcError } from "../wallet/nwc";
 import { OPEN_APP_TIMEOUT_MS } from "./useOpenAppFallback";
 import { ZapDialog } from "./ZapDialog";
 
@@ -361,6 +362,23 @@ describe("payWithWallet（#537 の口）", () => {
     expect(within(dialog).getByRole("img", { name: "Zap の invoice（100 sats）" })).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
     expect(useToast.getState().queue).toEqual([]);
+  });
+
+  it("パスキーの未解錠で払わなかったときは、解錠を求めて閉じずに待つ（もう一度送れる）", async () => {
+    const user = userEvent.setup();
+    const payWithWallet = vi.fn(async () => {
+      throw new NwcError("locked");
+    });
+    const { onClose } = renderWithWallet(payWithWallet);
+    const dialog = screen.getByRole("dialog", { name: "⚡ Zap" });
+
+    await user.click(within(dialog).getByRole("button", { name: "⚡ 100" }));
+    const confirm = await screen.findByRole("dialog", { name: "ウォレットから送金" });
+    await user.click(within(confirm).getByRole("button", { name: "送金する" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(t("web_passkey_unlock_request"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole("button", { name: "⚡ 100" })).toBeEnabled();
   });
 
   it("接続済みの案内（nwc_via）を出す", async () => {

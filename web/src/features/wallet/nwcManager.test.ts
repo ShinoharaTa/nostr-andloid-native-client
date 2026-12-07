@@ -2,10 +2,11 @@ import { type Filter, matchFilters } from "applesauce-core/helpers/filter";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type NwcStore, setNwcStoreForTest } from "../../signer/nwcStore";
+import { usePasskeyLock } from "../../signer/passkeyVault";
 import { useSession } from "../../signer/session";
 import { installFakeNostr, resetSession } from "../../test/fakeNostr";
 import { NwcError, type NwcRelayLike, setNwcRelayFactoryForTest } from "./nwc";
-import { connectNwc, disconnectNwc, restoreNwc, useNwc } from "./nwcManager";
+import { connectNwc, disconnectNwc, payInvoiceWithNwc, restoreNwc, useNwc } from "./nwcManager";
 
 /** nwc.test.ts と同じ「共有バス」の偽リレー（実リレーには繋がない） */
 class FakeRelay implements NwcRelayLike {
@@ -201,5 +202,56 @@ describe("セッションとの連携", () => {
 
     await vi.waitFor(() => expect(useNwc.getState().connection).toBeNull());
     expect(store.value).toBeNull();
+  });
+});
+
+describe("パスキーの未解錠と支払い", () => {
+  afterEach(() => {
+    usePasskeyLock.setState({ state: "none" });
+    useSession.setState({ status: "loading", method: null, pubkey: null });
+  });
+
+  /** 保存済みの接続を張り直した状態にする（起動時と同じ） */
+  async function restored(): Promise<FakeRelay> {
+    const relay = new FakeRelay();
+    setNwcRelayFactoryForTest(() => relay);
+    const store = new MemoryNwcStore();
+    store.value = `nostr+walletconnect://${getPublicKey(generateSecretKey())}?relay=wss://relay.example/&secret=${"77".repeat(32)}`;
+    setNwcStoreForTest(store);
+    expect(await restoreNwc()).toBe(true);
+    return relay;
+  }
+
+  const ME = getPublicKey(generateSecretKey());
+
+  it('未解錠のあいだは接続を出したまま、支払いは NwcError("locked") でウォレットに何も送らない', async () => {
+    const relay = await restored();
+    const publish = vi.spyOn(relay, "publish");
+    usePasskeyLock.setState({ state: "locked" });
+    useSession.setState({ status: "in", method: "local", pubkey: ME });
+
+    await expect(payInvoiceWithNwc("lnbc1")).rejects.toMatchObject({ name: "NwcError", reason: "locked" });
+    expect(publish).not.toHaveBeenCalled();
+    expect(useNwc.getState().connection).not.toBeNull();
+  });
+
+  it("解錠した後・パスキー保護を使っていないアカウントでは、ウォレットへ支払いを頼む", async () => {
+    for (const [method, state] of [
+      ["local", "unlocked"],
+      ["local", "none"],
+      ["nip07", "none"],
+      ["nip46", "none"],
+    ] as const) {
+      const relay = await restored();
+      const publish = vi.spyOn(relay, "publish");
+      usePasskeyLock.setState({ state });
+      useSession.setState({ status: "in", method, pubkey: ME });
+
+      // 応答は返さない（頼んだことだけ確かめる）
+      void payInvoiceWithNwc("lnbc1").catch(() => {});
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+      expect(publish.mock.calls[0]?.[0]).toMatchObject({ kind: 23194 });
+      disconnectNwc();
+    }
   });
 });

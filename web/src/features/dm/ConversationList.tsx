@@ -149,6 +149,14 @@ function Banners() {
   const nip17 = useDm((s) => s.nip17);
   const paused = useDm((s) => s.paused);
   const pending = useDm((s) => s.pending);
+  const locked = useDm((s) => s.locked);
+  if (locked) {
+    return (
+      <div role="status" className={styles.banner}>
+        {t("web_passkey_unlock_request")}
+      </div>
+    );
+  }
   return (
     <>
       {nip17 === "no-nip44" && (

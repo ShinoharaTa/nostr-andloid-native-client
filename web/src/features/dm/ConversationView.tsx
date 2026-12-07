@@ -216,6 +216,7 @@ function Composer({
   const nip17 = useDm((s) => s.nip17);
   const nip04 = useDm((s) => s.nip04);
   const me = useDm((s) => s.owner);
+  const locked = useDm((s) => s.locked);
   const [value, setValue] = useState<TextState>({ text: "", cursor: 0 });
   const [sending, setSending] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -359,6 +360,9 @@ function Composer({
     showToast(sendFailures()[result]);
   }
 
+  if (locked) {
+    return <p className={styles.cannotSend}>{t("web_passkey_unlock_request")}</p>;
+  }
   if (nip17 === "no-nip44" && nip04 === "no-nip04") {
     return <p className={styles.cannotSend}>{t("web_dm_cannot_send")}</p>;
   }

@@ -330,6 +330,15 @@ export function signerKey(): string {
 }
 
 /**
+ * パスキーで保護したローカル鍵でログイン中で、まだ解錠していないか（ほかの方式・保護なしは常に false）。
+ * 未解錠のあいだは、端末に保存済みの復号済み DM を出さず、ウォレット接続（NWC）でも支払わない
+ */
+export function isPasskeyLocked(): boolean {
+  const { status, method } = useSession.getState();
+  return status === "in" && method === "local" && usePasskeyLock.getState().state === "locked";
+}
+
+/**
  * [#1118] signerKey() が変わるたびに listener を呼ぶ（呼ばれた時点で currentSigner() は新しい署名者を返す）。
  * 購読した時点の値では呼ばない。戻り値で購読をやめる
  */
