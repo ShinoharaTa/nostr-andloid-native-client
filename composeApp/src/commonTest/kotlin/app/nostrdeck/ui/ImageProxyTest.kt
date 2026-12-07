@@ -70,8 +70,6 @@ class ImageProxyTest {
     fun viaProxy_is_false_when_the_image_would_be_loaded_from_its_source() {
         // [#1024] Yo に付いた絵（送り主が選んだ URL）は、プロキシ経由で読み込めるときだけ読み込む。
         assertTrue(ImageProxy.viaProxy("https://kojira.github.io/nostr-yo/yo.png"))
-        // 手元のサーバーはプロキシを通さない（配信元へ直接つなぐことになる）
-        assertTrue(!ImageProxy.viaProxy("http://localhost:8080/a.png"))
         assertTrue(!ImageProxy.viaProxy(""))
         // プロキシに拒否されたホストは、以後は元 URL を直接使う → Yo の絵としては読み込まない
         val blocked = "https://blocked-by-proxy.example/yo.png"
@@ -97,5 +95,35 @@ class ImageProxyTest {
         assertTrue(!ImageProxy.originTooLarge(1_000_000))
         // サイズが分からなければ今までどおり取る。
         assertTrue(!ImageProxy.originTooLarge(null))
+    }
+
+    @Test
+    fun urls_inside_a_local_network_are_never_fetched_directly() {
+        // 他人が書いた URL。プロキシに拒否されたホストとして学習されても、直接は取りに行かない
+        assertTrue(ImageProxy.directAllowed("https://cdn.example.com/a.png"))
+        assertTrue(ImageProxy.directAllowed("https://cdn.example.com:8443/a.png"))
+        // http でも公開のホストなら直接読める（全画面表示は元の URL をそのまま読む。古いサイトの http の画像）
+        assertTrue(ImageProxy.directAllowed("http://cdn.example.com/a.png"))
+        for (u in listOf(
+            "ftp://cdn.example.com/a.png", "http://192.168.1.1/a.png", "https://192.168.1.1/a.png", "http://localhost:8080/a.png",
+            "https://127.0.0.1/a.png", "https://nas.local/a.png", "https://user@192.168.1.1/a.png",
+        )) assertTrue(!ImageProxy.directAllowed(u), u)
+
+        ImageProxy.markProxyBlocked("http://192.168.1.50/a.png")
+        // 元 URL のままにはならず、プロキシの URL になる（プロキシは内部のアドレスを取れないので、失敗するだけ）
+        assertTrue(ImageProxy.viaProxy("http://192.168.1.50/a.png"))
+        assertTrue(ImageProxy.viaProxy("http://localhost:8080/a.png"))
+    }
+
+    @Test
+    fun local_passthrough_is_only_for_demos_and_development() {
+        ImageProxy.localPassthrough = true
+        try {
+            assertTrue(!ImageProxy.viaProxy("http://localhost:8080/a.png"))
+            assertTrue(ImageProxy.directAllowed("http://127.0.0.1:8080/a.png"))
+            assertTrue(!ImageProxy.directAllowed("http://192.168.1.1/a.png"))   // 立てても、手元のマシン以外は通さない
+        } finally {
+            ImageProxy.localPassthrough = false
+        }
     }
 }

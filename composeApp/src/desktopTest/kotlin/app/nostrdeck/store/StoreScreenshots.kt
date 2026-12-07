@@ -93,6 +93,8 @@ class StoreScreenshots {
         val only = System.getenv("STORE_VIEWPORTS")?.split(",")?.map { it.trim() }?.toSet()
         val outDir = File(repoRoot, "distribution/store/raw/$lang").apply { mkdirs() }
 
+        // デモの画像は手元のサーバー（127.0.0.1）から読む。既定では手元のアドレスの画像を直接は読まないので、ここでだけ許す。
+        app.nostrdeck.ui.ImageProxy.localPassthrough = true
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", DemoWorld.MEDIA_PORT), 0).apply {
             createContext("/") { ex ->
                 val f = File(mediaDir, ex.requestURI.path.removePrefix("/"))
