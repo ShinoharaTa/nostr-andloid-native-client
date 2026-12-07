@@ -55,6 +55,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import app.nostrdeck.data.ComposeDraft
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -171,19 +173,32 @@ fun ComposeSheet(
     // 最新値が onDispose 時点で見える。
     val discarded = remember { mutableStateOf(false) }
     val latestText by rememberUpdatedState(field.text)
-    // [#13] 未送信で閉じたら下書き保存（新規投稿のみ）。空なら消す。
+    // [#13] 未送信で閉じたら下書き保存。空なら消す。[#1137] 返信・引用も（相手の id を付けて）。
     // [#120] 「破棄する」で閉じたときは保存せず既存の下書きも消す（従来はここで再保存され、
     // 破棄したはずの本文が次回復元されていた）。
     val latestSegments by rememberUpdatedState(threadSegments.toList())
     val latestEditIdx by rememberUpdatedState(editIdx)
+    // [#1137] 返信・引用の下書きは、新規投稿とは別の枠に相手の投稿の id を付けて置く（同じ相手を開いたときだけ戻す）。
+    val draftTarget = remember(replyTo, quoting) {
+        replyTo?.let { ComposeDraft.Target(ComposeDraft.Kind.REPLY, it.id) }
+            ?: quoting?.let { ComposeDraft.Target(ComposeDraft.Kind.QUOTE, it.id) }
+    }
+    // 下書きを保存する（閉じたとき・入力が止まったとき）。本文が空なら消す。
+    // [#316] 新規投稿は積んだセグメントも保存する。ここが無いと、連投を5本書いた状態で
+    // 誤ってシートを閉じただけで積んだぶんが丸ごと消える（本文1枠しか残らない）。
+    fun saveDraftNow(text: String, segments: List<String>, idx: Int) {
+        if (draftTarget != null) { repo?.saveContextDraft(draftTarget, text); return }
+        if (text.isNotBlank()) repo?.saveDraft(text) else repo?.clearDraft()
+        repo?.saveThreadDraft(segments, idx)
+    }
+    fun clearDraftNow() {
+        if (draftTarget != null) { repo?.clearContextDraft(draftTarget); return }
+        repo?.clearDraft(); repo?.clearThreadDraft()
+    }
     DisposableEffect(Unit) {
         onDispose {
-            if (replyTo == null && quoting == null && !sentOk) {
-                if (latestText.isNotBlank() && !discarded.value) repo?.saveDraft(latestText) else repo?.clearDraft()
-                // [#316] 積んだセグメントも保存する。ここが無いと、連投を5本書いた状態で
-                // 誤ってシートを閉じただけで積んだぶんが丸ごと消える（本文1枠しか残らない）。
-                if (!discarded.value) repo?.saveThreadDraft(latestSegments, latestEditIdx)
-                else repo?.clearThreadDraft()
+            if (!sentOk) {
+                if (discarded.value) clearDraftNow() else saveDraftNow(latestText, latestSegments, latestEditIdx)
             }
         }
     }
@@ -261,13 +276,24 @@ fun ComposeSheet(
     // 起動時に本文へフォーカス（＝キーボードが出てすぐ入力できる）。[#13] 新規は下書きを復元。
     // [#172] iOS はモーダル表示直後の requestFocus が無視されることがあるためリトライ式に。
     LaunchedEffect(Unit) {
-        if (replyTo == null && quoting == null && field.text.isEmpty()) {
+        if (draftTarget != null && field.text.isEmpty()) {
+            // [#1137] 同じ相手への返信・引用の書きかけを戻す
+            val d = repo?.loadContextDraft(draftTarget).orEmpty()
+            if (d.isNotBlank()) field = TextFieldValue(d, selection = TextRange(d.length))
+        } else if (draftTarget == null && field.text.isEmpty()) {
             val d = repo?.loadDraft().orEmpty()
             if (d.isNotBlank()) field = TextFieldValue(d, selection = TextRange(d.length))
             // [#316] 連投の途中で閉じていたら積んだぶんも戻す（本文の位置も含めて）。
             repo?.loadThreadDraft()?.let { (segs, idx) ->
                 threadSegments.clear(); threadSegments.addAll(segs); editIdx = idx
             }
+        }
+    }
+    // [#1137] 入力が止まったら下書きを保存する（閉じたときだけだと、裏で OS にプロセスを止められると消える）。
+    // 送信中・送信後・破棄したあとは書かない（送信できて消した下書きを書き戻さない）。
+    LaunchedEffect(Unit) {
+        ComposeDraft.autosave(snapshotFlow { Triple(field.text, threadSegments.toList(), editIdx) }) { (t, segs, idx) ->
+            if (!sending && !sentOk && !discarded.value) saveDraftNow(t, segs, idx)
         }
     }
     AutoFocusOnShown(bodyFocus)
@@ -408,7 +434,8 @@ fun ComposeSheet(
                         )
                         else -> repo?.publishNote(body, cw)
                     }
-                    sentOk = true; repo?.clearDraft(); repo?.clearThreadDraft()   // [#13][#316] 送信できたら下書き破棄
+                    // [#13][#316] 送信できたら下書き破棄。[#1137] 返信・引用はその枠だけ（新規投稿の書きかけは残す）
+                    sentOk = true; clearDraftNow()
                     sending = false
                     onDismiss()
                 } catch (c: CancellationException) {
