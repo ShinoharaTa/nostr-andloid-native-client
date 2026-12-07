@@ -20,6 +20,9 @@ object Nip04 {
         require(at > 0) { "not NIP-04 format (missing ?iv=)" }
         val data = Base64.decode(payload.substring(0, at))
         val iv = Base64.decode(payload.substring(at + 4))
+        // 長さは復号の前に確かめる（プラットフォームの AES 実装に、決まった長さでない IV・暗号文を渡さない）。
+        require(iv.size == 16) { "invalid NIP-04 iv length" }
+        require(data.isNotEmpty() && data.size % 16 == 0) { "invalid NIP-04 ciphertext length" }
         return aesCbcDecrypt(sharedSecretX(privKey, peerPubkeyHex), iv, data).decodeToString()
     }
 
