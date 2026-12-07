@@ -334,7 +334,7 @@
     <string name="conn_monitor_auth_fmt">AUTH: %1$s</string>
     <string name="relay_state_disconnected">Disconnected</string>
     <string name="relayset_all">None selected = fetch from all relays</string>
-    <string name="relayset_count_fmt">Publish to %1$d relays</string>
+    <string name="relayset_count_fmt">Fetch from %1$d relays</string>
     <string name="mute_unavailable">Mute is unavailable</string>
     <string name="mute_saved">Mute list saved</string>
     <string name="mute_save_failed">Save failed (check your key)</string>
