@@ -9,6 +9,7 @@ import { createDatabase, type DmMessageRow, type NostrismDb } from "../../db/sch
 import { requestOnce, subscribeUnstored } from "../../nostr/pool";
 import type { Signer } from "../../nostr/signer";
 import { addVerified, eventStore } from "../../nostr/store";
+import { usePasskeyLock } from "../../signer/passkeyVault";
 import { currentSigner, type SessionMethod, useSession } from "../../signer/session";
 import { VaultError } from "../../signer/webKeyVault";
 import { createCipherSigner } from "../../test/cipherSigner";
@@ -69,6 +70,7 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
   vi.useRealTimers();
   useSession.setState({ status: "loading", method: null, pubkey: null });
+  usePasskeyLock.setState({ state: "none" });
   useDm.getState().reset(null);
   useDmSeen.setState({ me: null, first: 0, peers: {} });
   localStorage.clear();
@@ -458,6 +460,75 @@ describe("ログアウト・アカウントの切り替え", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(await database.dmProcessed.count()).toBe(1);
     expect(vi.mocked(subscribeUnstored)).not.toHaveBeenCalled();
+  });
+});
+
+describe("[#1118] パスキー保護中のアカウント", () => {
+  /** 起動時の未解錠: 署名者は無い（currentSigner() が null） */
+  function locked() {
+    vi.mocked(currentSigner).mockImplementation(() => null);
+    usePasskeyLock.setState({ state: "locked" });
+  }
+
+  /** 設定でパスキーを解錠した */
+  function unlock() {
+    vi.mocked(currentSigner).mockImplementation(() => signer);
+    usePasskeyLock.setState({ state: "unlocked" });
+  }
+
+  it("未解錠で始めて解錠すると、署名者ありで始まり直して購読・復号する（DB の DM は消さない）", async () => {
+    const database = await openDb();
+    const saved: DmMessageRow = {
+      owner: me,
+      id: "saved-1",
+      peer: ALICE,
+      sender: ALICE,
+      content: "before unlock",
+      tags: [],
+      createdAt: 1_600_000_000,
+      proto: "nip17",
+    };
+    await database.dmMessages.put(saved);
+    locked();
+    login("local");
+    start(database);
+    await vi.waitFor(() => expect(useDm.getState().loaded).toBe(true));
+    expect(useDm.getState()).toMatchObject({ nip17: "no-nip44", nip04: "no-nip04" });
+    expect(vi.mocked(subscribeUnstored)).not.toHaveBeenCalled();
+    expect(contents()).toEqual(["before unlock"]);
+
+    unlock();
+    await subscribed();
+    expect(useDm.getState()).toMatchObject({ owner: me, nip17: "ok", nip04: "ok" });
+    expect(filters).toEqual([
+      { kinds: [1059], "#p": [me] },
+      { kinds: [4], "#p": [me] },
+      { kinds: [4], authors: [me] },
+    ]);
+    // 始まり直しても保存済みの DM は出たまま・DB にも残る
+    expect(contents()).toEqual(["before unlock"]);
+    expect(await database.dmMessages.count()).toBe(1);
+
+    feed.next(wrapFromAlice("after unlock"));
+    await vi.waitFor(() => expect(contents()).toEqual(["after unlock", "before unlock"]));
+  });
+
+  it("解錠済みのまま状態が変わらなければ始まり直さない。保護の解除（鍵の置き場が変わる）では始まり直す", async () => {
+    usePasskeyLock.setState({ state: "unlocked" });
+    login("local");
+    start(await openDb());
+    await subscribed();
+    expect(vi.mocked(subscribeUnstored)).toHaveBeenCalledTimes(1);
+    const before = feed;
+
+    usePasskeyLock.setState({ state: "unlocked" });
+    expect(before.observed).toBe(true);
+
+    feed = new Subject();
+    usePasskeyLock.setState({ state: "none" });
+    await vi.waitFor(() => expect(vi.mocked(subscribeUnstored)).toHaveBeenCalledTimes(2));
+    // 前の購読は閉じている
+    expect(before.observed).toBe(false);
   });
 });
 

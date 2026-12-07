@@ -1,9 +1,10 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, throwError } from "rxjs";
+import { Observable, throwError } from "rxjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { requestOnce } from "../../nostr/pool";
 import { PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
+import { allAnswered } from "../../test/requestOnce";
 import {
   appendToEmojiList,
   buildEmojiListTemplate,
@@ -222,14 +223,14 @@ describe("publishEmojiList", () => {
   }
 
   function refetchReturns(latest: NostrEvent | null) {
-    vi.mocked(requestOnce).mockImplementation(() =>
+    vi.mocked(requestOnce).mockImplementation((...args) =>
       latest
         ? new Observable<NostrEvent>((subscriber) => {
             addVerified(latest, "wss://relay.example");
             subscriber.next(latest);
             subscriber.complete();
           })
-        : EMPTY,
+        : allAnswered(...args),
     );
   }
 
@@ -314,14 +315,14 @@ describe("appendToEmojiList", () => {
   }
 
   function refetchReturns(latest: NostrEvent | null) {
-    vi.mocked(requestOnce).mockImplementation(() =>
+    vi.mocked(requestOnce).mockImplementation((...args) =>
       latest
         ? new Observable<NostrEvent>((subscriber) => {
             addVerified(latest, "wss://relay.example");
             subscriber.next(latest);
             subscriber.complete();
           })
-        : EMPTY,
+        : allAnswered(...args),
     );
   }
 

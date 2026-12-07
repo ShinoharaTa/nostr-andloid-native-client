@@ -111,6 +111,8 @@ fun NoteItem(
 ) {
   val repo = LocalRepository.current
   val scope = rememberCoroutineScope()
+  // [#1117] 署名を伴う発行（リポスト・リアクション・通報）の入口。署名の失敗（拒否・時間切れ・解錠前）で落とさず、トーストで知らせる。
+  val launchSigned = rememberSignedLauncher(scope)
   val clipboard = rememberClipboardCopy()
   val me by (repo?.loggedInPubkey()?.collectAsState(null) ?: remember { mutableStateOf<String?>(null) })
   val bookmarks by (repo?.bookmarkIdsFlow()?.collectAsState() ?: remember { mutableStateOf(emptyList<String>()) })
@@ -221,8 +223,8 @@ fun NoteItem(
         val nav = LocalNoteNav.current
         ReplyContextLine(
             name = parent.author.name,
-            // [#326] メディアのみの親は text="" になる。1行プレビューは空より生URLのほうが情報になる。
-            content = parent.text?.takeIf { it.isNotBlank() } ?: parent.event.content,
+            // [#1133] 注意書き（NIP-36）つきの返信元は、本文を出さず「センシティブな内容」だけ。
+            content = replyPreviewContent(parent, stringResource(Res.string.cw_sensitive)),
             avatarSeed = parent.event.pubkey,
             avatarUrl = parent.author.pictureUrl,
             onClick = nav?.let { { it.onEvent(parent.event.id) } },
@@ -375,7 +377,7 @@ fun NoteItem(
                         DeckDropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.note_repost)) },
-                                onClick = { repostMenu = false; scope.launch { repo?.publishRepost(note.event) } },
+                                onClick = { repostMenu = false; launchSigned { repo?.publishRepost(note.event) } },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(Res.string.note_quote_repost)) },
@@ -397,7 +399,7 @@ fun NoteItem(
                                     ReactionTap.CONFIRM_UNREACT -> confirmUnreact = true
                                     ReactionTap.SEND -> {
                                         val shown = note.mineReacted
-                                        scope.launch { reactGate.run(shown, expect = true) { repo?.reactWithDefault(note.event) } }
+                                        launchSigned { reactGate.run(shown, expect = true) { repo?.reactWithDefault(note.event) } }
                                     }
                                 }
                             },
@@ -674,7 +676,7 @@ fun NoteItem(
               confirmUnreact = false
               // [#1139] 取り消しも、結果が表示に届くまでは ♡ を受け付けない（その間に確認して取り消すと、付け直しになる）。
               val shown = note.mineReacted
-              scope.launch { reactGate.run(shown, expect = false) { repo?.toggleReaction(note.event) } }
+              launchSigned { reactGate.run(shown, expect = false) { repo?.toggleReaction(note.event) } }
           },
           onDismiss = { confirmUnreact = false },
       )
@@ -736,17 +738,17 @@ fun NoteItem(
   // 絵文字リアクションピッカー（NIP-25/30）。選択で kind:7 を送る。
   if (showReactionPicker) {
       ReactionPickerSheet(
-          onPick = { content, imageUrl -> scope.launch { repo?.publishReaction(note.event, content, imageUrl, announce = true) } },   // [#732]
+          onPick = { content, imageUrl -> launchSigned { repo?.publishReaction(note.event, content, imageUrl, announce = true) } },   // [#732]
           onDismiss = { showReactionPicker = false },
           targetNote = note,
-          onMake = { made -> scope.launch { repo?.publishMadeReaction(note.event, made) } },   // [#775]
+          onMake = { made -> launchSigned { repo?.publishMadeReaction(note.event, made) } },   // [#775]
       )
   }
 
   // [#6] 通報（NIP-56 kind:1984）。理由を選んで報告イベントを発行する。
   if (showReport) {
       ReportDialog(
-          onPick = { type -> showReport = false; scope.launch { repo?.reportNote(note.event, type); toast(getString(Res.string.reported_toast)) } },
+          onPick = { type -> showReport = false; launchSigned { repo?.reportNote(note.event, type); toast(getString(Res.string.reported_toast)) } },
           onDismiss = { showReport = false },
       )
   }

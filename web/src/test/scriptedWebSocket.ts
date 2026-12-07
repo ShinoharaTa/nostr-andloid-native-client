@@ -65,6 +65,12 @@ export class ScriptedWebSocket extends EventTarget {
     this.onclose?.({ wasClean: false, code: 1006, reason: "" } as CloseEvent);
   }
 
+  /** リレー側からの正常終了（Close フレーム。wasClean） */
+  shut(code = 1000) {
+    this.readyState = 3;
+    this.onclose?.({ wasClean: true, code, reason: "" } as CloseEvent);
+  }
+
   /** 送られた REQ（id とフィルタ） */
   reqs(): { id: string; filters: Filter[] }[] {
     return this.sent

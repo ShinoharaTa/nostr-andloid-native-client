@@ -9,6 +9,7 @@ import { eventStore } from "../../nostr/store";
 import { currentSigner, useSession } from "../../signer/session";
 import { installDialogPolyfill } from "../../test/dialog";
 import { createTestSigner } from "../../test/fakeSigner";
+import { stubImageProcessing } from "../../test/imageProcessing";
 import { renderWithRouter } from "../../test/renderWithRouter";
 import { useToast } from "../../ui/toast";
 import { openHashtagManager } from "../hashtags/hashtagManagerStore";
@@ -17,7 +18,7 @@ import { sha256Hex } from "./blossom";
 import { ComposeDialog } from "./ComposeDialog";
 import { type ComposeRequest, openCompose, useCompose } from "./composeStore";
 import { setMediaServer } from "./mediaServer";
-import { DRAFT_KEY, THREAD_DRAFT_KEY, USED_HASHTAGS_KEY } from "./storage";
+import { draftKey, threadDraftKey, USED_HASHTAGS_KEY } from "./storage";
 
 // 署名・送信はしない（publishEvent だけ差し替える）
 vi.mock("../../nostr/publish", async (importOriginal) => {
@@ -123,7 +124,7 @@ describe("新規", () => {
 
     await user.type(body(), "hello");
     expect(screen.getByRole("button", { name: "送信" })).toBeEnabled();
-    expect(localStorage.getItem(DRAFT_KEY)).toBe("hello");
+    expect(localStorage.getItem(draftKey(me))).toBe("hello");
 
     act(() => useCompose.setState({ request: null }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -141,7 +142,7 @@ describe("新規", () => {
     expect(publishEvent).toHaveBeenCalledTimes(1);
     expect(lastDraft()).toMatchObject({ kind: 1, content: "hello" });
     expect(useCompose.getState().request).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(localStorage.getItem(draftKey(me))).toBeNull();
   });
 
   it("Ctrl+Enter でも送る。IME 変換中は送らない", async () => {
@@ -156,13 +157,38 @@ describe("新規", () => {
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect(publishEvent).toHaveBeenCalledTimes(1);
   });
+
+  it("[#1138] 下書きはアカウントごと。別のアカウントで開いても、前のアカウントの書きかけ・連投は出ない", async () => {
+    const user = userEvent.setup();
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+    await user.type(body(), "Aの1つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "Aの書きかけ");
+    act(() => useCompose.setState({ request: null }));
+
+    // 別のアカウントでログインし直す
+    const other = getPublicKey(generateSecretKey());
+    act(() => useSession.setState({ status: "in", method: "nip07", pubkey: other }));
+    open({ mode: "new" });
+    expect(body()).toHaveValue("");
+    expect(screen.queryByRole("list", { name: "連投" })).toBeNull();
+
+    // B の下書きは B のもの。A に戻れば A の下書きが出る
+    await user.type(body(), "Bの書きかけ");
+    act(() => useCompose.setState({ request: null }));
+    act(() => useSession.setState({ status: "in", method: "nip07", pubkey: me }));
+    open({ mode: "new" });
+    expect(body()).toHaveValue("Aの書きかけ");
+    expect(within(screen.getByRole("list", { name: "連投" })).getByText("Aの1つ目")).toBeInTheDocument();
+  });
 });
 
 describe("返信・引用", () => {
   it("返信: 「返信」ボタンと返信先の 1 行。tags の先頭が root の e。送ると新規の下書きも消える", async () => {
     const user = userEvent.setup();
     const target = stored("元の\n投稿", { key: withName("carol") });
-    localStorage.setItem(DRAFT_KEY, "x");
+    localStorage.setItem(draftKey(me), "x");
     renderWithRouter(<Harness />);
     open({ mode: "reply", target });
 
@@ -174,7 +200,7 @@ describe("返信・引用", () => {
     await user.click(screen.getByRole("button", { name: "返信" }));
 
     expect(lastDraft().tags[0]).toEqual(["e", target.id, "", "root", target.pubkey]);
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(localStorage.getItem(draftKey(me))).toBeNull();
   });
 
   it("引用: 本文が空でも「引用」を押せる。「引用元」カード、content は nostr:nevent1…", async () => {
@@ -223,12 +249,12 @@ describe("閉じる", () => {
     await user.click(screen.getByRole("button", { name: "閉じる" }));
     await user.click(screen.getByRole("button", { name: "破棄する" }));
     expect(useCompose.getState().request).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(localStorage.getItem(draftKey(me))).toBeNull();
   });
 
   it("返信の破棄では新規投稿の下書きを残す", async () => {
     const user = userEvent.setup();
-    localStorage.setItem(DRAFT_KEY, "keep");
+    localStorage.setItem(draftKey(me), "keep");
     renderWithRouter(<Harness />);
     open({ mode: "reply", target: stored("元") });
     await user.type(body(), "abc");
@@ -236,7 +262,7 @@ describe("閉じる", () => {
     await user.click(screen.getByRole("button", { name: "破棄する" }));
 
     expect(useCompose.getState().request).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBe("keep");
+    expect(localStorage.getItem(draftKey(me))).toBe("keep");
   });
 
   it("本文が空の ✗ はすぐ閉じる。cancel（Esc / 戻る）は ✗ と同じ", async () => {
@@ -541,6 +567,19 @@ describe("連投（#533）", () => {
     expect(screen.getByText("連投 2")).toBeInTheDocument();
   });
 
+  it("[#1138] ログアウトで閉じたときは連投の下書きを保存しない（消した下書きを戻さない）", async () => {
+    const user = userEvent.setup();
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+    await user.type(body(), "1つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+
+    // ログアウト → 投稿シートが閉じる
+    act(() => useSession.setState({ status: "out", method: null, pubkey: null }));
+    act(() => useCompose.setState({ request: null }));
+    expect(localStorage.getItem(threadDraftKey(me))).toBeNull();
+  });
+
   it("送信ボタンは「連投」。先頭から順に kind 1 を発行し、2 件目に root の e。送信成功で下書きが消える", async () => {
     const user = userEvent.setup();
     renderWithRouter(<Harness />);
@@ -558,8 +597,8 @@ describe("連投（#533）", () => {
     expect(calls[1][0]).toMatchObject({ kind: 1, content: "2つ目" });
     expect(calls[1][0].tags[0]).toEqual(["e", first.id, "", "root", me]);
     expect(useCompose.getState().request).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
-    expect(localStorage.getItem(THREAD_DRAFT_KEY)).toBeNull();
+    expect(localStorage.getItem(draftKey(me))).toBeNull();
+    expect(localStorage.getItem(threadDraftKey(me))).toBeNull();
   });
 
   it("途中で失敗したら残りは送らない。送れた段落は外し、残りを新しい連投の下書きにする", async () => {
@@ -593,6 +632,150 @@ describe("連投（#533）", () => {
       "1件目までは送信済み。残りは新しい連投として下書きに残しました",
     );
   });
+
+  it("[#1138] 途中で「キャンセル」しても、送れた段落は下書きから外す（送り直しで 1 段落目から出し直さない）", async () => {
+    const user = userEvent.setup();
+    // 1 件目は送れる。2 件目は署名待ちで止まり、中止されたら publishEvent と同じく aborted で失敗する
+    vi.mocked(publishEvent).mockImplementationOnce(async (draft: EventDraft) =>
+      finalizeEvent(
+        { kind: draft.kind, content: draft.content, tags: draft.tags, created_at: unixNow() },
+        meKey,
+      ),
+    );
+    vi.mocked(publishEvent).mockImplementationOnce(
+      (_draft, opts) =>
+        new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(new PublishError("aborted")));
+        }),
+    );
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+    await user.type(body(), "1つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "2つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "3つ目");
+    await user.click(screen.getByRole("button", { name: "連投" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(2));
+
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+
+    // 「1つ目」は送信済みなので外れ、止めた「2つ目」が本文へ戻り、「3つ目」が段落に残る
+    await waitFor(() => expect(body()).toHaveValue("2つ目"));
+    const list = screen.getByRole("list", { name: "連投" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([expect.stringContaining("2つ目"), expect.stringContaining("3つ目")]);
+    expect(within(list).queryByText("1つ目")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useToast.getState().queue).toContain(
+      "1件目までは送信済み。残りは新しい連投として下書きに残しました",
+    );
+
+    // 送り直すと「2つ目」から（新しいスレッドの先頭として）出る。「1つ目」は二度と出さない
+    await user.click(screen.getByRole("button", { name: "連投" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(4));
+    const calls = vi.mocked(publishEvent).mock.calls;
+    expect(calls.map((c) => c[0].content)).toEqual(["1つ目", "2つ目", "2つ目", "3つ目"]);
+    expect(calls[2][0].tags.some((t) => t[0] === "e")).toBe(false);
+  });
+
+  it("[#1138] 止めた署名が返ってこなくても、「キャンセル」の時点で送れた段落を外す（閉じて開いても残っていない）", async () => {
+    const user = userEvent.setup();
+    const ok = async (draft: EventDraft) =>
+      finalizeEvent(
+        { kind: draft.kind, content: draft.content, tags: draft.tags, created_at: unixNow() },
+        meKey,
+      );
+    vi.mocked(publishEvent).mockImplementationOnce(ok);
+    // 2 件目の署名は返ってこない（署名アプリが応答しない）
+    vi.mocked(publishEvent).mockImplementationOnce(() => new Promise(() => {}));
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+    await user.type(body(), "1つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "2つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "3つ目");
+    await user.click(screen.getByRole("button", { name: "連投" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(2));
+
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+    expect(body()).toHaveValue("2つ目");
+    expect(localStorage.getItem(draftKey(me))).toBe("2つ目");
+
+    act(() => useCompose.setState({ request: null }));
+    expect(JSON.parse(localStorage.getItem(threadDraftKey(me)) ?? "null")).toEqual({
+      edit: 0,
+      segs: ["3つ目"],
+    });
+    open({ mode: "new" });
+    expect(body()).toHaveValue("2つ目");
+    expect(within(screen.getByRole("list", { name: "連投" })).queryByText("1つ目")).toBeNull();
+  });
+
+  it("[#1138] 中止が間に合わず、もう 1 件送れていたら、その分も外す", async () => {
+    const user = userEvent.setup();
+    const ok = async (draft: EventDraft) =>
+      finalizeEvent(
+        { kind: draft.kind, content: draft.content, tags: draft.tags, created_at: unixNow() },
+        meKey,
+      );
+    let finishSecond: () => void = () => {};
+    vi.mocked(publishEvent).mockImplementationOnce(ok);
+    // 2 件目は署名後の中止の確認を過ぎていて、キャンセルの後に送れる
+    vi.mocked(publishEvent).mockImplementationOnce(
+      (draft) =>
+        new Promise((resolve) => {
+          finishSecond = () => resolve(ok(draft));
+        }),
+    );
+    // 3 件目は中止済みなので送らない（publishEvent と同じ）
+    vi.mocked(publishEvent).mockRejectedValueOnce(new PublishError("aborted"));
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+    await user.type(body(), "1つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "2つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "3つ目");
+    await user.click(screen.getByRole("button", { name: "連投" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(2));
+
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+    expect(body()).toHaveValue("2つ目");
+
+    act(() => finishSecond());
+    await waitFor(() => expect(body()).toHaveValue("3つ目"));
+    expect(screen.queryByRole("list", { name: "連投" })).toBeNull();
+    expect(publishEvent).toHaveBeenCalledTimes(3);
+  });
+
+  it("[#1138] 1 件も送れていないうちの「キャンセル」は、下書きをそのまま残す", async () => {
+    const user = userEvent.setup();
+    vi.mocked(publishEvent).mockImplementationOnce(
+      (_draft, opts) =>
+        new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(new PublishError("aborted")));
+        }),
+    );
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+    await user.type(body(), "1つ目");
+    await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    await user.type(body(), "2つ目");
+    await user.click(screen.getByRole("button", { name: "連投" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+
+    expect(body()).toHaveValue("2つ目");
+    const list = screen.getByRole("list", { name: "連投" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(list).getByText("1つ目")).toBeInTheDocument();
+    expect(useToast.getState().queue).toEqual([]);
+  });
 });
 
 describe("添付（画像・動画）", () => {
@@ -601,8 +784,11 @@ describe("添付（画像・動画）", () => {
   const originalCreate = URL.createObjectURL;
   const originalRevoke = URL.revokeObjectURL;
   let revoked: string[];
+  let imageProcessing: { restore(): void };
 
   beforeEach(() => {
+    // [#1106] 再エンコードできる環境を装う（jsdom のままだと加工できず、添付が外れる）
+    imageProcessing = stubImageProcessing();
     revoked = [];
     let n = 0;
     // jsdom には blob: URL が無い
@@ -644,6 +830,7 @@ describe("添付（画像・動画）", () => {
     URL.createObjectURL = originalCreate;
     URL.revokeObjectURL = originalRevoke;
     vi.unstubAllGlobals();
+    imageProcessing.restore();
     setMediaServer(null);
   });
 
@@ -672,8 +859,8 @@ describe("添付（画像・動画）", () => {
     expect(within(list).getByLabelText("添付動画")).toHaveAttribute("src", "blob:test/2");
     // 本文が空でも添付があれば送れる
     expect(screen.getByRole("button", { name: "送信" })).toBeEnabled();
-    // 圧縮できない環境（jsdom）では元の容量
-    expect(await within(list).findByText("2KB")).toBeInTheDocument();
+    // 元の容量 → 再エンコード後の容量（stubImageProcessing の "encoded" = 7 バイト）
+    expect(await within(list).findByText("2KB→7B")).toBeInTheDocument();
 
     await user.click(within(list).getAllByRole("button", { name: "削除" })[0]);
     expect(within(list).queryByRole("img", { name: "添付画像" })).toBeNull();
@@ -795,6 +982,37 @@ describe("添付（画像・動画）", () => {
     });
   });
 
+  it("[#1106] 再エンコードできない画像は添付から外し、文言を出す（元のファイルを上げない）", async () => {
+    const user = userEvent.setup();
+    // ブラウザが読めない形式（HEIC）だけ読み込みに失敗する
+    const decode = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = (async (source: ImageBitmapSource) => {
+      if ((source as File).type === "image/heic") throw new DOMException("decode", "InvalidStateError");
+      return decode(source);
+    }) as unknown as typeof createImageBitmap;
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+
+    await user.upload(fileInput(), [new File(["exif"], "photo.heic", { type: "image/heic" }), png()]);
+
+    await waitFor(() =>
+      expect(useToast.getState().queue).toEqual(["この画像は位置情報などを取り除けないため添付できません。"]),
+    );
+    // 読めた画像（2 枚目）だけ残る
+    const list = screen.getByRole("list", { name: "添付" });
+    expect(within(list).getByRole("img", { name: "添付画像" })).toHaveAttribute("src", "blob:test/2");
+    expect(revoked).toEqual(["blob:test/1"]);
+
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(1));
+    // 上げたのは再エンコードした 2 枚目だけ
+    const uploads = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(uploads).toHaveLength(1);
+    const form = uploads[0][1]?.body;
+    expect(form).toBeInstanceOf(FormData);
+    expect(((form as FormData).get("file") as File).name).toBe("a.webp");
+  });
+
   it("送信で NIP-96 へアップロードし、本文の後ろに URL・tags の末尾に imeta を入れて発行する", async () => {
     const user = userEvent.setup();
     renderWithRouter(<Harness />);
@@ -805,11 +1023,13 @@ describe("添付（画像・動画）", () => {
 
     await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(1));
     expect(lastDraft().content).toBe(`写真\n${UPLOADED_URL}`);
+    // blurhash は手元で再エンコードしたときの値（サーバーの応答に無いので手元の値）
     expect(lastDraft().tags.at(-1)).toEqual([
       "imeta",
       `url ${UPLOADED_URL}`,
       "m image/webp",
       "dim 800x600",
+      expect.stringMatching(/^blurhash \S+$/),
       "x ab",
     ]);
     // 既定の一覧の先頭（nostr.build）から試す。Authorization は NIP-98
@@ -992,6 +1212,55 @@ describe("添付（画像・動画）", () => {
     expect(screen.getByRole("img", { name: "添付画像" })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("[#1138] 連投が途中で失敗しても、添付付きの本文は元の位置に戻る（送り直しで順番が入れ替わらない）", async () => {
+    const user = userEvent.setup();
+    const ok = async (draft: EventDraft) =>
+      finalizeEvent(
+        { kind: draft.kind, content: draft.content, tags: draft.tags, created_at: unixNow() },
+        meKey,
+      );
+    // 1 件目は送れ、2 件目で失敗する。添付付きの本文は 3 件目（まだ送れていない）
+    vi.mocked(publishEvent).mockImplementationOnce(ok);
+    vi.mocked(publishEvent).mockRejectedValueOnce(new PublishError("sign-failed"));
+    renderWithRouter(<Harness />);
+    open({ mode: "new" });
+    for (const text of ["1つ目", "2つ目", "3つ目", "4つ目"]) {
+      await user.type(body(), text);
+      await user.click(screen.getByRole("button", { name: "連投に追加" }));
+    }
+    // 「3つ目」を本文へ戻して添付を付ける
+    await user.click(
+      within(screen.getByRole("list", { name: "連投" })).getByRole("button", { name: "3つ目" }),
+    );
+    expect(body()).toHaveValue("3つ目");
+    await user.upload(fileInput(), png());
+    await user.click(screen.getByRole("button", { name: "連投" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(2));
+
+    // 「1つ目」だけが外れ、残りは 2 → 3（本文・添付付き）→ 4 の順のまま
+    await waitFor(() => expect(body()).toHaveValue("3つ目"));
+    const rows = () =>
+      within(screen.getByRole("list", { name: "連投" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent);
+    expect(rows()).toEqual([
+      expect.stringContaining("2つ目"),
+      expect.stringContaining("3つ目"),
+      expect.stringContaining("4つ目"),
+    ]);
+    expect(screen.getByRole("img", { name: "添付画像" })).toBeInTheDocument();
+
+    // 送り直すと、その順で出る（添付の URL は「3つ目」に付く）
+    await user.click(screen.getByRole("button", { name: "連投" }));
+    await waitFor(() => expect(publishEvent).toHaveBeenCalledTimes(5));
+    expect(
+      vi
+        .mocked(publishEvent)
+        .mock.calls.slice(2)
+        .map((c) => c[0].content),
+    ).toEqual(["2つ目", `3つ目\n${UPLOADED_URL}`, "4つ目"]);
   });
 
   it("貼り付け・ドロップでも添付する（画像・動画以外は無視）", () => {

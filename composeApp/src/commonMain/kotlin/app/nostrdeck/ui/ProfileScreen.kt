@@ -578,7 +578,7 @@ private fun LazyListScope.notesItems(
         item(key = "posts_state") { ColumnStateView(fetching, stringResource(Res.string.profile_no_posts)) }
     } else {
         // [#134] セルフリポストで元投稿と id が衝突しないよう、リポストは rp_<リポストid> をキーに。
-        items(visible, key = { it.repostId?.let { rid -> "rp_$rid" } ?: it.event.id }) { note ->
+        items(visible, key = { noteRowKey(it) }) { note ->
             NoteItem(
                 note, onClick = { onNoteClick(note) },
                 onReply = { onReply(note) }, onQuote = { onQuote(note) }, onAuthorClick = onAuthorClick,
@@ -1070,7 +1070,10 @@ private fun ProfileHeaderCard(
             title = stringResource(Res.string.report_user_title),
             onPick = { type ->
                 showReport = false
-                scope.launch { repo?.reportUser(pubkey, type); toast(getString(Res.string.reported_toast)) }
+                // [#1117] 署名できなかったら「通報しました」を出さず、失敗を知らせる（投げっぱなしだと落ちる）。
+                scope.launch {
+                    toast(getString(if (signedOrFalse { repo?.reportUser(pubkey, type) }) Res.string.reported_toast else Res.string.signed_action_failed))
+                }
             },
             onDismiss = { showReport = false },
         )
@@ -1407,8 +1410,12 @@ fun ThreadDetail(state: DeckState, openedId: String) {
             filter = ReqFilter(kinds = listOf(1), eventId = eventId), pinned = false,
         )
     }
-    val entries = repo?.let { remember(eventId) { it.threadFeed(eventId) } }
+    val allEntries = repo?.let { remember(eventId) { it.threadFeed(eventId) } }
         ?.collectAsState(emptyList())?.value ?: emptyList()
+    // [#1129] スレッド詳細（投稿をタップして開くスレッド・記事のコメント）でもミュートを当てる。起点の投稿は残す
+    // （デッキのスレッドカラムと同じ規則）。当てないと、ブロックした人の返信がここでだけ出る。
+    val matcher = rememberMuteMatcher()
+    val entries = allEntries.filterNot { it.note.event.id != eventId && matcher.muted(it.note) }
     // [#124] 参照先が長文記事(kind:30023)なら、スレッドではなく記事ビューワーで開く。
     // subscribeThread は ids 指定（kind 制限なし）なので 30023 本体も取得・保存される。
     val rootEvent = repo?.let { remember(eventId) { it.eventByIdFlow(eventId) } }

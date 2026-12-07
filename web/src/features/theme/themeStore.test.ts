@@ -1,12 +1,13 @@
 import { act, renderHook } from "@testing-library/react";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, type Subject, throwError } from "rxjs";
+import { Observable, type Subject, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INDEXER_RELAYS } from "../../lib/columnRequest";
 import { requestOnce } from "../../nostr/pool";
 import { PublishError, publishEvent } from "../../nostr/publish";
 import { addVerified, eventStore } from "../../nostr/store";
 import { useSession } from "../../signer/session";
+import { allAnswered } from "../../test/requestOnce";
 import type { ThemeEntry } from "./themeEntry";
 import {
   buildThemePublishTemplate,
@@ -323,13 +324,13 @@ describe("publishTheme（#478 の規則）", () => {
   });
 
   it("同じ d の版が無ければ発行される", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     await publishTheme(me, "Sakura", colors);
     expect(vi.mocked(publishEvent)).toHaveBeenCalledTimes(1);
   });
 
   it("署名の失敗は同じ reason の ThemePublishError", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     vi.mocked(publishEvent).mockRejectedValueOnce(new PublishError("sign-failed"));
     await expect(publishTheme(me, "Sakura", colors)).rejects.toMatchObject({
       name: "ThemePublishError",

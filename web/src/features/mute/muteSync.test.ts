@@ -1,14 +1,16 @@
 import * as nip04 from "nostr-tools/nip04";
 import * as nip44 from "nostr-tools/nip44";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, Subject, throwError } from "rxjs";
+import { Observable, Subject, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requestOnce, subscribe } from "../../nostr/pool";
 import { type EventDraft, PublishError, publishEvent } from "../../nostr/publish";
 import type { Signer } from "../../nostr/signer";
 import { addVerified } from "../../nostr/store";
+import { usePasskeyLock } from "../../signer/passkeyVault";
 import { currentSigner, useSession } from "../../signer/session";
 import { createCipherSigner } from "../../test/cipherSigner";
+import { allAnswered, answeredBy } from "../../test/requestOnce";
 import { resetBlocksForTest, unblockUser } from "./block";
 import { clearMuteDecryptCacheForTest, setMuteList, setPendingBlocks, useMute } from "./muteList";
 import {
@@ -62,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  usePasskeyLock.setState({ state: "none" });
   setMuteList(null);
   resetBlocksForTest();
   setPendingBlocks(new Set());
@@ -82,14 +85,14 @@ function muteList(tags: string[][], createdAt: number, content = ""): NostrEvent
 
 /** 取り直しで latest が届く（リレーは応答する） */
 function refetchReturns(latest: NostrEvent | null) {
-  vi.mocked(requestOnce).mockImplementation(() =>
+  vi.mocked(requestOnce).mockImplementation((...args) =>
     latest
       ? new Observable<NostrEvent>((subscriber) => {
           addVerified(latest, "wss://relay.example");
           subscriber.next(latest);
           subscriber.complete();
         })
-      : EMPTY,
+      : allAnswered(...args),
   );
 }
 
@@ -113,7 +116,19 @@ describe("発行しない（データ保護）", () => {
       expect.any(Array),
       [{ kinds: [10000], authors: [me], limit: 1 }],
       OWN_MUTELIST_REFETCH_MS,
+      expect.any(Function),
     );
+  });
+
+  it("[#1124] 手元に版が無く、応答したのが書き込みリレー以外だけなら発行しない（空を土台に上書きしない）", async () => {
+    // 既定の書き込みリレーに入っていないインデクサだけが「無い」と答えた
+    vi.mocked(requestOnce).mockImplementation(answeredBy(["wss://purplepag.es"]));
+
+    const error = await muteUser(me, BOB).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(MuteListError);
+    expect(error).toMatchObject({ reason: "no-mute-list" });
+    expect(vi.mocked(publishEvent)).not.toHaveBeenCalled();
   });
 
   it("設定画面: 編集を始めた時点の版と取り直した最新版が違えば発行しない（stale）", async () => {
@@ -396,6 +411,56 @@ describe("followOwnMuteList（読む）", () => {
     await vi.waitFor(() => expect(useMute.getState().matcher.users.has(BOB)).toBe(true));
     expect(decrypt).not.toHaveBeenCalled();
     sub.unsubscribe();
+  });
+});
+
+describe("[#1118] パスキー保護中のアカウント", () => {
+  it("未解錠ではロック中（非公開の項目なし）で読み、解錠すると同じ版の非公開部分を読み直す", async () => {
+    vi.mocked(subscribe).mockReturnValue(new Subject<"EOSE">());
+    // 起動時の未解錠: 署名者は無い
+    vi.mocked(currentSigner).mockReturnValue(null);
+    usePasskeyLock.setState({ state: "locked" });
+    const sub = followOwnMuteList(me);
+    const event = muteList(
+      [["p", ALICE]],
+      3_000,
+      encrypt44([
+        ["p", BOB],
+        ["word", "secret"],
+      ]),
+    );
+    addVerified(event);
+    await vi.waitFor(() => expect(useMute.getState().list?.eventId).toBe(event.id));
+    expect(useMute.getState().list?.locked).toBe(true);
+    expect(useMute.getState().matcher.users.has(BOB)).toBe(false);
+    expect(useMute.getState().matcher.wordSubs).toEqual([]);
+
+    // 設定でパスキーを解錠した
+    vi.mocked(currentSigner).mockReturnValue(signer);
+    usePasskeyLock.setState({ state: "unlocked" });
+    await vi.waitFor(() => expect(useMute.getState().list?.locked).toBe(false));
+    expect(useMute.getState().list?.eventId).toBe(event.id);
+    expect(useMute.getState().matcher.users.has(ALICE)).toBe(true);
+    expect(useMute.getState().matcher.users.has(BOB)).toBe(true);
+    expect(useMute.getState().matcher.wordSubs).toEqual(["secret"]);
+    sub.unsubscribe();
+  });
+
+  it("購読をやめた後は、解錠しても読み直さない", async () => {
+    vi.mocked(subscribe).mockReturnValue(new Subject<"EOSE">());
+    vi.mocked(currentSigner).mockReturnValue(null);
+    usePasskeyLock.setState({ state: "locked" });
+    const sub = followOwnMuteList(me);
+    const event = muteList([], 3_000, encrypt44([["p", BOB]]));
+    addVerified(event);
+    await vi.waitFor(() => expect(useMute.getState().list?.locked).toBe(true));
+    sub.unsubscribe();
+    vi.mocked(currentSigner).mockClear();
+
+    usePasskeyLock.setState({ state: "unlocked" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(currentSigner).not.toHaveBeenCalled();
+    expect(useMute.getState().list?.locked).toBe(true);
   });
 });
 

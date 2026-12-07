@@ -137,11 +137,11 @@ private fun ChannelIconField(
         val p = picked.firstOrNull() ?: return@rememberImagePicker
         uploading = true
         scope.launch {
-            // 中サイズへ圧縮してから上げる。失敗しても元の画像で上げ直さない（意図せず巨大化するため）。
+            // 中サイズへ圧縮してから上げる。[#1105] 加工に失敗したら上げない（元の画像には撮影場所などが入ったまま）。
             val shrunk = runCatching {
                 processImage(p, imgPrefs.maxDimFor(ImageResolution.MID), imgPrefs.quality)
-            }.getOrDefault(p)
-            val uploaded = repo?.uploadImage(shrunk.bytes, shrunk.mime, shrunk.name)
+            }.getOrNull()
+            val uploaded = shrunk?.let { repo?.uploadImage(it.bytes, it.mime, it.name) }
             if (uploaded.isNullOrBlank()) toast(failMsg) else onUrlChange(uploaded)
             uploading = false
         }

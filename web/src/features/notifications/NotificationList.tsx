@@ -21,6 +21,9 @@ import { useDmNotices } from "./useDmNotices";
 // 先頭から 40px 以内なら「先頭にいる」とみなす（Timeline と同じ）
 const AT_TOP_THRESHOLD = 40;
 
+/** 手元（EventStore）のイベント */
+const storedEvent = (id: string) => eventStore.getEvent(id);
+
 /**
  * 通知の一覧（通知カラムと通知画面で共用。ネイティブの NotificationsBody）。新しい順に 1 件 1 行。
  * 未読のある DM 会話も 1 会話 1 行で時刻順に混ぜる（columnId のカラムで「ミュートを表示」中はミュートの相手も出す）。
@@ -51,7 +54,9 @@ export function NotificationList({
   // [#1068] このカラム（通知画面）が「フォロー中のみ」なら、相手がフォロー中の人の通知だけ（DM はそのまま）
   const { apply: followingOnly, waiting: followsWaiting } = useFollowingOnlyFilter(columnId);
   const items = useMemo(() => {
-    const all = withDmNotices(notificationsFrom(events, me, { myReactions: myReactions ?? [] }), dms);
+    // [#1135] 自分の投稿でないものへのリアクションは出さない（対象が手元にあれば、その作者も見る）
+    const notices = notificationsFrom(events, me, { myReactions: myReactions ?? [], targetOf: storedEvent });
+    const all = withDmNotices(notices, dms);
     return followingOnly ? followingOnly(all) : all;
   }, [events, me, dms, myReactions, followingOnly]);
   const list = useRef<VirtuosoHandle>(null);

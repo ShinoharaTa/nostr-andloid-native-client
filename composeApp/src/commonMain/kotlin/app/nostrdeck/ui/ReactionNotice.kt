@@ -265,7 +265,8 @@ internal fun isWordyReaction(display: String): Boolean {
 @Composable
 internal fun ReactionEventActions(note: NoteUi, onQuote: (() -> Unit)?) {
     val repo = LocalRepository.current ?: return
-    val scope = rememberCoroutineScope()
+    // [#1117] 署名の失敗（拒否・時間切れ・解錠前）で落とさず、トーストで知らせる。
+    val launchSigned = rememberSignedLauncher()
     val defaultReaction by repo.defaultReactionFlow().collectAsState()
     var repostMenu by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
@@ -282,7 +283,7 @@ internal fun ReactionEventActions(note: NoteUi, onQuote: (() -> Unit)?) {
             DeckDropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(Res.string.note_repost)) },
-                    onClick = { repostMenu = false; scope.launch { repo.publishRepost(note.event) } },
+                    onClick = { repostMenu = false; launchSigned { repo.publishRepost(note.event) } },
                 )
                 if (onQuote != null) {
                     DropdownMenuItem(
@@ -301,7 +302,7 @@ internal fun ReactionEventActions(note: NoteUi, onQuote: (() -> Unit)?) {
                     ReactionTap.CONFIRM_UNREACT -> confirmUnreact = true
                     ReactionTap.SEND -> {
                         val shown = note.mineReacted
-                        scope.launch { reactGate.run(shown, expect = true) { repo.reactWithDefault(note.event) } }
+                        launchSigned { reactGate.run(shown, expect = true) { repo.reactWithDefault(note.event) } }
                     }
                 }
             },
@@ -316,17 +317,17 @@ internal fun ReactionEventActions(note: NoteUi, onQuote: (() -> Unit)?) {
             onConfirm = {
                 confirmUnreact = false
                 val shown = note.mineReacted   // [#1139]
-                scope.launch { reactGate.run(shown, expect = false) { repo.toggleReaction(note.event) } }
+                launchSigned { reactGate.run(shown, expect = false) { repo.toggleReaction(note.event) } }
             },
             onDismiss = { confirmUnreact = false },
         )
     }
     if (showPicker) {
         ReactionPickerSheet(
-            onPick = { content, imageUrl -> scope.launch { repo.publishReaction(note.event, content, imageUrl, announce = true) } },
+            onPick = { content, imageUrl -> launchSigned { repo.publishReaction(note.event, content, imageUrl, announce = true) } },
             onDismiss = { showPicker = false },
             targetNote = note,
-            onMake = { made -> scope.launch { repo.publishMadeReaction(note.event, made) } },
+            onMake = { made -> launchSigned { repo.publishMadeReaction(note.event, made) } },
         )
     }
 }

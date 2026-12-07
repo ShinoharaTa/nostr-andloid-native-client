@@ -32,18 +32,19 @@ export function zapTargetIds(events: readonly NostrEvent[]): string[] {
 /**
  * 表示中の投稿への Zap 受領（kind:9735）を read リレーへ購読する（ネイティブ DeckScreen.kt SubscribeZaps）。
  * 先頭 300 件の id の集合が変わったら張り直し、アンマウントで CLOSE。受けた receipt は EventStore へ入る。
+ * [#1114] live = false の間は張らない（1 カラム表示で離れているデッキのカラム）
  */
-export function useZapReceipts(noteIds: readonly string[]): void {
+export function useZapReceipts(noteIds: readonly string[], live = true): void {
   const relays = useReadRelays();
   // 集合で比べる（並べ替えただけでは張り直さない）
   const key = [...new Set(noteIds)].slice(0, ZAP_NOTE_LIMIT).sort().join(",");
   useEffect(() => {
-    if (key === "") return;
+    if (key === "" || !live) return;
     const sub = subscribeTo(relays, [
       { kinds: [9735], "#e": key.split(","), limit: ZAP_RECEIPT_LIMIT },
     ]).subscribe();
     return () => sub.unsubscribe();
-  }, [relays, key]);
+  }, [relays, key, live]);
 }
 
 /** ストアにあるこの投稿への Zap（合計と新しい順の一覧） */

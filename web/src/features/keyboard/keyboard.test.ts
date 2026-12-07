@@ -140,3 +140,38 @@ describe("Esc の閉じる順: 一覧 → 詳細 → 選択解除", () => {
     for (const k of ["j", "n", "Enter", "/"]) expect(keyToAction(key(k), context)).toBeNull();
   });
 });
+
+describe("[#1141] キーの押しっぱなし（キーリピート）", () => {
+  const repeat = (k: string, extra: Partial<KeyInput> = {}) => key(k, { repeat: true, ...extra });
+
+  it.each([
+    ["j", { type: "move", delta: 1 }],
+    ["ArrowDown", { type: "move", delta: 1 }],
+    ["k", { type: "move", delta: -1 }],
+    ["ArrowUp", { type: "move", delta: -1 }],
+    ["l", { type: "column", delta: 1 }],
+    ["ArrowRight", { type: "column", delta: 1 }],
+    ["h", { type: "column", delta: -1 }],
+    ["ArrowLeft", { type: "column", delta: -1 }],
+  ])("行・カラムの移動（%s）は押しっぱなしでも続ける", (k, action) => {
+    expect(keyToAction(repeat(k), CONTEXT)).toEqual(action);
+  });
+
+  it("移動以外（リアクション・ブックマーク・投稿・返信・引用・開く・検索・先頭 / 末尾・一覧の開閉）は無視する", () => {
+    for (const k of ["f", "b", "n", "r", "t", "o", "Enter", "/", "g", ".", "F", "B"]) {
+      expect(keyToAction(repeat(k), CONTEXT), k).toBeNull();
+    }
+    expect(keyToAction(repeat("G", { shiftKey: true }), CONTEXT)).toBeNull();
+    expect(keyToAction(repeat("?", { shiftKey: true }), CONTEXT)).toBeNull();
+    // 押した最初の 1 回（repeat でない）は今までどおり
+    expect(keyToAction(key("f", { repeat: false }), CONTEXT)).toEqual({ type: "react" });
+  });
+
+  it("Esc と、一覧を開いている間の ? / Esc も、押しっぱなしでは繰り返さない", () => {
+    expect(keyToAction(repeat("Escape"), { ...CONTEXT, kbActive: true })).toBeNull();
+    expect(keyToAction(repeat("Escape"), { ...CONTEXT, hasDetail: true })).toBeNull();
+    const help = { ...CONTEXT, helpOpen: true };
+    expect(keyToAction(repeat("?", { shiftKey: true }), help)).toBeNull();
+    expect(keyToAction(repeat("Escape"), help)).toBeNull();
+  });
+});

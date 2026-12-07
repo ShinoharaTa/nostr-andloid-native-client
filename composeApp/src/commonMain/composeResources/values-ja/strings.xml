@@ -698,6 +698,7 @@
     <string name="zap_comment">コメント（任意）</string>
     <string name="zap_to_fmt">送信先: %1$s</string>
     <string name="zap_invoice_failed">invoice を取得できませんでした。lud16/リレー設定を確認してください。</string>
+    <string name="zap_invoice_amount_mismatch">請求書の金額が、指定した金額と違います。支払いは行っていません。</string>
     <string name="zap_wallet_failed">Lightning ウォレットを開けませんでした。</string>
     <string name="zap_copy_invoice">請求書をコピー</string>
     <string name="zap_wallet_open_failed_fmt">%1$s を開けませんでした。入っているか確かめるか、請求書をコピーしてウォレットに貼り付けてください。</string>
@@ -754,6 +755,7 @@
     <string name="own_list_unreachable">最新のリストをリレーから取得できなかったため、変更しませんでした。接続を確認してもう一度お試しください</string>
     <string name="own_list_stale">ほかの端末で更新されていたため、最新の内容を読み込みました。もう一度操作してください</string>
     <string name="dm_send_failed">メッセージを送れませんでした</string>
+    <string name="signed_action_failed">送信できませんでした。ログイン/署名の状態を確認して、もう一度お試しください。</string>
     <string name="dm_no_relays_warn">相手がDMリレーを公開していないため、届かない可能性があります</string>
     <string name="dm_empty">まだ会話がありません</string>
     <string name="dm_tab_following">フォロー中</string>

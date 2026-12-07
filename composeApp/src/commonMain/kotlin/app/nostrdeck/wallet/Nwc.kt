@@ -1,5 +1,6 @@
 package app.nostrdeck.wallet
 
+import app.nostrdeck.crypto.EventCrypto
 import app.nostrdeck.crypto.Nip01
 import app.nostrdeck.crypto.Nip04
 import app.nostrdeck.crypto.currentUnixTime
@@ -99,7 +100,8 @@ class NwcClient(
     private val clientSecret = conn.secretHex.hexToBytes()
     val clientPubkey: String = secp.pubKeyCompress(secp.pubkeyCreate(clientSecret)).copyOfRange(1, 33).toHex()
     private val relay = RelayClient(conn.relayUrl, scope)
-    private val pending = mutableMapOf<String, CompletableDeferred<JsonObject>>() // request event id → response
+    /** request event id → （頼んだメソッド, 応答の受け口）。 */
+    private val pending = mutableMapOf<String, Pair<String, CompletableDeferred<JsonObject>>>()
     private val json = Json { ignoreUnknownKeys = true }
     private var started = false
 
@@ -122,7 +124,7 @@ class NwcClient(
                 when (m) {
                     is RelayMessage.Event -> when (m.event.kind) {
                         23195 -> onResponse(m.event)
-                        13194 -> {
+                        13194 -> if (NwcResponseCheck.fromWallet(m.event, conn.walletPubkey, 13194) { EventCrypto.verify(it) }) {
                             walletMethods = m.event.content
                             if (!infoArrived.isCompleted) infoArrived.complete(m.event.content)
                         }
@@ -153,15 +155,20 @@ class NwcClient(
     private fun handleAuth(challenge: String) {
         val authEvent = signClientEvent(22242, "", listOf(listOf("relay", conn.relayUrl), listOf("challenge", challenge)))
         relay.publish(RelayProtocol.auth(authEvent))
-        relay.resendSubscriptions()
+        relay.resendSubscriptions(authConfirmed = false)   // AUTH を送った直後（OK は待っていない）
     }
 
     private fun onResponse(e: NostrEvent) {
-        if (e.pubkey != conn.walletPubkey) return
+        // 応答は、ウォレットが署名した kind:23195 だけを受け取る（[RelayClient] は署名を確かめない。ここで確かめる）。
+        if (!NwcResponseCheck.fromWallet(e, conn.walletPubkey, 23195) { EventCrypto.verify(it) }) return
         val reqId = e.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1) ?: return
+        val (method, deferred) = pending[reqId] ?: return
         val plain = try { Nip04.decrypt(clientSecret, conn.walletPubkey, e.content) } catch (t: Throwable) { return }
         val obj = try { json.parseToJsonElement(plain).jsonObject } catch (t: Throwable) { return }
-        pending.remove(reqId)?.complete(obj)
+        // 頼んだメソッドの応答だけを受け取る
+        if (!NwcResponseCheck.answers(obj["result_type"]?.jsonPrimitive?.contentOrNull, method)) return
+        pending.remove(reqId)
+        deferred.complete(obj)
     }
 
     /**
@@ -178,7 +185,7 @@ class NwcClient(
         val content = Nip04.encrypt(clientSecret, conn.walletPubkey, reqJson)
         val signed = signClientEvent(23194, content, listOf(listOf("p", conn.walletPubkey)))
         val deferred = CompletableDeferred<JsonObject>()
-        pending[signed.id] = deferred
+        pending[signed.id] = method to deferred
         relay.publish(RelayProtocol.event(signed))
         val res = withTimeoutOrNull(timeoutMs) { deferred.await() }
             ?: run { pending.remove(signed.id); throw RuntimeException("NWC response timeout: $method") }
@@ -202,6 +209,16 @@ class NwcClient(
         val sig = secp.signSchnorr(id.hexToBytes(), clientSecret, secureRandomBytes(32)).toHex()
         return NostrEvent(id, clientPubkey, kind, createdAt, content, tags, sig)
     }
+}
+
+/** NWC の応答として受け取ってよいかの判定（純関数）。 */
+internal object NwcResponseCheck {
+    /** ウォレットが出した [kind] のイベントか: kind・発行者が一致し、署名が通る（[verify]）。 */
+    fun fromWallet(e: NostrEvent, walletPubkey: String, kind: Int, verify: (NostrEvent) -> Boolean): Boolean =
+        e.kind == kind && e.pubkey == walletPubkey && verify(e)
+
+    /** 応答の `result_type` が、頼んだメソッドのものか。`result_type` を付けないウォレットの応答は受け取る。 */
+    fun answers(resultType: String?, method: String): Boolean = resultType.isNullOrEmpty() || resultType == method
 }
 
 /** [#7] NWC 接続文字列の永続化。secret を含むためプラットフォームのセキュア領域に保存する。 */

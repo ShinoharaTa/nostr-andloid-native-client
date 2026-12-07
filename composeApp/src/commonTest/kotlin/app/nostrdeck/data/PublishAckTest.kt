@@ -40,4 +40,13 @@ class PublishAckTest {
         assertTrue(PublishAck.shouldAutoRetry((PublishAck.MAX_AUTO_RETRY - 1).toLong()))
         assertFalse(PublishAck.shouldAutoRetry(PublishAck.MAX_AUTO_RETRY.toLong()))
     }
+
+    @Test
+    fun auto_retry_waits_for_a_connected_relay() {
+        // [#1125] 圏外（つながっているリレーが無い）では走らせない。間隔の制限は、走らせたときだけ効く
+        assertFalse(PublishAck.canRetryNow(connectedRelays = 0, nowSec = 1_000, lastRetrySec = 0))
+        assertTrue(PublishAck.canRetryNow(connectedRelays = 1, nowSec = 1_000, lastRetrySec = 0))
+        assertFalse(PublishAck.canRetryNow(connectedRelays = 2, nowSec = 1_000, lastRetrySec = 1_000 - PublishAck.RETRY_MIN_INTERVAL_SEC + 1))
+        assertTrue(PublishAck.canRetryNow(connectedRelays = 2, nowSec = 1_000, lastRetrySec = 1_000 - PublishAck.RETRY_MIN_INTERVAL_SEC))
+    }
 }

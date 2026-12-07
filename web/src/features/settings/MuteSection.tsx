@@ -77,7 +77,8 @@ export function MuteSection() {
   // RequireSession の内側なので pubkey は必ずある
   if (!me) return null;
 
-  const canPrivate = signerCanPrivateMute(currentSigner());
+  // [#1118] 描画のたびに呼ぶので background（パスキーが未解錠でも、案内を積み続けない）
+  const canPrivate = signerCanPrivateMute(currentSigner({ background: true }));
   const entries = draft?.entries ?? list?.entries ?? [];
   const editable = list !== null && !list.locked && !saving;
 

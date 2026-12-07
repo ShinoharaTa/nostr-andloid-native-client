@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { openCompose } from "../features/compose/composeStore";
 import { loadDraft, saveDraft } from "../features/compose/storage";
+import { useSession } from "../signer/session";
 
 /**
  * /share（PWA の Share Target。#541）。title・text・url を改行でつないだもの（空は省く）を新規投稿の
@@ -18,8 +19,10 @@ export function ShareRoute() {
       .filter((v): v is string => !!v)
       .join("\n");
     if (text !== "") {
-      const draft = loadDraft();
-      saveDraft(draft.trim() === "" ? text : `${draft}\n\n${text}`);
+      // [#1138] 下書きはログイン中のアカウントのもの（このルートは RequireSession の内側）
+      const me = useSession.getState().pubkey;
+      const draft = loadDraft(me);
+      saveDraft(me, draft.trim() === "" ? text : `${draft}\n\n${text}`);
     }
     openCompose({ mode: "new" });
     void navigate("/", { replace: true });

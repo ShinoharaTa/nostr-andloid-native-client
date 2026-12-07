@@ -125,6 +125,16 @@ it("openHashtag: 同じタグのカラムがあればそこへジャンプし、
   expect(useDeck.getState().openHashtag("#")).toBeNull();
 });
 
+it("[#1119] openHashtag: 保存済みの大文字まじりのタグのカラムへもジャンプする（同じタグを 2 本開かない）", async () => {
+  const { useDeck } = await freshDeck();
+  // 直す前に作ったカラム・ネイティブから同期したカラムは、filter に入力のままのタグを持つ
+  const base = hashtagColumn("bitcoin", 100);
+  const saved: ColumnSpec = { ...base, title: "#Bitcoin", filter: { ...base.filter, hashtags: ["Bitcoin"] } };
+  useDeck.getState().addColumn(saved);
+  expect(useDeck.getState().openHashtag("#bitcoin")).toBe(saved.id);
+  expect(useDeck.getState().columns).toHaveLength(4);
+});
+
 it("setWidth: S / L は保存し、M はキーを消す", async () => {
   const { useDeck, WIDTHS_KEY, widthOf } = await freshDeck();
   useDeck.getState().setWidth("c_hashtag", "S");

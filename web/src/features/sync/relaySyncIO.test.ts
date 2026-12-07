@@ -1,12 +1,13 @@
 import type { Filter } from "applesauce-core/helpers/filter";
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from "nostr-tools/pure";
-import { EMPTY, Observable, throwError } from "rxjs";
+import { Observable, throwError } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_COLUMNS, defaultFilter, encodeDeckColumns } from "../../lib/columns";
 import { requestOnce } from "../../nostr/pool";
 import { type EventDraft, publishEvent } from "../../nostr/publish";
 import { addVerified } from "../../nostr/store";
 import { pinnedColumns, useDeck } from "../../store/deck";
+import { allAnswered } from "../../test/requestOnce";
 import {
   BASED_ON_KEY,
   basedOnIdFor,
@@ -56,16 +57,18 @@ function sync30078(d: string, content: string, createdAt: number): NostrEvent {
   return finalizeEvent({ kind: 30078, created_at: createdAt, tags: [["d", d]], content }, key);
 }
 
-/** d タグごとに応答するイベントを決める requestOnce の偽実装（refetchOwnReplaceable が1 filter ずつ呼ぶ）。 */
+/**
+ * d タグごとに応答するイベントを決める requestOnce の偽実装（refetchOwnReplaceable が1 filter ずつ呼ぶ）。
+ * イベントが無い d は、聞いた全リレーが「無い」と答える（#1124。書き込みリレーの半数以上の応答が要る）
+ */
 function refetchResponds(byD: Partial<Record<string, NostrEvent>>) {
-  vi.mocked(requestOnce).mockImplementation((_relays, filters) => {
-    const d = (filters as Filter[])[0]?.["#d"]?.[0];
+  vi.mocked(requestOnce).mockImplementation((...args) => {
+    const d = (args[1] as Filter[])[0]?.["#d"]?.[0];
     const event = d ? byD[d] : undefined;
+    if (!event) return allAnswered(...args);
     return new Observable<NostrEvent>((subscriber) => {
-      if (event) {
-        addVerified(event);
-        subscriber.next(event);
-      }
+      addVerified(event);
+      subscriber.next(event);
       subscriber.complete();
     });
   });
@@ -320,7 +323,7 @@ describe("loadRelaySync（リレーから読み込む）", () => {
   });
 
   it("リレーに何も無ければ両方 null（sync_no_data 相当）で、basedOn も null になる", async () => {
-    vi.mocked(requestOnce).mockReturnValue(EMPTY);
+    vi.mocked(requestOnce).mockImplementation(allAnswered);
     setBasedOn("stale-leftover", "stale-leftover");
 
     const snapshot = await loadRelaySync(me, 10);
