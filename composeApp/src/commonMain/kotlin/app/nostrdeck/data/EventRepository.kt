@@ -6960,6 +6960,8 @@ class EventRepository(
     // ---- [M13] NIP-57 Zap 受領(kind:9735) 集計（投稿ごとの合計 sats を表示する） ----
 
     private fun ingestZapReceipt(e: NostrEvent) {
+        // [#1127] 中身を確かめた受領だけを取り込む（合計・通知・スレッドの表示は、ここを通ったものだけを見る）。
+        if (!ZapReceiptCheck.accept(e) { EventCrypto.verify(it) }) return
         q.insertEvent(e.id, e.pubkey, 9735, e.createdAt, e.content, tagsToJson(e.tags), e.sig)
         indexTags(e)  // e/p タグを索引化（#e 集計・受信 Zap 通知に使う）
     }
