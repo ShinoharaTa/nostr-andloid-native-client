@@ -807,7 +807,10 @@ private fun Composer(
                 val body = text.trim()
                 scope.launch {
                     // [#685] 端末で変換済みの動画はサーバの再変換を断る（no_transform）。
-                    val urls = images.map { it.processed ?: it.src }.map { p -> repo?.uploadImage(p.bytes, p.mime, p.name) } +
+                    // [#1105] 圧縮が終わる前に送っても、元の画像（撮影場所などが入ったまま）は送らない。その場で加工してから送る
+                    // （投稿シートと同じ）。
+                    val urls = images.map { it.processed ?: processImage(it.src, imgPrefs.maxDimFor(resolution), imgPrefs.quality, it.edit) }
+                        .map { p -> repo?.uploadImage(p.bytes, p.mime, p.name) } +
                         videos.map { v ->
                             val p = v.processed ?: v.src
                             repo?.uploadImage(p.bytes, p.mime, p.name, noTransform = p !== v.src)

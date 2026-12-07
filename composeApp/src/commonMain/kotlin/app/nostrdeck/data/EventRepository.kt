@@ -7929,11 +7929,14 @@ class EventRepository(
         server: String? = null,
     ): String? =
         withContext(Dispatchers.Default) {
+            // [#1105] 送る直前に、取り除けるメタデータ（撮影場所など）を必ず落とす。画面側の加工を通らずに来たもの
+            // （プロフィールのアイコン・圧縮が終わる前に送った添付・動画）も、ここで止める。
+            val payload = app.nostrdeck.model.UploadSanitizer.clean(bytes, mime)
             val targets = if (server != null) listOfNotNull(q.mediaServerByUrl(server).executeAsOneOrNull())
             else q.enabledMediaServers().executeAsList()
             for (s in targets) {
                 val url = runCatching {
-                    uploadToServer(s.url, UploadProtocol.of(s.protocol), bytes, mime, filename, noTransform)
+                    uploadToServer(s.url, UploadProtocol.of(s.protocol), payload, mime, filename, noTransform)
                 }.getOrNull()
                 if (!url.isNullOrBlank()) return@withContext url
             }
