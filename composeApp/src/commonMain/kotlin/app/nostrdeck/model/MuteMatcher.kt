@@ -10,6 +10,8 @@ class MuteMatcher(
     private val wordRegex: List<Regex>,   // /.../ 記法で指定された正規表現（大小無視）
     private val hashtags: Set<String>,    // 小文字化済み
     private val threads: Set<String>,
+    /** 自分の公開鍵。自分の投稿の引用は、引用元の中身ではミュートしない（[muted] の引用元の判定）。分からなければ null。 */
+    private val me: String? = null,
 ) {
     val isEmpty: Boolean
         get() = users.isEmpty() && wordSubs.isEmpty() && wordRegex.isEmpty() && hashtags.isEmpty() && threads.isEmpty()
@@ -25,12 +27,22 @@ class MuteMatcher(
         return false
     }
 
-    /** ノートがミュート対象か（著者/リポスト主/本文・ハッシュタグのワード/ハッシュタグ集合/スレッド参照）。 */
+    /** ノートがミュート対象か（著者/リポスト主/引用元/本文・ハッシュタグのワード/ハッシュタグ集合/スレッド参照）。 */
     fun muted(note: NoteUi): Boolean {
         if (isEmpty) return false
         if (note.event.pubkey in users) return true
         if (note.repostedBy?.pubkey in users) return true
         if (note.quoted?.event?.pubkey in users) return true
+        if (mutedContent(note)) return true
+        // [#1202] 引用元が手元にあれば、引用元の本文・ハッシュタグ・スレッドにも同じ判定を掛ける（引用カードの中に
+        // ミュートした語が出る）。自分の投稿の引用は対象にしない（Web の isQuoteMuted と同じ）。
+        val quoted = note.quoted
+        if (quoted != null && quoted.event.pubkey != me && mutedContent(quoted)) return true
+        return false
+    }
+
+    /** ノートの中身（本文・ハッシュタグのワード / ハッシュタグ集合 / スレッド参照）がミュート対象か。作者は見ない。 */
+    private fun mutedContent(note: NoteUi): Boolean {
         if (hasWords) {
             // 本文 ＋ ハッシュタグ(t タグ)にワードマッチ
             // [#326] メディアのみの投稿は text="" になる。従来どおり生 content で判定しないと
@@ -74,8 +86,16 @@ class MuteMatcher(
         return e.id in threads
     }
 
-    /** 通知がミュート対象か（相手＝actor がミュート中ユーザー）。 */
-    fun muted(notif: NotificationUi): Boolean = !isEmpty && notif.actor.pubkey in users
+    /**
+     * 通知がミュート対象か。相手（actor）がミュート中のユーザーか、返信・メンションの通知なら、その投稿に投稿と同じ判定
+     * （語句・ハッシュタグ・スレッド）を掛ける（[#1202]。Web の isNoticeMuted と同じ）。
+     * リアクション・リポスト・Zap の通知は相手だけを見る（本体は自分の投稿）。
+     */
+    fun muted(notif: NotificationUi): Boolean {
+        if (isEmpty) return false
+        if (notif.actor.pubkey in users) return true
+        return notif.note?.let { muted(it) } == true
+    }
 
     /** [#1024] その人をミュート・ブロックしているか（自分が送った Yo の行のように、投稿の無い行に使う）。 */
     fun mutedUser(pubkey: String): Boolean = !isEmpty && pubkey in users
@@ -95,8 +115,8 @@ class MuteMatcher(
     }
 
     companion object {
-        fun from(mute: MuteList?): MuteMatcher {
-            if (mute == null) return MuteMatcher(emptySet(), emptyList(), emptyList(), emptySet(), emptySet())
+        fun from(mute: MuteList?, me: String? = null): MuteMatcher {
+            if (mute == null) return MuteMatcher(emptySet(), emptyList(), emptyList(), emptySet(), emptySet(), me)
             fun vals(c: MuteCategory) = mute.byCategory(c).map { it.value }
             // ワードは /.../ を正規表現、それ以外を部分一致として振り分ける。
             val subs = mutableListOf<String>()
@@ -112,6 +132,7 @@ class MuteMatcher(
                 wordRegex = regexes,
                 hashtags = vals(MuteCategory.HASHTAG).map { it.lowercase() }.toSet(),
                 threads = vals(MuteCategory.THREAD).toSet(),
+                me = me,
             )
         }
     }
