@@ -118,6 +118,12 @@ describe("一覧", () => {
     expect(vi.mocked(resumeDecrypting)).toHaveBeenCalledTimes(1);
   });
 
+  it("案内: パスキーで保護した鍵が未解錠なら、解錠を求める案内だけを出す", () => {
+    useDm.setState({ locked: true, nip17: "no-nip44", nip04: "no-nip04" });
+    renderAt("/messages", 400);
+    expect(screen.getAllByRole("status").map((s) => s.textContent)).toEqual(["パスキーで解錠してください"]);
+  });
+
   it("アバターを押すと相手のプロフィール（/p/npub1…）", async () => {
     seed();
     const router = renderAt("/messages", 400);

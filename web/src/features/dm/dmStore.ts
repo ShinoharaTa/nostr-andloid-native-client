@@ -26,6 +26,10 @@ type DmState = {
    * （分かるまでは空として扱う。ネイティブ buildDmConversations の follows と同じ）。書き込みは dmService
    */
   follows: ReadonlySet<string> | null;
+  /**
+   * パスキーで保護した鍵が未解錠。保存済みの DM も出さず、解錠を求める（解錠すると dmService が読み込み直す）
+   */
+  locked: boolean;
   /** 同じ id は上書き */
   upsertMessages(rows: DmMessageRow[]): void;
   removeMessage(id: string): void;
@@ -43,6 +47,7 @@ const initial = {
   nip17: "ok",
   nip04: "ok",
   follows: null,
+  locked: false,
 } as const satisfies Partial<DmState>;
 
 /** DM（メモリ上）。書き込みは dmService、DB（dmMessages）はその写し */

@@ -5,6 +5,7 @@ import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { InfoDialog } from "../../ui/InfoDialog";
 import { QrCode } from "../../ui/QrCode";
 import { showToast } from "../../ui/toast";
+import { NwcError } from "../wallet/nwc";
 import { useOpenAppFallback } from "./useOpenAppFallback";
 import { useInvoicePaid } from "./useZapReceipts";
 import styles from "./ZapDialog.module.css";
@@ -159,6 +160,11 @@ export function ZapDialog({
       await payWithWallet?.(pr);
     } catch (err) {
       setBusy(false);
+      // パスキーの未解錠で支払わなかった（解錠を求める案内は支払い側が出す）
+      if (err instanceof NwcError && err.reason === "locked") {
+        setError(t("web_passkey_unlock_request"));
+        return;
+      }
       setError(t("nwc_pay_failed_fmt", messageOf(err)));
       setInvoice(pr);
       return;

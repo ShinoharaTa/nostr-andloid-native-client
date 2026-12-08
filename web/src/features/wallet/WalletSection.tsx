@@ -9,6 +9,8 @@ import { connectNwc, disconnectNwc, useNwc } from "./nwcManager";
 function connectFailureMessage(e: unknown): string {
   if (e instanceof NwcError) {
     switch (e.reason) {
+      case "locked":
+        return t("web_passkey_unlock_request");
       case "invalid-uri":
         return t("web_wallet_err_invalid_uri");
       case "no-info":
