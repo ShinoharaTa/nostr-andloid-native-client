@@ -43,6 +43,7 @@ import { NotificationRow } from "../notifications/NotificationRow";
 import { StatusCard } from "../status/StatusCard";
 import { isStatusVisible, type StatusType, sortStatuses } from "../status/statusModel";
 import { NoteItem } from "../timeline/NoteItem";
+import { SearchHighlightProvider } from "../timeline/SearchHighlight";
 import { Timeline } from "../timeline/Timeline";
 import { useNow } from "../timeline/useNow";
 import { YoHeaderPill } from "../yo/YoHeaderPill";
@@ -253,20 +254,35 @@ function FeedColumn({ spec, showHeader }: { spec: ColumnSpec; showHeader: boolea
             onRefresh={refresh}
           />
         ) : (
-          <Timeline
-            // フィルターを変えたら中身が入れ替わるので、位置も先頭から
-            key={encodeReqFilter(spec.filter)}
-            events={events}
-            loading={loading}
-            onEndReached={loadOlder}
-            loadingOlder={loadingOlder}
-            emptyText={emptyText}
-            header={profileHeader}
-            onRefresh={refresh}
-          />
+          <SearchColumnHighlight spec={spec}>
+            <Timeline
+              // フィルターを変えたら中身が入れ替わるので、位置も先頭から
+              key={encodeReqFilter(spec.filter)}
+              events={events}
+              loading={loading}
+              onEndReached={loadOlder}
+              loadingOlder={loadingOlder}
+              emptyText={emptyText}
+              header={profileHeader}
+              onRefresh={refresh}
+            />
+          </SearchColumnHighlight>
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * [#1201] 検索カラム（filter.words のあるグローバルカラム）なら、本文で検索語・ハッシュタグに当たった箇所に
+ * 下地を付ける。ほかのカラムはそのまま
+ */
+function SearchColumnHighlight({ spec, children }: { spec: ColumnSpec; children: ReactNode }) {
+  if (spec.kind !== "GLOBAL" || spec.filter.words.length === 0) return children;
+  return (
+    <SearchHighlightProvider words={spec.filter.words} hashtags={spec.filter.hashtags}>
+      {children}
+    </SearchHighlightProvider>
   );
 }
 

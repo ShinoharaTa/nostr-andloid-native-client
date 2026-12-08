@@ -7,6 +7,7 @@ import { VirtuosoMockContext } from "react-virtuoso";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   buildColumn,
+  buildSearchColumn,
   type ColumnSpec,
   columnSubtitleFor,
   DEFAULT_COLUMNS,
@@ -678,4 +679,43 @@ it("PROFILE カラムはプロフィールが未取得なら spec.title のま�
     </VirtuosoMockContext.Provider>,
   );
   expect(screen.getByRole("heading", { name: spec.title })).toBeInTheDocument();
+});
+
+it("[#1201] 検索カラム（words のあるグローバル）は本文の検索語・ハッシュタグに当たった箇所を包み、ほかのカラムは包まない", () => {
+  const post = finalizeEvent(
+    { kind: 1, created_at: 900, tags: [["t", "wrc"]], content: "WRC Rally Japan #WRC" },
+    generateSecretKey(),
+  );
+  const original = vi.mocked(useColumnFeed).getMockImplementation();
+  vi.mocked(useColumnFeed).mockImplementation(() => ({
+    mode: "column",
+    loading: false,
+    events: [post],
+    rows: null,
+    loadingOlder: false,
+    loadOlder: () => {},
+    refresh: () => {},
+  }));
+  const renderColumn = (spec: ColumnSpec) =>
+    renderWithRouter(
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 2000, itemHeight: 100 }}>
+        <DeckColumn spec={spec} showHeader={false} />
+      </VirtuosoMockContext.Provider>,
+    );
+  try {
+    const search = renderColumn(buildSearchColumn(["rally"], ["wrc"], new Set(), unixNow()));
+    expect([...search.container.querySelectorAll("article mark")].map((m) => m.textContent)).toEqual([
+      "Rally",
+      "#WRC",
+    ]);
+    search.unmount();
+
+    // ハッシュタグだけのカラム（#nostr）は検索カラムではない
+    const [, hashtag] = DEFAULT_COLUMNS;
+    const other = renderColumn(hashtag);
+    expect(other.container.querySelector("article")).not.toBeNull();
+    expect(other.container.querySelector("mark")).toBeNull();
+  } finally {
+    if (original) vi.mocked(useColumnFeed).mockImplementation(original);
+  }
 });

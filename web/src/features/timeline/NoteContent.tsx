@@ -26,6 +26,7 @@ import { nicknameOf } from "../../lib/nicknames";
 import { profileName, useProfile } from "../../nostr/loaders";
 import { nyaize, useNyanApplies } from "../../ui/nyan";
 import styles from "./NoteContent.module.css";
+import { Highlighted, useHashtagHit } from "./SearchHighlight";
 
 const EXTERNAL_LINK = { target: "_blank", rel: "noopener noreferrer nofollow ugc" } as const;
 
@@ -43,26 +44,29 @@ function isWebUrl(href: string): boolean {
 }
 
 // [#540] にゃんモード: プレーンテキスト断片だけを nyaize する（URL・メンション・タグ・shortcode は別ノードなので影響しない）
+// [#1201] 検索結果の中なら、出す文字（nyaize 後）のうち検索語に当たった箇所に下地を付ける
 function TextNode({ node }: { node: Text }) {
   const { nyaize: shouldNyaize } = useContext(NoteContentContext);
-  return shouldNyaize ? nyaize(node.value) : node.value;
+  return <Highlighted text={shouldNyaize ? nyaize(node.value) : node.value} />;
 }
 
 // 末尾の句読点（"…/a." の "."）はリンクに含めず、後ろに文字として出す
 function LinkNode({ node }: { node: LinkNast }) {
   const { variant } = useContext(NoteContentContext);
   const [url, tail] = splitTrailingPunct(node.value);
-  if (!isWebUrl(url)) return node.value;
+  if (!isWebUrl(url)) return <Highlighted text={node.value} />;
   return (
     <>
       {variant === "quote" ? (
-        <span className={styles.link}>{shortUrlLabel(url)}</span>
+        <span className={styles.link}>
+          <Highlighted text={shortUrlLabel(url)} />
+        </span>
       ) : (
         <a className={styles.link} href={url} {...EXTERNAL_LINK}>
-          {url}
+          <Highlighted text={url} />
         </a>
       )}
-      {tail}
+      <Highlighted text={tail} />
     </>
   );
 }
@@ -76,12 +80,12 @@ function GalleryNode({ node }: { node: Gallery }) {
         isWebUrl(href) && variant === "full" ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: 同じ URL が並ぶことがあり、位置が唯一の識別子
           <a key={i} className={styles.link} href={href} {...EXTERNAL_LINK}>
-            {href}
+            <Highlighted text={href} />
           </a>
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: 同上
           <span key={i} className={isWebUrl(href) ? styles.link : undefined}>
-            {isWebUrl(href) ? shortUrlLabel(href) : href}
+            <Highlighted text={isWebUrl(href) ? shortUrlLabel(href) : href} />
           </span>
         ),
       )}
@@ -89,12 +93,15 @@ function GalleryNode({ node }: { node: Gallery }) {
   );
 }
 
+// [#1201] 検索のハッシュタグと同じタグは「#tag」全体、そうでなければ検索語に当たった箇所に下地を付ける
 function HashtagNode({ node }: { node: Hashtag }) {
   const { variant } = useContext(NoteContentContext);
-  if (variant === "quote") return <span className={styles.hashtag}>#{node.name}</span>;
+  const tagHit = useHashtagHit(node.name);
+  const label = <Highlighted text={`#${node.name}`} all={tagHit} />;
+  if (variant === "quote") return <span className={styles.hashtag}>{label}</span>;
   return (
     <Link className={styles.hashtag} to={hrefForTag(node.hashtag)}>
-      #{node.name}
+      {label}
     </Link>
   );
 }
@@ -104,10 +111,15 @@ function ProfileMention({ pubkey, encoded }: { pubkey: string; encoded: string }
   // [#1041] ニックネームがあればそれで出す（useProfile がニックネームの変更で描き直す）
   const profile = useProfile(pubkey);
   const label = mentionLabel(encoded, nicknameOf(pubkey) ?? profileName(profile));
-  if (variant === "quote") return <span className={styles.mention}>{label}</span>;
+  if (variant === "quote")
+    return (
+      <span className={styles.mention}>
+        <Highlighted text={label} />
+      </span>
+    );
   return (
     <Link className={styles.mention} to={hrefForProfile(pubkey)}>
-      {label}
+      <Highlighted text={label} />
     </Link>
   );
 }
@@ -124,14 +136,19 @@ function MentionNode({ node }: { node: Mention }) {
     case "nevent":
     case "naddr":
       // [#534] naddr（記事 kind:30023 等）も note/nevent と同じくアプリ内リンクにする（/e/:ref が受ける）
-      if (variant === "quote") return <span className={styles.mention}>{mentionLabel(node.encoded)}</span>;
+      if (variant === "quote")
+        return (
+          <span className={styles.mention}>
+            <Highlighted text={mentionLabel(node.encoded)} />
+          </span>
+        );
       return (
         <Link className={styles.mention} to={hrefForEvent(node.encoded)}>
-          {mentionLabel(node.encoded)}
+          <Highlighted text={mentionLabel(node.encoded)} />
         </Link>
       );
     default:
-      return node.encoded;
+      return <Highlighted text={node.encoded} />;
   }
 }
 
@@ -177,7 +194,7 @@ function EmojiImage({ url, code }: { url: string; code: string }) {
 
 // blossom: は書かれた文字のまま出す
 function BlossomNode({ node }: { node: BlossomURI }) {
-  return node.raw;
+  return <Highlighted text={node.raw} />;
 }
 
 const components: ComponentMap = {

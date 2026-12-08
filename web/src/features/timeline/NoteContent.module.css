@@ -34,6 +34,17 @@
   }
 }
 
+/*
+ * [#1201] 検索結果で検索語に当たった箇所。文字色・太さは周り（本文・リンク）のまま、リンク色の薄被せの下地だけ付ける。
+ * 角は小さい角丸（--r-sm の 1/4）
+ */
+.hit {
+  background: var(--link-weak);
+  color: inherit;
+  font-weight: inherit;
+  border-radius: calc(var(--r-sm) / 4);
+}
+
 .gallery {
   display: flex;
   flex-direction: column;

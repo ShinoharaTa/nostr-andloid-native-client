@@ -83,6 +83,18 @@ function note(content: string, tags: string[][] = []): NostrEvent {
   return event;
 }
 
+it("[#1201] 結果の投稿は、検索語・ハッシュタグに当たった箇所に下地を付ける（<mark>）", async () => {
+  const user = userEvent.setup();
+  renderScreen(400);
+  // ほかのテストの投稿（EventStore は共有）に当たらない語にする
+  await user.type(input(), "kagayaku #hikaritag{Enter}");
+  act(() => {
+    note("KAGAYAKU sakura #HikariTag", [["t", "hikaritag"]]);
+  });
+  const article = await screen.findByRole("article");
+  expect([...article.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["KAGAYAKU", "#HikariTag"]);
+});
+
 describe("compact", () => {
   it("積んで検索 → 投稿・ユーザー → 履歴へ戻って履歴から再検索・削除・クリア", async () => {
     const user = userEvent.setup();

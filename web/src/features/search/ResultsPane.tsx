@@ -10,6 +10,7 @@ import { OriginalName } from "../../ui/OriginalName";
 import { useColumnFeed } from "../deck/useColumnFeed";
 import { nip05Label } from "../profile/nip05";
 import { Avatar, NoteItem } from "../timeline/NoteItem";
+import { SearchHighlightProvider } from "../timeline/SearchHighlight";
 import styles from "./ResultsPane.module.css";
 import { SEARCH_ROWS_TOTAL, searchSpecOf, searchSummary, tokensToFilter, userQueryOf } from "./searchTokens";
 import { type UserHit, useUserSearch } from "./searchUsers";
@@ -30,6 +31,8 @@ export function ResultsPane({ tokens, onBack }: { tokens: readonly string[]; onB
   const posts = useMemo(() => events.slice(0, SEARCH_ROWS_TOTAL), [events]);
   const { users, loading: usersLoading } = useUserSearch(userQueryOf(tokens));
   const [tab, setTab] = useState<Tab>("posts");
+  // [#1201] 投稿の本文で、検索語・ハッシュタグに当たった箇所に下地を付ける
+  const highlight = useMemo(() => tokensToFilter(tokens), [tokens]);
 
   function addToDeck() {
     const s = useDeck.getState();
@@ -79,12 +82,14 @@ export function ResultsPane({ tokens, onBack }: { tokens: readonly string[]; onB
           posts.length === 0 ? (
             <StateView loading={loading} emptyText={t("search_no_results")} />
           ) : (
-            <Virtuoso
-              data={posts}
-              computeItemKey={(_, e) => e.id}
-              itemContent={(_, e) => <NoteItem event={e} />}
-              style={{ height: "100%" }}
-            />
+            <SearchHighlightProvider words={highlight.words} hashtags={highlight.hashtags}>
+              <Virtuoso
+                data={posts}
+                computeItemKey={(_, e) => e.id}
+                itemContent={(_, e) => <NoteItem event={e} />}
+                style={{ height: "100%" }}
+              />
+            </SearchHighlightProvider>
           )
         ) : users.length === 0 ? (
           <StateView loading={usersLoading} emptyText={t("search_no_users")} />
