@@ -167,6 +167,9 @@ class Nip46Client(
     }
 
     private fun onEvent(e: NostrEvent) {
+        // 接続先が確定したあとは、その署名者から届いたものだけを読む。
+        val confirmed = remotePubkey
+        if (confirmed != null && e.pubkey != confirmed) return
         // 復号鍵: 確定済みは固定。未確定(nostrconnect)は送信元 pubkey から導出して試す。
         val key = convKey ?: Nip44.conversationKey(clientSecret, e.pubkey)
         val plain = try { Nip44.decrypt(key, e.content) } catch (t: Throwable) { return }
@@ -174,14 +177,12 @@ class Nip46Client(
         val result = obj["result"]?.jsonPrimitive?.content ?: ""
         val error = obj["error"]?.jsonPrimitive?.content ?: ""
         if (result == "auth_url") return  // ブラウザ承認要求は最終応答でないのでスキップ
-        // nostrconnect: remote 未確定なら、secret 一致(または ack)でこの送信元を remote に確定。
+        // nostrconnect: remote 未確定なら、接続用の secret を返してきた送信元だけを remote に確定する（NIP-46）。
         if (remotePubkey == null) {
-            val sec = connectSecret
-            if (sec == null || result == sec || result == "ack") {
-                remotePubkey = e.pubkey
-                convKey = key
-                connectAck?.complete(e.pubkey)
-            }
+            if (!NostrConnectAccept.accepts(connectSecret, result)) return
+            remotePubkey = e.pubkey
+            convKey = key
+            connectAck?.complete(e.pubkey)
         }
         val id = obj["id"]?.jsonPrimitive?.content ?: return
         pending.remove(id)?.complete(result to error)
@@ -226,6 +227,15 @@ class Nip46Client(
         val sig = secp.signSchnorr(id.hexToBytes(), clientSecret, secureRandomBytes(32)).toHex()
         return NostrEvent(id, clientPubkey, kind, createdAt, content, tags, sig)
     }
+}
+
+/** nostrconnect:// の接続を受け入れる条件（純関数）。 */
+internal object NostrConnectAccept {
+    /**
+     * 署名アプリの connect 応答 [result] を受け入れるか。こちらが出した接続用の [secret] と同じ値を返したときだけ
+     * （NIP-46: クライアントは secret を確かめなければならない）。secret をまだ決めていないあいだは、何も受け入れない。
+     */
+    fun accepts(secret: String?, result: String): Boolean = !secret.isNullOrEmpty() && result == secret
 }
 
 /** [#41] NIP-46 セッション永続化。プラットフォームが実装を注入する（Android=SharedPreferences）。 */

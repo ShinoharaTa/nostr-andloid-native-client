@@ -21,7 +21,8 @@ class Nip46Signer(private val client: Nip46Client, private val userPubkey: Strin
     override suspend fun sign(unsigned: UnsignedEvent): NostrEvent {
         val createdAt = if (unsigned.createdAt > 0) unsigned.createdAt else currentUnixTime()
         val json = RelayProtocol.unsignedEventJson(userPubkey, createdAt, unsigned.kind, unsigned.tags, unsigned.content)
-        return RelayProtocol.parseEventJson(client.request("sign_event", listOf(json)))
+        // 返ってきたイベントは、頼んだアカウント・内容のもので、署名が通ることを確かめてから使う。
+        return SignedResult.require(RelayProtocol.parseEventJson(client.request("sign_event", listOf(json))), userPubkey, unsigned)
     }
 
     override suspend fun nip44Encrypt(peerPubkeyHex: String, plaintext: String): String =
