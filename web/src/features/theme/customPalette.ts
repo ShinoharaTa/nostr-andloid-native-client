@@ -9,7 +9,7 @@ export type CustomColors = { bg: string; text: string; accent: string };
 
 export const DEFAULT_CUSTOM_COLORS: CustomColors = { bg: "#0C0C10", text: "#ECEDF1", accent: "#FFFFFF" };
 
-/** customPalette が返す導出済みトークン（すべて "#RRGGBB" 、accentWeak と kind*Bg だけ rgba()） */
+/** customPalette が返す導出済みトークン（すべて "#RRGGBB" 、accentWeak / linkWeak と kind*Bg だけ rgba()） */
 export type CustomPalette = {
   bg: string;
   surface: string;
@@ -25,6 +25,9 @@ export type CustomPalette = {
   accentWeak: string;
   /** [#673] アクセント地の上に置く文字/アイコン色（ネイティブ DeckColors.Bg と1対1。常に bg と同じ） */
   onAccent: string;
+  /** [#1201] 本文のハッシュタグ・URL・メンションの色（linkColor）。linkWeak は検索の強調の下地（alpha 0.28） */
+  link: string;
+  linkWeak: string;
   zap: string;
   repost: string;
   like: string;
@@ -38,6 +41,7 @@ export type CustomPalette = {
 
 /** ダーク土台（Color.kt DarkPalette のうち、customPalette が上書きしないフィールドのみ） */
 const DARK_BASIS = {
+  link: "#8DB6E2",
   verified: "#4FA77A",
   warn: "#C76B6B",
   kindRepost: "#2E7D52",
@@ -48,6 +52,7 @@ const DARK_BASIS = {
 
 /** ライト土台（Color.kt LightPalette のうち、customPalette が上書きしないフィールドのみ） */
 const LIGHT_BASIS = {
+  link: "#2C5C90",
   verified: "#2F7D55",
   warn: "#B04A4A",
   kindRepost: "#1F6B44",
@@ -116,6 +121,31 @@ export function withAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/** [#1201] 「色味がある」とみなす彩度（HSV の S）の下限。ネイティブと同じ値 */
+export const LINK_ACCENT_MIN_SATURATION = 0.25;
+
+/**
+ * [#1201] アクセントに色味があるか。r/g/b（0〜255）の max と min で (max - min) / max（max = 0 なら 0）が
+ * LINK_ACCENT_MIN_SATURATION 以上なら true（ネイティブと同じ規則）。不正な色は false
+ */
+export function hasChroma(hex: string): boolean {
+  const rgb = parseRgb(hex);
+  if (!rgb) return false;
+  const max = Math.max(...rgb);
+  const min = Math.min(...rgb);
+  const saturation = max === 0 ? 0 : (max - min) / max;
+  return saturation >= LINK_ACCENT_MIN_SATURATION;
+}
+
+/**
+ * [#1201] カスタムテーマのリンク色。アクセントに色味があればアクセントをそのまま使い、無彩色に近ければ
+ * 既定の色（背景が暗ければダークの #8DB6E2、明るければライトの #2C5C90）にする（ネイティブと同じ規則）
+ */
+export function linkColor(colors: CustomColors): string {
+  if (hasChroma(colors.accent)) return colors.accent;
+  return luminance(colors.bg) < 0.5 ? DARK_BASIS.link : LIGHT_BASIS.link;
+}
+
 /**
  * 3色から全トークンを導出する（Color.kt customPalette と同じ式）。
  * 背景の輝度 < 0.5 ならダーク土台、以上ならライト土台にする。
@@ -129,6 +159,7 @@ export function customPalette(colors: CustomColors): CustomPalette {
   const mixTo = dark ? "#FFFFFF" : "#000000";
   const step = (f: number) => lerpHex(bg, mixTo, f);
   const textStep = (f: number) => lerpHex(text, bg, f);
+  const link = linkColor(colors);
 
   return {
     bg,
@@ -144,6 +175,8 @@ export function customPalette(colors: CustomColors): CustomPalette {
     accent2: lerpHex(accent, bg, 0.25),
     accentWeak: withAlpha(accent, 0.14),
     onAccent: bg,
+    link,
+    linkWeak: withAlpha(link, 0.28),
     zap: textStep(0.05),
     repost: textStep(0.18),
     like: textStep(0.38),
@@ -173,6 +206,8 @@ export function customPaletteVars(colors: CustomColors): Record<string, string> 
     "--accent-2": p.accent2,
     "--accent-weak": p.accentWeak,
     "--on-accent": p.onAccent,
+    "--link": p.link,
+    "--link-weak": p.linkWeak,
     "--zap": p.zap,
     "--repost": p.repost,
     "--like": p.like,

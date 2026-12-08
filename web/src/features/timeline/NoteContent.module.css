@@ -21,7 +21,8 @@
 }
 
 .link {
-  color: var(--accent);
+  /* [#1201] 本文と見分けられるリンク色（--accent は既定のテーマで本文とほぼ同じ色なので使わない） */
+  color: var(--link);
   font-weight: var(--w-link);
   text-decoration: none;
   word-break: break-all;
@@ -40,7 +41,7 @@
 
 .hashtag,
 .mention {
-  color: var(--accent);
+  color: var(--link);
   font-weight: var(--w-link);
   text-decoration: none;
 }

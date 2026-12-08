@@ -28,6 +28,9 @@
   --accent-weak: rgb(0 0 0 / 8%);
   /* [#673] アクセント地の上に置く文字/アイコン色（Color.kt DeckColors.Bg と1対1。DeckButton 等の contentColor） */
   --on-accent:   #f2f2f5;
+  /* [#1201] 本文のハッシュタグ・URL・メンションの色（Color.kt LightPalette.link と1対1）。-weak は検索の強調の下地（alpha 0.28） */
+  --link:        #2c5c90;
+  --link-weak:   rgba(44, 92, 144, 0.28);
   --zap: #2e2f36;
   --repost: #3b3c45;
   --like: #7a7b85;
@@ -65,6 +68,10 @@
   --accent-weak:   rgb(255 255 255 / 8%);  /* 選択チップ/ナビの淡い下地（白の薄被せ） */
   /* [#673] アクセント地の上に置く文字/アイコン色（Color.kt DeckColors.Bg と1対1。DeckButton 等の contentColor） */
   --on-accent:     #0c0c10;
+  /* [#1201] 本文のハッシュタグ・URL・メンションの色（モノクロ基調に足す唯一の色。種別色「引用」と同系統の彩度を抑えた青。
+     Color.kt DarkPalette.link と1対1）。-weak は検索結果で当たった箇所の下地（同色の alpha 0.28） */
+  --link:          #8db6e2;
+  --link-weak:     rgba(141, 182, 226, 0.28);
   --zap:           #e7e7ea;
   --repost:        #c9c9d0;
   --like:          #8a8a93;

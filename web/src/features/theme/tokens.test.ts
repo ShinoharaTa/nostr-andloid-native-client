@@ -97,6 +97,14 @@ it("designs/tokens.css のライト配色は Color.kt LightPalette と一致す�
   }
 });
 
+/** [#1201] リンクの色（本文のハッシュタグ・URL・メンション）と、検索の強調の下地（同色の alpha 0.28） */
+it("[#1201] --link / --link-weak はダーク #8db6e2・ライト #2c5c90（下地は alpha 0.28）", () => {
+  expect(readVar(darkBlock, "link")).toBe("#8db6e2");
+  expect(readVar(darkBlock, "link-weak")).toBe("rgba(141, 182, 226, 0.28)");
+  expect(readVar(lightBlock, "link")).toBe("#2c5c90");
+  expect(readVar(lightBlock, "link-weak")).toBe("rgba(44, 92, 144, 0.28)");
+});
+
 /**
  * [#660] --web-base（Web の density 補正）の計算値。calc(<基準px>px * var(--web-base) * ...) の
  * 形を素朴に評価し、標準表示（textScale=uiScale=1）で本文 ≈16px・カラム M/S/L ≈400/320/520px に
