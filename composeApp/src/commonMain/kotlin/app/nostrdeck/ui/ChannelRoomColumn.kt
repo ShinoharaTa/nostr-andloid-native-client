@@ -718,7 +718,8 @@ private fun Bubble(
         else -> DeckColors.Surface2
     }
     val textColor = if (mineRight) DeckColors.Bg else DeckColors.Text
-    val linkColor = if (mineRight) DeckColors.Bg else DeckColors.Accent
+    // 自分の吹き出し（アクセント色の地）は地の色に埋もれない暗色のまま。ほかはリンク色（[#1201]）
+    val linkColor = if (mineRight) DeckColors.Bg else DeckColors.Link
     // タイムライン(NoteItem)と同じコンテンツ処理:
     //  - 画像URLは本文から除去し、吹き出しの下にサムネ([NoteImages])で表示（LINE/WhatsApp 風）
     //  - :shortcode: はインライン画像、@メンション/#タグ/リンクは装飾（[CollapsibleText]→[noteAnnotated]）
