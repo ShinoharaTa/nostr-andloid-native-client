@@ -1,8 +1,9 @@
-- Reduced data and battery use while reading timelines
-- On mobile data, video covers (first frame) are not loaded; loaded covers are reused
-- Avatars that fail to load show an initial
-- Fixed profile posts not loading or stopping; pinned posts are labeled
-- Filter notifications to people you follow
-- Single images are shown uncropped
-- Tap a reaction emoji in notifications to enlarge it and add custom emoji to your list
-- Faster emoji picker; custom emoji follow your list's order
+- Global columns with selected relays no longer mix in other relays' posts
+- Hashtags, links and mentions are colored; search hits are highlighted
+- Mutes now apply in search, threads, notifications and quotes
+- Fixed relay settings not following changes from other devices
+- Drafts are saved while typing, including replies and quotes
+- Fixed empty screens with many follows (older Android)
+- Zap amount is checked before paying
+- Remote signing (NIP-46) on iOS and Mac
+- Security and stability fixes
