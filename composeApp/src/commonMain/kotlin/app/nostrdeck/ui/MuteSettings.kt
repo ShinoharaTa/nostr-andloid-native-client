@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.nostrdeck.crypto.Nip19
+import app.nostrdeck.data.MuteDraft
 import app.nostrdeck.model.MuteCategory
 import app.nostrdeck.model.MuteEntry
 import app.nostrdeck.theme.DeckColors
@@ -79,12 +80,22 @@ fun MuteSettings() {
     }
     val mute = repo.muteListFlow().collectAsState().value
 
-    // 下書き状態。サーバ由来の mute を、編集中・保存中でないときだけ取り込む（編集を潰さない）。
+    // 下書き状態。[base] は下書きの土台にした版。
+    // 編集中でなければ届いた版をそのまま取り込む。編集中に新しい版（同じ画面でのワードの追加・ほかの端末の変更）が届いたら、
+    // [#1123] 下書きで変えたところだけを新しい版へ当て直して取り込む（編集は潰さず、届いた変更も保存で消さない）。
     var draft by remember { mutableStateOf<List<MuteEntry>?>(null) }
+    var base by remember { mutableStateOf<List<MuteEntry>>(emptyList()) }
     var edited by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     LaunchedEffect(mute, saving, edited) {
-        if (mute != null && !saving && !edited) draft = mute.entries
+        if (mute == null || saving) return@LaunchedEffect
+        val d = draft
+        if (edited && d != null) {
+            if (mute.entries != base) draft = MuteDraft.rebase(base, d, mute.entries)
+        } else {
+            draft = mute.entries
+        }
+        base = mute.entries
     }
 
     fun toggle(entry: MuteEntry, public: Boolean, checked: Boolean) {
@@ -110,12 +121,12 @@ fun MuteSettings() {
 
     fun save() {
         val d = draft ?: return
+        val b = base
         // [#961] ブロックに変わった人（公開になった人。ミュートからの切り替えを含む）は、⋯ のブロックと同じく開発者に知らせる
-        val blockedBefore = mute?.entries.orEmpty().filter { it.category == MuteCategory.USER && it.isPublic }.map { it.value }.toSet()
-        val newlyBlocked = d.filter { it.category == MuteCategory.USER && it.isPublic && it.value !in blockedBefore }.map { it.value }
+        val newlyBlocked = MuteDraft.newlyBlocked(b, d)
         saving = true
         scope.launch {
-            val ok = repo.publishMuteList(d)
+            val ok = repo.publishMuteList(d, b)
             if (ok && newlyBlocked.isNotEmpty()) repo.notifyDeveloperOfBlocks(newlyBlocked)
             // 安定待ち: 楽観反映 + リレーエコーが落ち着くまで待ってから編集ロックを解く。
             delay(1500)

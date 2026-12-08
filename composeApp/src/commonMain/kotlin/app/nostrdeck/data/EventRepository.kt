@@ -5206,25 +5206,34 @@ class EventRepository(
             val otherPriv = mutableListOf<List<String>>()
             ingestTags(e.tags, private = false, other = otherPub)
             ingestTags(priv, private = true, other = otherPriv)
+            // [#1123] 復号のあいだに新しい版（ほかの版の復号・自分の発行）が入っていたら反映しない。アカウントが替わっていても
+            val next = MuteList(entries = merged.values.toList(), nip44Locked = locked, updatedAt = e.createdAt)
+            var applied = false
+            muteFlow.update { cur ->
+                applied = e.pubkey == myPubkey && MuteDraft.shouldApply(cur?.updatedAt, e.createdAt)
+                if (applied) next else cur
+            }
+            if (!applied) return@launch
             muteOtherPublic = otherPub
             muteOtherPrivate = otherPriv
-            muteFlow.value = MuteList(entries = merged.values.toList(), nip44Locked = locked, updatedAt = e.createdAt)
             merged.values.filter { it.category == MuteCategory.USER }.forEach { requestProfile(it.value) }
         }
     }
 
     /**
-     * ミュートリストを再発行する（NIP-51 編集）。[entries] のうち公開分は tags、非公開分は
+     * ミュートリストを再発行する（NIP-51 編集）。[draft] を最新の版へ当て直したもの（[MuteDraft.rebase]）のうち公開分は tags、非公開分は
      * NIP-44 で暗号化して content に載せる。両フラグ false の項目は含めない（＝解除）。
      * 未知タグ（[muteOtherPublic]/[muteOtherPrivate]）は失わないよう引き継ぐ。
      * replaceable なので最新の created_at で上書きされる。
      */
-    suspend fun publishMuteList(entries: List<MuteEntry>): Boolean {
-        // [#478] 設定 > ミュートの編集（丸ごと置き換え）。編集の土台にした版より新しい版がリレーにあれば止める。
-        val basedOnAt = muteFlow.value?.updatedAt ?: 0L
-        val r = refreshMute() ?: return false
-        if (OwnRefetch.isStale(r.latest, basedOnAt)) { ownListErrors.tryEmit(OwnListError.STALE); return false }
-        return publishMuteListNow(entries)
+    suspend fun publishMuteList(draft: List<MuteEntry>, base: List<MuteEntry>): Boolean = muteListLock.withLock {
+        // [#478] 設定 > ミュートの編集。取り直して最新の版に追いついてから出す。
+        // [#1123] 下書きを丸ごと出さず、下書きを作った時点の版 [base] から変えたところだけを最新の版へ当てる
+        // （編集中に足したワードや、ほかの端末での変更を消さない）。
+        refreshMute() ?: return@withLock false
+        val current = muteFlow.value
+        if (current?.nip44Locked == true) return@withLock false   // 編集不可（NIP-44 ロック中）
+        publishMuteListNow(MuteDraft.rebase(base, draft, current?.entries ?: emptyList()))
     }
 
     /** [#478] ミュートリストを取り直し、手元（[muteFlow]）に反映されるまで待つ。発行してはいけなければ null。 */
@@ -5327,7 +5336,8 @@ class EventRepository(
     }
 
     /**
-     * ミュートリストの「読んで → 変えて → 出し直す」を直列にする（[muteUserPublic] / [muteUserPrivate] / [unmuteUser]）。
+     * ミュートリストの「読んで → 変えて → 出し直す」を直列にする（[muteUserPublic] / [muteUserPrivate] / [unmuteUser]。
+     * [#1123] 設定 > ミュートの保存 [publishMuteList] とミュートワードの追加・削除も）。
      * 並べて出し直すと、後から出したミュートリストが先の分を消してしまう（A をブロックした直後に B をミュート、など）。
      */
     private val muteListLock = Mutex()
@@ -5388,7 +5398,9 @@ class EventRepository(
         muteFlow.map { m -> m?.entries?.filter { it.category == MuteCategory.WORD }?.map { it.value } ?: emptyList() }
 
     /** ミュートワードを追加（非公開＝NIP-44 で暗号化）。空/重複は false。/.../ で正規表現。 */
-    suspend fun addMuteWord(word: String): Boolean {
+    suspend fun addMuteWord(word: String): Boolean = muteListLock.withLock { addMuteWordLocked(word) }
+
+    private suspend fun addMuteWordLocked(word: String): Boolean {
         val w = word.trim()
         if (w.isEmpty()) return false
         refreshMute() ?: return false   // [#478]
@@ -5400,7 +5412,9 @@ class EventRepository(
     }
 
     /** ミュートワードを削除。 */
-    suspend fun removeMuteWord(word: String): Boolean {
+    suspend fun removeMuteWord(word: String): Boolean = muteListLock.withLock { removeMuteWordLocked(word) }
+
+    private suspend fun removeMuteWordLocked(word: String): Boolean {
         refreshMute() ?: return false   // [#478]
         val current = muteFlow.value ?: return false
         if (current.nip44Locked) return false
