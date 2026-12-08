@@ -829,16 +829,22 @@ INSERT OR REPLACE INTO deleted_event(id, deleted_at) VALUES (?, ?);
 isEventDeleted:
 SELECT COUNT(*) FROM deleted_event WHERE id = ?;
 
+-- [#1132] 取り込みの判定: 消した id か、対象より先に届いた削除リクエストで覚えた「id:作者」か。
+-- 後者は対象が手元に無いときの kind:5 を、依頼者の公開鍵と組にして deleted_event に入れたもの
+-- （DeletionRequests.pendingKey。`:` を含むので本物の id とは重ならない）。作者が一致した本体だけを弾く。
+isEventDeletedFor:
+SELECT COUNT(*) FROM deleted_event WHERE id = :id OR id = :pendingKey;
+
 markAddrDeleted:
 INSERT OR REPLACE INTO deleted_addr(coord, deleted_at) VALUES (?, ?);
 
 addrDeletedAt:
 SELECT deleted_at FROM deleted_addr WHERE coord = ?;
 
--- 座標に一致し、削除リクエストより古い版を消す。d タグは event_tag 経由で引く。
-deleteAddrEvents:
-DELETE FROM event WHERE kind = ? AND pubkey = ? AND created_at <= ?
-  AND id IN (SELECT event_id FROM event_tag WHERE tag = 'd' AND value = ?);
+-- 座標の kind・作者で、削除リクエストより古い版。d の照合は Kotlin 側で tags_json を見る
+-- （[#1132] d はタグ索引に入れていないので、event_tag で引くと 1 行も当たらなかった）。
+addrVersionsUpTo:
+SELECT id, tags_json FROM event WHERE kind = ? AND pubkey = ? AND created_at <= ?;
 
 -- [#368] OGP キャッシュ。成功/失敗とも TTL 付きで永続化し、再起動時の全URL再取得を防ぐ。
 CREATE TABLE ogp_cache (
