@@ -3223,12 +3223,27 @@ class EventRepository(
     fun clearThreadDraft() = putSettingAsync(COMPOSE_THREAD_DRAFT, "")
 
     /**
+     * [#1137] 返信・引用の下書き（新規投稿とは別の 1 枠。相手の投稿の id を付ける）。規則は [ComposeDraft.nextSlot]。
+     * 今の枠を読んでから書くので、KV の書き込みと同じ [relayDispatcher] で読む（先に積まれた書き込みを読み落とさない）。
+     */
+    internal fun saveContextDraft(target: ComposeDraft.Target, text: String) {
+        scope.launch(relayDispatcher) {
+            val next = ComposeDraft.nextSlot(q.getSetting(COMPOSE_CONTEXT_DRAFT).executeAsOneOrNull(), target, text)
+            if (next != null) q.putSetting(COMPOSE_CONTEXT_DRAFT, next)
+        }
+    }
+    internal fun loadContextDraft(target: ComposeDraft.Target): String =
+        ComposeDraft.textFor(q.getSetting(COMPOSE_CONTEXT_DRAFT).executeAsOneOrNull(), target).orEmpty()
+    internal fun clearContextDraft(target: ComposeDraft.Target) = saveContextDraft(target, "")
+
+    /**
      * [#1102] アカウントごとに持つべき端末内の状態を捨てる: 投稿の下書き・検索履歴・会話ごとの DM の既読。
      * どれも公開鍵と結び付けずに KV に置いているので、アカウントが替わったら消す（前の人の書きかけを次の人に出さない）。
      * KV の書き込みと同じ [relayDispatcher] で消す（先に積まれた書き込みがあとから着地しないように）。
      */
     private fun clearAccountLocalState() {
         clearDraft(); clearThreadDraft()
+        putSettingAsync(COMPOSE_CONTEXT_DRAFT, "")   // [#1137] 返信・引用の下書き
         clearSearchHistory()
         dmSeenByPeer.value = emptyMap()
         scope.launch(relayDispatcher) { q.deleteSettingsByPrefix(DM_SEEN_PREFIX) }
@@ -8353,6 +8368,7 @@ class EventRepository(
         /** [#13] 投稿の下書き（未送信テキスト）の KV キー。 */
         const val COMPOSE_DRAFT = "compose_draft"
         const val COMPOSE_THREAD_DRAFT = "compose_thread_draft"   // [#316] 連投で積んだセグメント
+        const val COMPOSE_CONTEXT_DRAFT = "compose_context_draft"   // [#1137] 返信・引用の下書き（相手の id 付き）
 
         /** リンク埋め込み設定の KV キー接頭辞。 */
         const val EMBED_PREFIX = "embed:"
