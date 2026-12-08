@@ -1,5 +1,5 @@
 - Global columns with selected relays no longer mix in other relays' posts
-- Hashtags, links and mentions are colored; search hits are highlighted
+- Colored hashtags, links and mentions; highlighted search hits
 - Mutes now apply in search, threads, notifications and quotes
 - Fixed relay settings not following changes from other devices
 - Drafts are saved while typing, including replies and quotes
