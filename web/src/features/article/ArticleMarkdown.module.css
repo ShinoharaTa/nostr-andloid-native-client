@@ -90,7 +90,7 @@
 }
 
 .link {
-  color: var(--accent);
+  color: var(--link); /* [#1201] 本文と同じリンク色 */
   font-weight: var(--w-link);
   text-decoration: none;
   word-break: break-all;
