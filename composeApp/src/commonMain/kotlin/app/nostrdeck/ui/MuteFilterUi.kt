@@ -11,7 +11,9 @@ import app.nostrdeck.model.MuteMatcher
 fun rememberMuteMatcher(): MuteMatcher {
     val repo = LocalRepository.current
     val mute by (repo?.muteFilterFlow()?.collectAsState() ?: return remember { MuteMatcher.from(null) })
-    return remember(mute) { MuteMatcher.from(mute) }
+    // [#1202] 自分の投稿の引用は、引用元の中身ではミュートしない（判定器に自分の公開鍵を渡す）
+    val me by remember(repo) { repo.loggedInPubkey() }.collectAsState(null)
+    return remember(mute, me) { MuteMatcher.from(mute, me) }
 }
 
 /** このカラムでミュートを表示中か（目アイコンで切替・KV 永続）。 */
