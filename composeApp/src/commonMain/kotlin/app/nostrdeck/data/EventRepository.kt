@@ -222,6 +222,11 @@ class EventRepository(
      */
     private val moderationRetryFirstMs: Long = MODERATION_RETRY_FIRST_MS,
     /**
+     * [#1112] リアクションを全件で聞いてから、差分（since つき）に切り替えるまでの時間（秒）。通常は [ReactionRequest.SETTLE_SEC]。
+     * テストは 0 にする（張り直しのフィルタを、待たずに見るため）。
+     */
+    private val reactionSettleSec: Long = ReactionRequest.SETTLE_SEC,
+    /**
      * [#1101] 他人のイベントに書かれたリレー（リレーヒント・チャンネルのリレー・相手の DM リレー）として、
      * `ws://` や手元のアドレスも受け付ける。**テスト専用**（テスト内で立てるリレーは ws://127.0.0.1）。通常は false。
      */
@@ -2254,11 +2259,15 @@ class EventRepository(
             }.flowOn(Dispatchers.Default).stateIn(scope, feedSharing, emptyList())
         }
 
-    /** 表示中メッセージ群への kind:7 リアクションを購読（Slack 風集約表示のため）。id 群が変わるたび貼り直す。 */
+    /**
+     * 表示中メッセージ群への kind:7 リアクションを購読（Slack 風集約表示のため）。id 群が変わるたび貼り直す。
+     * [#1112] 聞いた id は差分だけ、加わった id だけ全件（[ReactionRequest]）。送り先は今までどおり全リレー
+     * （発言の購読 [subscribeChannel] と同じ。チャンネルのリレーにしか無いリアクションを落とさないため）。
+     */
     fun subscribeChannelReactions(subId: String, messageIds: List<String>) {
         if (messageIds.isEmpty()) return
         openColumns.add(subId)
-        subscribeAll(subId, Filter(kinds = listOf(7), eTags = messageIds.take(300), limit = 500))
+        subscribeReactionsPlanned(subId, messageIds, listOf(7), readOnly = false)
     }
 
     /**
@@ -4112,6 +4121,23 @@ class EventRepository(
         // [#50] 用が済んだらインデクサへの一時接続を閉じる（リストに無いリレーの常駐を防ぐ）。
         scheduleTransientCleanup(subId)
     }
+
+    /**
+     * [#1112] DM を復号したときの、相手のプロフィールのインデクサへの要求。一度聞いた公開鍵は聞き直さない
+     * （以前は 1 通ごとに同じ相手の REQ をインデクサへ出し直していた）。DM 画面を開いたときは [fetchProfilesNow] が毎回聞く。
+     */
+    private fun requestDmProfilesOnce(pubkeys: List<String>) {
+        scope.launch(relayDispatcher) {
+            val fresh = DmProfileAsk.fresh(dmProfileAsked, pubkeys)
+            if (fresh.isEmpty()) return@launch
+            dmProfileAsked += fresh
+            while (dmProfileAsked.size > DmProfileAsk.CAP) dmProfileAsked.remove(dmProfileAsked.first())
+            requestProfileFromIndexers(fresh)
+        }
+    }
+
+    /** [#1112] DM の復号でインデクサへプロフィールを聞いた公開鍵（古いものから忘れる）。relayDispatcher 上でだけ触る。 */
+    private val dmProfileAsked = LinkedHashSet<String>()
 
     /** 本文中の `nostr:npub/nprofile`（接頭辞任意）を hex に復号し、表示名解決のため kind:0 を要求する。 */
     private fun requestMentionedProfiles(content: String) {
@@ -7455,6 +7481,8 @@ class EventRepository(
     /** キャッシュを消したら、取った記録も消す（数が 0 のまま戻らなくなるため）。 */
     private fun resetReactionFetches() {
         scope.launch { reactionFetchLock.withLock { reactionFetchedAt.clear() } }
+        // [#1112] リアクションの差分購読と、DM の相手のプロフィールを聞いた記録も消す（手元のイベント・プロフィールが消えるため）
+        scope.launch(relayDispatcher) { reactionPlans.clear(); dmProfileAsked.clear() }
     }
 
     /** 9735 のタグ群から zap 額(sats)を取り出す（純関数 [Nip57] に委譲・単体テスト可能）。 */
@@ -7597,8 +7625,30 @@ class EventRepository(
     fun subscribeReactionBranches(subId: String, targetIds: List<String>) {
         if (targetIds.isEmpty()) return
         openColumns.add(subId)
-        subscribeAll(subId, Filter(kinds = listOf(7, 16), eTags = targetIds.take(300), limit = 500))
+        // [#1112] 差分だけ聞き直し、読み込みリレーだけに張る（スレッドの Zap の受領 [subscribeZaps] と同じ送り先）
+        subscribeReactionsPlanned(subId, targetIds, listOf(7, 16), readOnly = true)
     }
+
+    /**
+     * [#1112] リアクションの購読を [ReactionRequest] の計画どおりに張る。[readOnly] = 読み込みリレーだけに張る。
+     * 聞いた内容は購読を閉じても覚えておく（スクロールで出し入れしても全件を取り直さない）。
+     */
+    private fun subscribeReactionsPlanned(subId: String, ids: List<String>, kinds: List<Int>, readOnly: Boolean) {
+        val now = currentUnixTime()
+        scope.launch(relayDispatcher) {
+            val plan = ReactionRequest.plan(
+                reactionPlans[subId], ids, kinds, now, open = subId in activeSubs, relays = if (readOnly) listRelays else null,
+                settleSec = reactionSettleSec,
+            ) ?: return@launch
+            reactionPlans.remove(subId)
+            reactionPlans[subId] = plan.state
+            while (reactionPlans.size > ReactionRequest.STATE_CAP) reactionPlans.remove(reactionPlans.keys.first())
+            if (readOnly) subscribeRead(subId, *plan.filters.toTypedArray()) else subscribeAll(subId, *plan.filters.toTypedArray())
+        }
+    }
+
+    /** [#1112] リアクションの購読ごとに、直前に聞いた内容（古いものから忘れる）。relayDispatcher 上でだけ触る。 */
+    private val reactionPlans = LinkedHashMap<String, ReactionRequest.State>()
 
     /** [#254] 対象ノートをリポストした人（新しい順・重複なし）。 */
     fun noteRepostersFlow(noteId: String): Flow<List<Profile>> =
@@ -7663,7 +7713,7 @@ class EventRepository(
             if (generation != identityGeneration) return@launch
             requestProfile(rumor.sender); rumor.recipient?.let { requestProfile(it) }
             // DM相手のアイコン/名前は接続中リレーに無いことが多いのでインデクサからも確実に取る。
-            requestProfileFromIndexers(listOfNotNull(rumor.sender, rumor.recipient))
+            requestDmProfilesOnce(listOfNotNull(rumor.sender, rumor.recipient))
             storeDm(
                 rumor.id, rumor.sender, rumor.tags, rumor.content, rumor.createdAt,
                 eventJson = RelayProtocol.eventJson(e), sealJson = rumor.sealJson, rumorJson = rumor.rumorJson,
@@ -7694,7 +7744,7 @@ class EventRepository(
             val plain = runCatching { SignerProvider.current().nip04Decrypt(peer, e.content) }.getOrNull() ?: return@launch
             if (generation != identityGeneration) return@launch
             requestProfile(e.pubkey); recipient?.let { requestProfile(it) }
-            requestProfileFromIndexers(listOfNotNull(e.pubkey, recipient))
+            requestDmProfilesOnce(listOfNotNull(e.pubkey, recipient))
             storeDm(e.id, e.pubkey, e.tags, plain, e.createdAt, eventJson = RelayProtocol.eventJson(e))
         }
     }
