@@ -28,24 +28,42 @@ import app.nostrdeck.theme.DeckWeight
  * [nav] を渡すと @メンション→プロフィール / #タグ→ハッシュタグカラム / note・nevent→スレッド を
  * タップで開けるクリック可能リンクにする（null なら強調表示のみ＝プレビュー用途）。
  *
- * [linkColor] はメンション/リンク/ハッシュタグの色。既定は明色 [DeckColors.Accent]（暗色地の吹き出し用）。
- * 自分の吹き出し（明色地）では暗色を渡し、白地に白文字で埋もれないようにする。区別はウェイトで付く。
+ * [linkColor] はメンション/リンク/ハッシュタグの色。既定はリンク色 [DeckColors.Link]（[#1201] 本文と見分けられる色）。
+ * 自分の吹き出し（明色地）では暗色を渡し、白地に白文字で埋もれないようにする。
+ *
+ * [highlights] を渡すと、検索語に当たった箇所（本文・ハッシュタグ・URL の表示文字の中）に [highlightColor] の下地を付ける
+ * （[#1201] 検索結果で、どこが当たったか分かるように）。
  */
 fun noteAnnotated(
     text: String,
     resolveName: ((String) -> String?)? = null,
     emojis: Map<String, String> = emptyMap(),
     nav: NoteNav? = null,
-    linkColor: Color = DeckColors.Accent,
+    linkColor: Color = DeckColors.Link,
     // [#254] URL をホスト+パスの短縮ラベルで表示（引用カード等の行数が限られる場所用）。
     shortenUrls: Boolean = false,
     // [#378] にゃにゃにゃウイルス: プレーンテキスト断片だけを nyaize 変換する（表示専用）。
     // URL/メンション/#タグ/:shortcode: はトークンのまま素通しなので参照は壊れない。
     // 判定（オフ/自分のみ/全員 × 著者）は呼び出し側が Nyan.appliesTo で行い真偽で渡す。
     nyaize: Boolean = false,
+    highlights: app.nostrdeck.model.SearchHighlights? = null,
+    highlightColor: Color = DeckColors.LinkWeak,
 ): AnnotatedString = buildAnnotatedString {
     val accent = SpanStyle(color = linkColor, fontWeight = DeckWeight.Link)
     val linkStyles = TextLinkStyles(style = accent)
+    val marks = highlights?.takeUnless { it.isEmpty }
+    val markStyle = SpanStyle(background = highlightColor)
+
+    /** [block] が足した文字（[label]）のうち、検索語に当たった箇所に下地を付ける。[whole] なら全体に付ける。 */
+    fun marked(label: String, whole: Boolean = false, block: () -> Unit) {
+        val start = length
+        block()
+        if (marks == null || length - start != label.length) return
+        if (whole) { addStyle(markStyle, start, length); return }
+        app.nostrdeck.model.SearchHighlights.ranges(label, marks.words).forEach { r ->
+            addStyle(markStyle, start + r.first, start + r.last + 1)
+        }
+    }
 
     // クリック可能リンク（クリックハンドラ付き）。nav 無し/解決失敗時は強調表示にフォールバック。
     fun clickable(onClick: () -> Unit, label: String) {
@@ -84,15 +102,22 @@ fun noteAnnotated(
         when (tok) {
             is ContentToken.Text -> {
                 val frag = text.substring(tok.start, tok.end)
-                append(if (nyaize) app.nostrdeck.model.nyaize(frag) else frag)   // [#378]
+                val shown = if (nyaize) app.nostrdeck.model.nyaize(frag) else frag   // [#378]
+                marked(shown) { append(shown) }
             }
-            is ContentToken.Url -> withLink(LinkAnnotation.Url(tok.url, linkStyles)) {
-                append(if (shortenUrls) shortUrlLabel(tok.url) else tok.url)
+            is ContentToken.Url -> {
+                val label = if (shortenUrls) shortUrlLabel(tok.url) else tok.url
+                marked(label) { withLink(LinkAnnotation.Url(tok.url, linkStyles)) { append(label) } }
             }
             is ContentToken.NostrRef -> appendEntity(tok.bech, text.substring(tok.start, tok.end))
-            is ContentToken.Hashtag ->
-                if (nav != null) clickable({ nav.onHashtag(tok.tag) }, "#${tok.tag}")
-                else withStyle(accent) { append("#${tok.tag}") }
+            is ContentToken.Hashtag -> {
+                val label = "#${tok.tag}"
+                // 検索に入れたハッシュタグと同じなら全体に、検索語が中に当たっていればその箇所に下地を付ける
+                marked(label, whole = marks?.matchesHashtag(tok.tag) == true) {
+                    if (nav != null) clickable({ nav.onHashtag(tok.tag) }, label)
+                    else withStyle(accent) { append(label) }
+                }
+            }
             is ContentToken.EmojiShortcode ->
                 // NIP-30: emoji タグにある shortcode だけインライン画像。無いものは素のテキストに戻す。
                 if (emojis.isNotEmpty() && tok.code in emojis) appendInlineContent("emoji:${tok.code}", ":${tok.code}:")

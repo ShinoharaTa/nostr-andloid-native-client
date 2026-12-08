@@ -28,6 +28,10 @@ data class DeckPalette(
     val accent: Color,
     val accent2: Color,
     val accentWeak: Color,
+    // [#1201] 本文の中のリンク（ハッシュタグ・URL・メンション）。アクセントは本文とほぼ同じ色なので、専用に 1 色だけ持つ。
+    // linkWeak は検索で当たった箇所の下地（リンク色の薄被せ）。値と決め方は [app.nostrdeck.model.LinkColor]。
+    val link: Color,
+    val linkWeak: Color,
     // action colors: 無彩色（アイコンは色で意味づけしない。形と数値で区別）
     val zap: Color,
     val repost: Color,
@@ -59,6 +63,8 @@ val DarkPalette = DeckPalette(
     accent = Color(0xFFF2F2F5),   // アクティブな文字/アイコン（ほぼ白）
     accent2 = Color(0xFFC9C9D0),  // セカンダリ（チャット名など）
     accentWeak = Color(0x14FFFFFF), // 選択チップ/ナビの淡い下地（白の薄被せ）
+    link = Color(app.nostrdeck.model.LinkColor.DARK),
+    linkWeak = Color(app.nostrdeck.model.LinkColor.DARK).copy(alpha = app.nostrdeck.model.LinkColor.WEAK_ALPHA),
     zap = Color(0xFFE7E7EA),
     repost = Color(0xFFC9C9D0),
     like = Color(0xFF8A8A93),
@@ -86,6 +92,8 @@ val LightPalette = DeckPalette(
     accent = Color(0xFF16171C),   // アクティブ（ほぼ黒）
     accent2 = Color(0xFF3B3C45),
     accentWeak = Color(0x14000000), // 黒の薄被せ
+    link = Color(app.nostrdeck.model.LinkColor.LIGHT),
+    linkWeak = Color(app.nostrdeck.model.LinkColor.LIGHT).copy(alpha = app.nostrdeck.model.LinkColor.WEAK_ALPHA),
     zap = Color(0xFF2E2F36),
     repost = Color(0xFF3B3C45),
     like = Color(0xFF7A7B85),
@@ -131,6 +139,8 @@ object DeckColors {
     val Accent get() = palette.value.accent
     val Accent2 get() = palette.value.accent2
     val AccentWeak get() = palette.value.accentWeak
+    val Link get() = palette.value.link
+    val LinkWeak get() = palette.value.linkWeak
 
     // action colors
     val Zap get() = palette.value.zap
@@ -173,6 +183,7 @@ fun customPalette(prefs: app.nostrdeck.model.CustomThemePrefs): DeckPalette {
     val accent = Color(prefs.accent)
     val dark = app.nostrdeck.model.CustomThemePrefs.luminance(prefs.bg) < 0.5
     val basis = if (dark) DarkPalette else LightPalette
+    val link = Color(app.nostrdeck.model.LinkColor.forTheme(prefs.accent, dark))
 
     // 背景から surface 段階を作る（dark は白を、light は黒を少しずつ混ぜる）。
     val mixTo = if (dark) Color.White else Color.Black
@@ -194,6 +205,9 @@ fun customPalette(prefs: app.nostrdeck.model.CustomThemePrefs): DeckPalette {
         accent2 = lerp(accent, bg, 0.25f),
         // 選択チップ等の淡い下地。アクセントの薄被せ（背景に対して主張しすぎない濃さ）。
         accentWeak = accent.copy(alpha = 0.14f),
+        // [#1201] リンクは、アクセントに色味があればその色、無彩色に近ければ既定の色（LinkColor.forTheme）。
+        link = link,
+        linkWeak = link.copy(alpha = app.nostrdeck.model.LinkColor.WEAK_ALPHA),
         // アクション系アイコンは文字色系で（モノクロ基調の踏襲）。
         zap = textStep(0.05f),
         repost = textStep(0.18f),

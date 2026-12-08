@@ -380,7 +380,8 @@ private fun InlineText(
             runCatching { uriHandler.openUri(url) }
         }
     }
-    val annotated = remember(text) { renderInline(text, DeckColors.Accent) { onLink(it) } }
+    val linkColor = DeckColors.Link   // [#1201] 記事の中のリンクも本文と同じリンク色
+    val annotated = remember(text, linkColor) { renderInline(text, linkColor) { onLink(it) } }
     Text(annotated, color = color, fontSize = fontSize, fontWeight = fontWeight,
         lineHeight = fontSize * 1.55, modifier = modifier)
 }

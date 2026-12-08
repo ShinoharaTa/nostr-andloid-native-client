@@ -708,13 +708,20 @@ private fun RenderColumn(spec: ColumnSpec, state: DeckState, listState: LazyList
                         resolve = { notes.getOrNull(it) },
                         onOpen = openThread, onReply = doReply, onRepost = doQuote,
                     )
-                    FeedColumn(
-                        spec, notes, modifier, listState,
-                        menu = menu,
-                        onNoteClick = openThread, onReply = doReply, onQuote = doQuote, onAuthorClick = openProfile,
-                        onRefresh = if (live) ({ repo!!.refreshColumn(spec.id, spec.filter) }) else null,  // [#53]
-                        selectedIndex = selIdx,
-                    )
+                    // [#1201] 検索カラム（語で探すカラム）は、本文で検索語に当たった箇所を強調する
+                    val highlights = remember(spec.filter) {
+                        if (spec.filter.words.isEmpty()) null
+                        else app.nostrdeck.model.SearchHighlights(spec.filter.words, spec.filter.hashtags)
+                    }
+                    CompositionLocalProvider(LocalSearchHighlights provides highlights) {
+                        FeedColumn(
+                            spec, notes, modifier, listState,
+                            menu = menu,
+                            onNoteClick = openThread, onReply = doReply, onQuote = doQuote, onAuthorClick = openProfile,
+                            onRefresh = if (live) ({ repo!!.refreshColumn(spec.id, spec.filter) }) else null,  // [#53]
+                            selectedIndex = selIdx,
+                        )
+                    }
                 }
             }
         }

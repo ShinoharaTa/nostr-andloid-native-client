@@ -113,7 +113,16 @@ fun QuotedNoteCard(
         if (body.isNotBlank()) {
             // [#378] 引用カード本文にもにゃいずを通す（判定は remember の外で読み key に含める）。
             val nyaize = Nyan.appliesTo(note.author.pubkey)
-            val annotated = remember(body, names, nyaize) { noteAnnotated(body, { names[it] }, shortenUrls = true, nyaize = nyaize) }
+            // [#1201] リンクの色と、検索結果の中での「当たった箇所」の下地（色はテーマで変わるので key に入れる）
+            val linkColor = DeckColors.Link
+            val highlights = LocalSearchHighlights.current
+            val highlightColor = DeckColors.LinkWeak
+            val annotated = remember(body, names, nyaize, linkColor, highlights, highlightColor) {
+                noteAnnotated(
+                    body, { names[it] }, linkColor = linkColor, shortenUrls = true, nyaize = nyaize,
+                    highlights = highlights, highlightColor = highlightColor,
+                )
+            }
             Text(
                 annotated,
                 color = DeckColors.Text2,

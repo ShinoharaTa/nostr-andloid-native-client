@@ -342,6 +342,9 @@ private fun ResultsPane(
             ) { tab = SearchTab.USERS }
         }
         HorizontalDivider(color = DeckColors.Border)
+        // [#1201] 結果の本文で、検索語に当たった箇所を強調する
+        val highlights = remember(filter) { app.nostrdeck.model.SearchHighlights(filter.words, filter.hashtags) }
+        androidx.compose.runtime.CompositionLocalProvider(LocalSearchHighlights provides highlights) {
         RefreshableBox(onRefresh) {
             if (tab == SearchTab.USERS) {
                 if (users.isEmpty()) {
@@ -375,6 +378,7 @@ private fun ResultsPane(
                     }
                 }
             }
+        }
         }
     }
 }

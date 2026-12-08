@@ -54,7 +54,7 @@ fun CollapsibleText(
     collapsedMaxLines: Int = 8,
     emojis: Map<String, String> = emptyMap(),
     color: Color = DeckColors.Text,
-    linkColor: Color = DeckColors.Accent,
+    linkColor: Color = DeckColors.Link,
     // [#378] 本文の著者 pubkey（hex）。にゃいず（オフ/自分のみ/全員）の判定に使う。表示専用。
     authorPubkey: String? = null,
 ) {
@@ -68,8 +68,14 @@ fun CollapsibleText(
     val nav = LocalNoteNav.current
     // [#378] にゃいず判定は remember の外で読む（snapshot state の変化で再計算させるため key にも入れる）。
     val nyaize = Nyan.appliesTo(authorPubkey)
-    val annotated = remember(text, names, emojis, nav, linkColor, nyaize) {
-        noteAnnotated(text, { names[it] }, emojis, nav, linkColor = linkColor, nyaize = nyaize)
+    // [#1201] 検索結果の中なら、検索語に当たった箇所に下地を付ける
+    val highlights = LocalSearchHighlights.current
+    val highlightColor = DeckColors.LinkWeak
+    val annotated = remember(text, names, emojis, nav, linkColor, nyaize, highlights, highlightColor) {
+        noteAnnotated(
+            text, { names[it] }, emojis, nav, linkColor = linkColor, nyaize = nyaize,
+            highlights = highlights, highlightColor = highlightColor,
+        )
     }
     // NIP-30 カスタム絵文字のインライン描画（shortcode→画像）。
     // [#861] 高さは固定、幅は画像の縦横比どおり（EmojiAspect。読み込めた時点で記録され、ここが組み直される）。

@@ -38,3 +38,9 @@ class NoteNav(
 }
 
 val LocalNoteNav = staticCompositionLocalOf<NoteNav?> { null }
+
+/**
+ * [#1201] 検索結果の中で、本文の「検索語に当たった箇所」を強調するための検索語。検索画面の結果と検索カラムが与える。
+ * 与えられていない場所（ふつうのタイムライン）では null で、強調しない。
+ */
+val LocalSearchHighlights = staticCompositionLocalOf<app.nostrdeck.model.SearchHighlights?> { null }
