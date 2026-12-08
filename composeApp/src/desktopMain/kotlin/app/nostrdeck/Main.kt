@@ -102,6 +102,10 @@ private fun buildKeyVault(): KeyVault {
 
 private val repository: EventRepository by lazy {
     SignerProvider.useVault(buildKeyVault())
+    // [#1116] NIP-46（bunker / nostrconnect）。保存済みのセッションがあれば、リモート署名に切り替えて復元する
+    // （Android の MainActivity と同じ。呼ばないと、接続が「Nip46Manager not initialized」で必ず失敗する）。
+    app.nostrdeck.signer.Nip46Manager.init(appScope, app.nostrdeck.signer.DesktopNip46Store(appDir))
+    app.nostrdeck.signer.Nip46Manager.restore()
     // [#7] NWC（ウォレット接続）。保存済み接続があれば復元する。
     app.nostrdeck.wallet.NwcManager.init(appScope, app.nostrdeck.wallet.DesktopNwcStore(appDir))
     app.nostrdeck.wallet.NwcManager.restore()

@@ -41,6 +41,10 @@ private val appScope = CoroutineScope(
 // 鍵保管は iOS Keychain（KeychainKeyVault）。鍵未設定なら App() のログインゲートで生成/取り込み。
 private val repository: EventRepository by lazy {
     SignerProvider.useVault(KeychainKeyVault())
+    // [#1116] NIP-46（bunker / nostrconnect）。保存済みのセッションがあれば、リモート署名に切り替えて復元する
+    // （Android の MainActivity と同じ。呼ばないと、接続が「Nip46Manager not initialized」で必ず失敗する）。
+    app.nostrdeck.signer.Nip46Manager.init(appScope, app.nostrdeck.signer.KeychainNip46Store())
+    app.nostrdeck.signer.Nip46Manager.restore()
     // [#7] NWC（ウォレット接続）。保存済み接続があれば復元する。
     app.nostrdeck.wallet.NwcManager.init(appScope, app.nostrdeck.wallet.KeychainNwcStore())
     app.nostrdeck.wallet.NwcManager.restore()
