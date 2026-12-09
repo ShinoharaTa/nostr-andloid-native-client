@@ -11,7 +11,6 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
     line-height: 1.75; color: #1a1a1a; background: #fff;
   }
-  @media (prefers-color-scheme: dark) { body { color: #e6e6e6; background: #0f0f0f; } a { color: #7db4ff; } code { background:#222; } }
   h1 { font-size: 1.6rem; margin-bottom: .2em; }
   h2 { font-size: 1.25rem; margin-top: 2em; border-bottom: 1px solid #8884; padding-bottom: .2em; }
   h3 { font-size: 1.05rem; margin-top: 1.5em; }
@@ -20,6 +19,15 @@
   code { background: #f0f0f0; padding: .1em .35em; border-radius: 4px; font-size: .9em; }
   hr { border: none; border-top: 1px solid #8884; margin: 2.5em 0; }
   ul { padding-left: 1.3em; }
+  /*
+   * ダーク。通常の指定より後に置く（同じ強さの指定は後ろが勝つ。前に置いていたので code の明るい下地が残り、
+   * ダークの明るい文字が下地に溶けて読めなかった）。
+   */
+  @media (prefers-color-scheme: dark) {
+    body { color: #e6e6e6; background: #0f0f0f; }
+    a { color: #7db4ff; }
+    code { background: #2a2a2a; color: inherit; }
+  }
 </style>
 </head>
 <body>
