@@ -147,9 +147,11 @@ fun shortUrlLabel(url: String): String {
 fun extractMedia(content: String): Pair<String?, List<String>> = extractMediaUrls(content)
 
 private fun mentionLabel(bech: String, resolveName: ((String) -> String?)?): String {
-    // npub は hex に復号して表示名を引く。解決できれば @name、無ければ短縮 npub。
-    if (bech.startsWith("npub1")) {
-        val name = runCatching { Nip19.npubToHex(bech) }.getOrNull()?.let { resolveName?.invoke(it) }
+    // npub / nprofile は hex に復号して表示名を引く。解決できれば @name、無ければ短縮した bech32。
+    // nprofile（公開鍵 + リレーのヒント）も同じ人へのメンションなので、名前で出す（以前は npub だけ引いていて、
+    // nprofile は名前が分かっていても `@nprofile1qqs…` のまま出ていた。Web の mentionLabel と同じ）。
+    if (bech.startsWith("npub1") || bech.startsWith("nprofile1")) {
+        val name = Nip19.mentionBechToHex(bech)?.let { resolveName?.invoke(it) }
         if (!name.isNullOrBlank()) return "@$name"
     }
     val prefix = if (bech.startsWith("npub1") || bech.startsWith("nprofile1")) "@" else "↗"
