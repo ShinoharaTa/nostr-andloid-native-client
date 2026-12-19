@@ -11,6 +11,12 @@ import { errorResponse, JSON_CONTENT_TYPE, jsonResponse } from "../../server/htt
 /** アプリの EventRepository.OGP_UA と同じ（ブラウザ風 UA を名乗らないと Amazon 等がボット扱いで簡易ページを返す）。 */
 const OGP_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
+/**
+ * X（x.com / twitter.com）のページを取るときの UA（アプリの EventRepository.X_PREVIEW_UA と同じ）。X はブラウザの UA には
+ * OGP の無いページ（題名「X」だけ）を返し、リンクのプレビュー用のクローラーにだけ OGP を返す（2026-12 に確認）。
+ */
+const X_PREVIEW_USER_AGENT = "Twitterbot/1.0";
+const X_HOSTS = new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"]);
 const UPSTREAM_TIMEOUT_MS = 5000;
 const MAX_REDIRECTS = 3;
 /** 本文の打ち切り（アプリの fetchOgp と同じ値）。Amazon は商品画像の JSON がページ後半に来るため緩和する。 */
@@ -64,7 +70,7 @@ async function handleOg(
 
   const result = await fetchGuarded(target, {
     headers: {
-      "User-Agent": OGP_USER_AGENT,
+      "User-Agent": userAgentFor(target),
       Accept: "text/html,application/xhtml+xml",
       "Accept-Language": "ja,en;q=0.8",
     },
@@ -120,13 +126,20 @@ function upstreamHeaders(finalUrl: string, upstreamContentType: string | null): 
     : { [FINAL_URL_HEADER]: finalUrl, [UPSTREAM_CONTENT_TYPE_HEADER]: upstreamContentType };
 }
 
+/** 対象のページを取りに行くときの UA。X のページだけプレビュー用、ほかはブラウザ風。 */
+function userAgentFor(target: URL): string {
+  return X_HOSTS.has(target.hostname) ? X_PREVIEW_USER_AGENT : OGP_USER_AGENT;
+}
+
 /**
  * キャッシュのキー。正規化した対象 URL（fragment 除去済み）を自オリジンの /api/og 配下に置く。
  * 対象 URL をそのままキーにすると、他の /api/* が upstream URL をキーにしたエントリと衝突する。
+ * X のページは、ブラウザ風の UA で取っていたころの中身の無いページが残っているので、キーを分けて使わない。
  */
 function ogCacheKey(requestUrl: URL, target: URL): string {
   const key = new URL("/api/og", requestUrl.origin);
   key.searchParams.set("url", target.href);
+  if (X_HOSTS.has(target.hostname)) key.searchParams.set("ua", "preview");
   return key.href;
 }
 

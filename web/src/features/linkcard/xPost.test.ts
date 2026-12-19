@@ -5,8 +5,12 @@ import {
   handleFromUrl,
   isPostUrl,
   isProfileImage,
+  isXShell,
+  isXUrl,
+  ogpFromOembed,
   parseTitle,
   profileUrl,
+  textFromOembedHtml,
   xPostFrom,
 } from "./xPost";
 
@@ -119,4 +123,79 @@ it("canonicalPostUrl は oEmbed に渡す形へ揃える", () => {
   );
   expect(canonicalPostUrl("https://x.com/jack/statuses/20/photo/1")).toBe("https://x.com/jack/status/20");
   expect(canonicalPostUrl("https://x.com/jack")).toBeNull();
+});
+
+it("isXUrl は x.com / twitter.com のページだけ", () => {
+  for (const u of [
+    "https://x.com/jack/status/20",
+    "https://x.com/jack",
+    "https://twitter.com/jack",
+    "https://mobile.twitter.com/jack/status/20",
+    "https://www.x.com",
+    "https://X.com/jack?s=20",
+  ]) {
+    expect(isXUrl(u), u).toBe(true);
+  }
+  for (const u of [
+    "https://example.com/x.com/jack",
+    "https://notx.com/jack",
+    "https://x.com.example.com/jack",
+    "https://pbs.twimg.com/media/a.jpg",
+  ]) {
+    expect(isXUrl(u), u).toBe(false);
+  }
+});
+
+it("isXShell は X が OGP を返さなかったページ（題名「X」だけ）", () => {
+  expect(isXShell({ title: "X" })).toBe(true);
+  expect(isXShell({ title: " X ", description: "", image: "" })).toBe(true);
+  expect(isXShell({ title: "jack (@jack) on X", description: "just setting up my twttr" })).toBe(false);
+  expect(isXShell({ title: "X", description: "本文" })).toBe(false);
+  expect(isXShell({})).toBe(false);
+});
+
+it("textFromOembedHtml は oEmbed の html から本文を取る", () => {
+  const plain =
+    '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">just setting up my twttr</p>&mdash; jack (@jack) <a href="https://x.com/jack/status/20?ref_src=twsrc%5Etfw">March 21, 2006</a></blockquote>';
+  expect(textFromOembedHtml(plain)).toBe("just setting up my twttr");
+  // 写真のリンク（pic.twitter.com）は本文から落とし、実体参照は戻す
+  const photo =
+    '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">&quot;No one is born hating...&quot; <a href="https://t.co/InZ58zkoAm">pic.twitter.com/InZ58zkoAm</a></p>&mdash; Barack Obama (@BarackObama) <a href="https://x.com/BarackObama/status/896523232098078720?ref_src=twsrc%5Etfw">August 13, 2017</a></blockquote>';
+  expect(textFromOembedHtml(photo)).toBe('"No one is born hating..."');
+  // 改行は <br>、ハッシュタグ・メンション・URL はリンクの表示の文字
+  const rich =
+    '<blockquote><p lang="ja" dir="ltr">新発売🍰<br><br><a href="https://twitter.com/hashtag/sweets?src=hash">#sweets</a> <a href="https://twitter.com/jack">@jack</a> A &amp; B &#39;q&#39; &#x1F600; <a href="https://t.co/abc">https://t.co/abc</a></p>&mdash; 極上 (@sweetroad5) <a href="https://x.com/sweetroad5/status/1">2026年10月4日</a></blockquote>';
+  expect(textFromOembedHtml(rich)).toBe("新発売🍰\n\n#sweets @jack A & B 'q' 😀 https://t.co/abc");
+  expect(
+    textFromOembedHtml(
+      '<blockquote><p lang="und" dir="ltr"><a href="https://t.co/x">pic.twitter.com/x</a></p>&mdash; a (@a)</blockquote>',
+    ),
+  ).toBeNull();
+  expect(textFromOembedHtml("no paragraph")).toBeNull();
+  // 改行が長く続いても、写真のリンクの前後の空白ごと落とす
+  const padded = `<blockquote><p>本文${"<br>".repeat(20_000)}<a href="https://t.co/x">pic.twitter.com/x</a>${"<br>".repeat(20_000)}</p></blockquote>`;
+  expect(textFromOembedHtml(padded)).toBe("本文");
+});
+
+it("ogpFromOembed で作った OGP から投稿カードを組み立てられる", () => {
+  const post = xPostFrom(url, ogpFromOembed(url, "jack", "https://x.com/jack", "just setting up my twttr"));
+  expect(post).toEqual({
+    url,
+    name: "jack",
+    handle: "jack",
+    text: "just setting up my twttr",
+    image: null,
+    avatar: null,
+  });
+  // 名前に括弧が入っていても、ハンドルは author_url から。x.com/i/status/… でも author_url のハンドルを使う
+  const anon = "https://x.com/i/status/20";
+  const odd = xPostFrom(anon, ogpFromOembed(anon, "A (bot) on X", "https://twitter.com/real_name", "本文"));
+  expect(odd?.name).toBe("A (bot) on X");
+  expect(odd?.handle).toBe("real_name");
+  // author_url が無ければ投稿の URL のハンドル。名前が無ければハンドルだけ
+  const bare = xPostFrom(url, ogpFromOembed(url, null, null, "本文"));
+  expect(bare?.name).toBeNull();
+  expect(bare?.handle).toBe("jack");
+  expect(ogpFromOembed(url, "jack", "https://x.com/jack", null)).toBeNull();
+  expect(ogpFromOembed(url, "jack", "https://x.com/jack", "  ")).toBeNull();
 });
