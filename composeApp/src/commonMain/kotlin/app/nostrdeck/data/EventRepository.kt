@@ -7181,23 +7181,30 @@ class EventRepository(
                 return unpack(data)
             }
         }
-        val data = runCatching {
+        val data = try {
             withContext(Dispatchers.Default) {
                 val resp = uploadHttp.get(
                     "https://publish.x.com/oembed?url=${url.encodeURLParameter()}&omit_script=1&hide_thread=1&lang=$lang",
                 ) { header(HttpHeaders.UserAgent, OGP_UA) }
                 if (resp.status.value != 200) return@withContext null
-                val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
-                val html = obj["html"]?.jsonPrimitive?.contentOrNull ?: return@withContext null
+                val obj = runCatching { json.parseToJsonElement(resp.bodyAsText()).jsonObject }.getOrNull()
+                    ?: return@withContext null
+                fun str(name: String) = (obj[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                val html = str("html") ?: return@withContext null
                 val date = XPosts.dateFromOembedHtml(html)
                 val text = XPosts.textFromOembedHtml(html)
                 if (date == null && text == null) null
-                else OgpData(
-                    key, title = date, description = text,
-                    image = obj["author_url"]?.jsonPrimitive?.contentOrNull, siteName = obj["author_name"]?.jsonPrimitive?.contentOrNull,
-                )
+                else OgpData(key, title = date, description = text, image = str("author_url"), siteName = str("author_name"))
             }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            // カードが画面の外に出て取得が止まったときは、何も覚えない（次に出たときに取り直す）
+            throw e
+        } catch (_: Throwable) {
+            // 通信できなかった（オフライン等）ときは DB に残さない（[fetchSpotifyOembed] と同じ。次の起動で取り直す）。
+            // OGP が取れないときのカードの中身でもあるので、失敗として 1 日覚えるとその間カードが出なくなる。
+            ogpMutex.withLock { putOgpMemory(key, null) }
+            return null
+        }
         ogpMutex.withLock { putOgpMemory(key, data) }
         scope.launch(relayDispatcher) {
             q.putOgpCache(key, currentUnixTime(), if (data != null) 1L else 0L, data?.title, data?.description, data?.image, data?.siteName)

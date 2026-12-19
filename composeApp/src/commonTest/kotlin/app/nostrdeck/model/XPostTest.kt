@@ -127,6 +127,9 @@ class XPostTest {
         assertEquals("新発売🍰\n\n#sweets @jack A & B 'q' 😀 https://t.co/abc", XPosts.textFromOembedHtml(rich))
         assertNull(XPosts.textFromOembedHtml("<blockquote><p lang=\"und\" dir=\"ltr\"><a href=\"https://t.co/x\">pic.twitter.com/x</a></p>&mdash; a (@a)</blockquote>"))
         assertNull(XPosts.textFromOembedHtml("no paragraph"))
+        // 改行が長く続いても、写真のリンクの前後の空白ごと落とす。
+        val padded = "<blockquote><p>本文" + "<br>".repeat(20_000) + "<a href=\"https://t.co/x\">pic.twitter.com/x</a>" + "<br>".repeat(20_000) + "</p></blockquote>"
+        assertEquals("本文", XPosts.textFromOembedHtml(padded))
     }
 
     @Test

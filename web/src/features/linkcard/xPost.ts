@@ -54,7 +54,8 @@ export function dateFromOembedHtml(html: string): string | null {
 const X_HOST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com(?:[/?#]|$)/i;
 const AUTHOR_URL = /^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/?$/i;
 const OEMBED_P = /<p\b[^>]*>(.*?)<\/p>/is;
-const OEMBED_PIC = /\s*pic\.(?:twitter|x)\.com\/\S+\s*$/;
+// 前後の空白は先に trim で落とす（式の頭を `\s*` にすると、改行が長く続く本文で照合が遅くなる）
+const OEMBED_PIC = /pic\.(?:twitter|x)\.com\/\S+$/;
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: "&",
   lt: "<",
@@ -105,6 +106,7 @@ export function textFromOembedHtml(html: string): string | null {
   const inner = OEMBED_P.exec(html)?.[1];
   if (inner === undefined) return null;
   const text = decodeEntities(inner.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, ""))
+    .trim()
     .replace(OEMBED_PIC, "")
     .trim();
   return text === "" ? null : text;

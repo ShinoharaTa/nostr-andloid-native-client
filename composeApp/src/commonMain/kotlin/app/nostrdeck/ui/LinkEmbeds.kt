@@ -227,7 +227,9 @@ private fun XPostEmbed(url: String, loadImage: Boolean) {
     val lang = if (androidx.compose.ui.text.intl.Locale.current.language == "ja") "ja" else "en"
     val oembedFetched by produceState(false to null as EventRepository.XOembed?, url, lang) { value = true to repo.fetchXOembed(url, lang) }
     val (oembedDone, oembed) = oembedFetched
-    val post = remember(data, oembed) { XPosts.from(url, data) ?: XPosts.from(url, oembed?.ogp) }
+    // oEmbed から作るのは、OGP を取り終えて本文が無かったときだけ（oEmbed が先に返っても、写真の無いカードを先に出して
+    // あとから OGP のカードに差し替えない）。
+    val post = remember(data, done, oembed) { XPosts.from(url, data) ?: if (done) XPosts.from(url, oembed?.ogp) else null }
     // OGP が取れなくても、oEmbed の結果が出るまでは「取得中」のままにする（先にリンクカードを出してから差し替えない）。
     if (post == null) { OgpCard(url, data, done && oembedDone, loadImage); return }
     val avatar by produceState(post.avatar, post.handle, loadImage) {

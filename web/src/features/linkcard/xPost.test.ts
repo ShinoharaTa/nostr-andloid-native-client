@@ -172,6 +172,9 @@ it("textFromOembedHtml は oEmbed の html から本文を取る", () => {
     ),
   ).toBeNull();
   expect(textFromOembedHtml("no paragraph")).toBeNull();
+  // 改行が長く続いても、写真のリンクの前後の空白ごと落とす
+  const padded = `<blockquote><p>本文${"<br>".repeat(20_000)}<a href="https://t.co/x">pic.twitter.com/x</a>${"<br>".repeat(20_000)}</p></blockquote>`;
+  expect(textFromOembedHtml(padded)).toBe("本文");
 });
 
 it("ogpFromOembed で作った OGP から投稿カードを組み立てられる", () => {

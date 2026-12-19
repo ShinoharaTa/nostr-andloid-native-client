@@ -36,7 +36,8 @@ object XPosts {
     private val OEMBED_P = Regex("""<p\b[^>]*>(.*?)</p>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val OEMBED_BR = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
     private val OEMBED_TAG = Regex("""<[^>]*>""")
-    private val OEMBED_PIC = Regex("""\s*pic\.(?:twitter|x)\.com/\S+\s*$""")
+    // 前後の空白は先に trim で落とす（式の頭を `\s*` にすると、改行が長く続く本文で照合が遅くなる）。
+    private val OEMBED_PIC = Regex("""pic\.(?:twitter|x)\.com/\S+$""")
     private val ENTITY = Regex("""&(#[xX]?[0-9A-Fa-f]{1,7}|[A-Za-z]{2,8});""")
     private val NAMED_ENTITIES = mapOf(
         "amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ", "mdash" to "—", "ndash" to "–", "hellip" to "…",
@@ -76,6 +77,7 @@ object XPosts {
             .replace(OEMBED_BR, "\n")
             .replace(OEMBED_TAG, "")
             .let { decodeEntities(it) }
+            .trim()
             .replace(OEMBED_PIC, "")
             .trim()
         return text.ifEmpty { null }
