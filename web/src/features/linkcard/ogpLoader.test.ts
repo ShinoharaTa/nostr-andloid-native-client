@@ -173,3 +173,39 @@ it(`メモリは ${OGP_MEMORY_MAX} 件まで。超えたら最も使っていな
   expect(loader.peek(urls[1])).toBeUndefined();
   expect(fetchImpl).toHaveBeenCalledTimes(OGP_MEMORY_MAX + 1);
 });
+
+const X_POST = "https://x.com/jack/status/20";
+const X_SHELL_HTML = "<head><title>X</title></head>";
+const X_OG_HTML = `<head><meta property="og:title" content="jack (@jack) on X"><meta property="og:description" content="just setting up my twttr"></head>`;
+
+it("X が OGP を返さなかったページ（題名「X」だけ）は null にし、失敗として覚える", async () => {
+  const db = testDb();
+  const { loader } = setup({ db, response: async () => htmlResponse(X_SHELL_HTML) });
+  await expect(loader.load(X_POST)).resolves.toBeNull();
+  await vi.waitFor(async () => expect(await db.ogpCache.get(X_POST)).toBeDefined());
+  expect(await db.ogpCache.get(X_POST)).toEqual({ url: X_POST, fetchedAt: NOW, ok: false });
+  db.close();
+});
+
+it("X のページ以外は、題名が「X」だけでもそのまま返す", async () => {
+  const { loader } = setup({ response: async () => htmlResponse(X_SHELL_HTML) });
+  await expect(loader.load(URL_A)).resolves.toEqual({ url: URL_A, title: "X" });
+});
+
+it("前の版が「取れた」として覚えた X の中身の無いページは使わず、取り直す", async () => {
+  const db = testDb();
+  await db.ogpCache.put({ url: X_POST, fetchedAt: NOW - 60, ok: true, title: "X" });
+  const { loader, fetchImpl } = setup({ db, response: async () => htmlResponse(X_OG_HTML) });
+  await expect(loader.load(X_POST)).resolves.toEqual({
+    url: X_POST,
+    title: "jack (@jack) on X",
+    description: "just setting up my twttr",
+  });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  // 取れた X の行は TTL 内なら DB から
+  await vi.waitFor(async () => expect((await db.ogpCache.get(X_POST))?.description).toBeDefined());
+  const again = setup({ db, now: NOW + 60 });
+  await again.loader.load(X_POST);
+  expect(again.fetchImpl).not.toHaveBeenCalled();
+  db.close();
+});

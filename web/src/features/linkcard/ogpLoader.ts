@@ -2,6 +2,7 @@ import { db } from "../../db";
 import { getFreshOgp, putOgp } from "../../db/ogpCache";
 import type { NostrismDb, OgpCacheRow } from "../../db/schema";
 import { decodeHtml, type OgpData, parseOgp } from "./ogpParser";
+import { isXShell, isXUrl } from "./xPost";
 
 /** OGP の取得結果。null = カードにしない（取得失敗・タイトルも画像も無い） */
 export type OgpResult = OgpData | null;
@@ -78,7 +79,9 @@ export function createOgpLoader(deps: OgpLoaderDeps): OgpLoader {
     if (database) {
       try {
         const row = await getFreshOgp(database, url, deps.now());
-        if (row) return fromRow(row);
+        // X がブラウザの UA に返していた中身の無いページ（題名「X」だけ）を「取れた」として覚えている行は、
+        // 使わずに取り直す
+        if (row && !(row.ok && isXUrl(url) && isXShell(row))) return fromRow(row);
       } catch {
         // 読めなければ取りに行く
       }
@@ -93,6 +96,8 @@ export function createOgpLoader(deps: OgpLoaderDeps): OgpLoader {
             res.headers.get(FINAL_URL_HEADER) ?? url,
           )
         : null;
+      // X が OGP を返さなかったページは、取れなかった扱いにする（「X」とだけ書いたカードを出さない）
+      if (result && isXUrl(url) && isXShell(result)) result = null;
     } catch {
       // 通信できなかった（オフライン等）ときは DB に残さない（メモリにだけ覚え、次に開いたときに取り直す）
       return null;

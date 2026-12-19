@@ -13,6 +13,9 @@ const AMAZON = "https://www.amazon.co.jp/dp/B000000000";
 const SHORT = "https://amzn.to/abc";
 const HOP0 = "https://a.example/start";
 /** テストで /api/og に渡す対象 URL（キャッシュは各テストの前に消す）。 */
+const X_POST = "https://x.com/jack/status/20";
+/** アプリの EventRepository.X_PREVIEW_UA と同じ値であること。 */
+const X_PREVIEW_UA = "Twitterbot/1.0";
 const TARGETS = [PAGE, AMAZON, SHORT, HOP0];
 // Pages Functions が受け取る型（cf プロパティ付き）
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
@@ -74,8 +77,12 @@ async function expectError(response: Response, status: number, code: string) {
   expect(await response.json()).toEqual({ error: code });
 }
 
+/** X のページのキャッシュキー（ブラウザ風の UA で取っていたころのキーと分ける）。 */
+const xCacheKeyOf = (target: string) => `${cacheKeyOf(target)}&ua=preview`;
+
 beforeEach(async () => {
   await Promise.all(TARGETS.map((target) => caches.default.delete(cacheKeyOf(target))));
+  await Promise.all([caches.default.delete(cacheKeyOf(X_POST)), caches.default.delete(xCacheKeyOf(X_POST))]);
 });
 
 afterEach(() => {
@@ -399,5 +406,32 @@ describe("GET /api/og", () => {
     await call(ogUrl(PAGE), { headers: SAME_ORIGIN });
     expect(await caches.default.match(PAGE)).toBeUndefined();
     expect(await caches.default.match(cacheKeyOf(PAGE))).toBeDefined();
+  });
+
+  it("X のページはプレビュー用の UA で取る（ブラウザ風の UA には OGP の無いページが返る）", async () => {
+    const fetchSpy = mockUpstream({ [X_POST]: html("<title>jack (@jack) on X</title>") });
+    const response = await call(ogUrl(X_POST), { headers: SAME_ORIGIN });
+    expect(response.status).toBe(200);
+    const [, init] = fetchSpy.mock.calls[0];
+    expect(new Headers(init?.headers).get("User-Agent")).toBe(X_PREVIEW_UA);
+  });
+
+  it("X のページは、前の UA で取ったキャッシュ（中身の無いページ）を使わない", async () => {
+    await caches.default.put(
+      cacheKeyOf(X_POST),
+      new Response("<title>X</title>", {
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "max-age=86400" },
+      }),
+    );
+    const fetchSpy = mockUpstream({ [X_POST]: html("<title>jack (@jack) on X</title>") });
+    const first = await call(ogUrl(X_POST), { headers: SAME_ORIGIN });
+    expect(await first.text()).toBe("<title>jack (@jack) on X</title>");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 取り直した分は新しいキーで覚える
+    const second = await call(ogUrl(X_POST), { headers: SAME_ORIGIN });
+    expect(await second.text()).toBe("<title>jack (@jack) on X</title>");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(await caches.default.match(xCacheKeyOf(X_POST))).toBeDefined();
   });
 });

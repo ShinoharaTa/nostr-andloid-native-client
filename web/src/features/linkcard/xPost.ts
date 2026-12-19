@@ -51,6 +51,83 @@ export function dateFromOembedHtml(html: string): string | null {
   return date === "" ? null : date;
 }
 
+const X_HOST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com(?:[/?#]|$)/i;
+const AUTHOR_URL = /^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/?$/i;
+const OEMBED_P = /<p\b[^>]*>(.*?)<\/p>/is;
+const OEMBED_PIC = /\s*pic\.(?:twitter|x)\.com\/\S+\s*$/;
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  mdash: "—",
+  ndash: "–",
+  hellip: "…",
+};
+
+/**
+ * x.com / twitter.com のページか（投稿・プロフィールなど）。X はブラウザの UA には OGP の無いページ
+ * （題名が「X」だけ）を返すので、取れなかった扱いにする対象を見分ける（ネイティブ XPosts.isXUrl）。
+ */
+export function isXUrl(url: string): boolean {
+  return X_HOST.test(url.trim());
+}
+
+/** X が OGP を返さなかったときのページ（題名が「X」だけで、説明も画像も無い）か（ネイティブ XPosts.isShell） */
+export function isXShell(ogp: {
+  title?: string | null | undefined;
+  description?: string | null | undefined;
+  image?: string | null | undefined;
+}): boolean {
+  return ogp.title?.trim() === "X" && !ogp.description?.trim() && !ogp.image?.trim();
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#[xX]?[0-9A-Fa-f]{1,7}|[A-Za-z]{2,8});/g, (whole, body: string) => {
+    if (body[0] !== "#") return NAMED_ENTITIES[body] ?? whole;
+    const hex = body[1] === "x" || body[1] === "X";
+    const code = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
+    const printable =
+      code === 0x0a || (code >= 0x20 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff));
+    return printable ? String.fromCodePoint(code) : whole;
+  });
+}
+
+/**
+ * 公式 oEmbed（publish.x.com）の html から本文を取る（ネイティブ XPosts.textFromOembedHtml）。blockquote の最初の
+ * `<p>` の中身で、`<br>` は改行、リンクは表示の文字（`#tag`・`@name`・URL）にし、残りのタグは落とす。
+ * 末尾の写真のリンク（`pic.twitter.com/…`）は本文ではないので落とす。本文が無ければ null。
+ * 取り出した文字は呼び出し側が文字として描く（HTML として解釈しない）。
+ */
+export function textFromOembedHtml(html: string): string | null {
+  const inner = OEMBED_P.exec(html)?.[1];
+  if (inner === undefined) return null;
+  const text = decodeEntities(inner.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, ""))
+    .replace(OEMBED_PIC, "")
+    .trim();
+  return text === "" ? null : text;
+}
+
+/**
+ * 公式 oEmbed の応答から、投稿カード用の OGP を作る（OGP が取れなかったときの代わり。写真とアイコンは無い。
+ * ネイティブ XPosts.ogpFromOembed）。題名は parseTitle が読める形（`名前 (@handle) on X`）にする。
+ * ハンドルは author_url から、無ければ投稿の URL から。本文が無ければ null。
+ */
+export function ogpFromOembed(
+  url: string,
+  authorName: string | null | undefined,
+  authorUrl: string | null | undefined,
+  text: string | null | undefined,
+): OgpData | null {
+  const body = text?.trim() ?? "";
+  if (body === "") return null;
+  const handle = (authorUrl ? AUTHOR_URL.exec(authorUrl.trim())?.[1] : undefined) ?? handleFromUrl(url);
+  if (!handle) return null;
+  return { url, title: `${authorName?.trim() ?? ""} (@${handle}) on X`, description: body };
+}
+
 /** 投稿者のプロフィールページの URL（アイコンをプロフィールの OGP から取るため） */
 export function profileUrl(handle: string): string {
   return `https://x.com/${handle}`;

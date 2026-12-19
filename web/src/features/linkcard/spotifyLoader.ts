@@ -3,6 +3,7 @@ import { getFreshOgp, putOgp } from "../../db/ogpCache";
 import type { NostrismDb } from "../../db/schema";
 import { OGP_MEMORY_MAX, type OgpLoader, type OgpResult, ogpLoader } from "./ogpLoader";
 import type { OgpData } from "./ogpParser";
+import { ogpCardLoader } from "./xPostCardLoader";
 
 /**
  * Spotify のリンクカード（#820）。open.spotify.com は /api/og（ブラウザ風 UA）に中身の無いページ
@@ -161,7 +162,7 @@ export const spotifyCardLoader = createSpotifyCardLoader({
   fallback: ogpLoader,
 });
 
-/** リンクカードの種類に合う取得口（Spotify は oEmbed、それ以外は OGP） */
+/** リンクカードの種類に合う取得口（Spotify は oEmbed、それ以外は OGP。X の投稿は OGP が取れなければ oEmbed） */
 export function linkCardLoaderFor(kind: "ogp" | "spotify"): OgpLoader {
-  return kind === "spotify" ? spotifyCardLoader : ogpLoader;
+  return kind === "spotify" ? spotifyCardLoader : ogpCardLoader;
 }
