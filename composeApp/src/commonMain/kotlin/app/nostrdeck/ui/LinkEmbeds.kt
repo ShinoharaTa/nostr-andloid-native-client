@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.nostrdeck.data.EventRepository
 import app.nostrdeck.model.XPost
 import app.nostrdeck.model.XPosts
 import androidx.compose.ui.unit.sp
@@ -212,7 +213,8 @@ private fun SpotifyEmbed(url: String, canonical: String, loadImage: Boolean) {
 /**
  * [#733] X（Twitter）の投稿リンク。本文が取れていれば X の埋め込みに寄せた投稿カードで出し、取れていなければ
  * （削除済み・非公開・取得失敗）従来のリンクカードに落とす。
- *  - 本文・名前・@ハンドル・写真は投稿ページの OGP（従来どおり）
+ *  - 本文・名前・@ハンドル・写真は投稿ページの OGP（X のページはプレビュー用の UA で取る。[EventRepository.ogpUserAgentFor]）
+ *  - OGP が取れなかったときは、X 公式の oEmbed の本文・名前・@ハンドルでカードを作る（写真は出ない）
  *  - アイコン: 写真付きの投稿は OGP にアイコンが無いので、投稿者のプロフィールページの OGP から取る（人ごとにキャッシュ）
  *  - 日時: OGP に無いので X 公式の oEmbed から取る（表示言語に合わせて ja / en）
  * 追加の 2 つは X 社への通信で、どちらも OGP と同じ DB キャッシュに TTL つきで持つ。取れなければ出さないだけ。
@@ -222,16 +224,18 @@ private fun XPostEmbed(url: String, loadImage: Boolean) {
     val repo = LocalRepository.current ?: return
     val fetched by produceState(false to null as OgpData?, url) { value = true to repo.fetchOgp(url) }
     val (done, data) = fetched
-    val post = remember(data) { XPosts.from(url, data) }
-    if (post == null) { OgpCard(url, data, done, loadImage); return }
+    val lang = if (androidx.compose.ui.text.intl.Locale.current.language == "ja") "ja" else "en"
+    val oembedFetched by produceState(false to null as EventRepository.XOembed?, url, lang) { value = true to repo.fetchXOembed(url, lang) }
+    val (oembedDone, oembed) = oembedFetched
+    val post = remember(data, oembed) { XPosts.from(url, data) ?: XPosts.from(url, oembed?.ogp) }
+    // OGP が取れなくても、oEmbed の結果が出るまでは「取得中」のままにする（先にリンクカードを出してから差し替えない）。
+    if (post == null) { OgpCard(url, data, done && oembedDone, loadImage); return }
     val avatar by produceState(post.avatar, post.handle, loadImage) {
         if (value == null && loadImage) {
             value = repo.fetchOgp(XPosts.profileUrl(post.handle))?.image?.takeIf { XPosts.isProfileImage(it) }
         }
     }
-    val lang = if (androidx.compose.ui.text.intl.Locale.current.language == "ja") "ja" else "en"
-    val date by produceState(null as String?, url, lang) { value = repo.fetchXPostDate(url, lang) }
-    XPostCard(post, avatar = avatar, date = date, loadImage = loadImage)
+    XPostCard(post, avatar = avatar, date = oembed?.date, loadImage = loadImage)
 }
 
 /**

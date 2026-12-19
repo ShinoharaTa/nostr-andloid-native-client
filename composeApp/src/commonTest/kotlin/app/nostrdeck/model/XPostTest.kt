@@ -95,4 +95,58 @@ class XPostTest {
         // 投稿 URL でなければ組み立てない。
         assertNull(XPosts.from("https://x.com/jack", OgpData("https://x.com/jack", title = "jack (@jack) on X", description = "bio")))
     }
+    @Test
+    fun x_pages_are_told_apart_from_other_hosts() {
+        listOf(
+            "https://x.com/jack/status/20", "https://x.com/jack", "https://twitter.com/jack", "https://mobile.twitter.com/jack/status/20",
+            "https://www.x.com", "https://X.com/jack?s=20",
+        ).forEach { assertTrue(XPosts.isXUrl(it), it) }
+        listOf(
+            "https://example.com/x.com/jack", "https://notx.com/jack", "https://x.com.example.com/jack", "https://pbs.twimg.com/media/a.jpg",
+        ).forEach { assertFalse(XPosts.isXUrl(it), it) }
+    }
+
+    @Test
+    fun the_page_x_returns_without_ogp_is_treated_as_not_fetched() {
+        assertTrue(XPosts.isShell("X", null, null))
+        assertTrue(XPosts.isShell(" X ", "", ""))
+        assertFalse(XPosts.isShell("jack (@jack) on X", "just setting up my twttr", null))
+        assertFalse(XPosts.isShell("X", "本文", null))
+        assertFalse(XPosts.isShell(null, null, null))
+    }
+
+    @Test
+    fun text_is_read_from_oembed_html() {
+        val plain = "<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">just setting up my twttr</p>&mdash; jack (@jack) <a href=\"https://x.com/jack/status/20?ref_src=twsrc%5Etfw\">March 21, 2006</a></blockquote>"
+        assertEquals("just setting up my twttr", XPosts.textFromOembedHtml(plain))
+        // 写真のリンク（pic.twitter.com）は本文から落とし、実体参照は戻す。
+        val photo = "<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">&quot;No one is born hating...&quot; <a href=\"https://t.co/InZ58zkoAm\">pic.twitter.com/InZ58zkoAm</a></p>&mdash; Barack Obama (@BarackObama) <a href=\"https://x.com/BarackObama/status/896523232098078720?ref_src=twsrc%5Etfw\">August 13, 2017</a></blockquote>"
+        assertEquals("\"No one is born hating...\"", XPosts.textFromOembedHtml(photo))
+        // 改行は <br>、ハッシュタグ・メンション・URL はリンクの表示の文字。
+        val rich = "<blockquote><p lang=\"ja\" dir=\"ltr\">新発売🍰<br><br><a href=\"https://twitter.com/hashtag/sweets?src=hash\">#sweets</a> <a href=\"https://twitter.com/jack\">@jack</a> A &amp; B &#39;q&#39; &#x1F600; <a href=\"https://t.co/abc\">https://t.co/abc</a></p>&mdash; 極上 (@sweetroad5) <a href=\"https://x.com/sweetroad5/status/1\">2026年10月4日</a></blockquote>"
+        assertEquals("新発売🍰\n\n#sweets @jack A & B 'q' 😀 https://t.co/abc", XPosts.textFromOembedHtml(rich))
+        assertNull(XPosts.textFromOembedHtml("<blockquote><p lang=\"und\" dir=\"ltr\"><a href=\"https://t.co/x\">pic.twitter.com/x</a></p>&mdash; a (@a)</blockquote>"))
+        assertNull(XPosts.textFromOembedHtml("no paragraph"))
+    }
+
+    @Test
+    fun a_post_card_is_built_from_oembed_when_ogp_is_missing() {
+        val ogp = XPosts.ogpFromOembed(url, "jack", "https://x.com/jack", "just setting up my twttr")
+        val p = XPosts.from(url, ogp)!!
+        assertEquals("jack", p.name)
+        assertEquals("jack", p.handle)
+        assertEquals("just setting up my twttr", p.text)
+        assertNull(p.image)
+        assertNull(p.avatar)
+        // 名前に括弧が入っていても、ハンドルは author_url から。x.com/i/status/… でも author_url のハンドルを使う。
+        val odd = XPosts.from("https://x.com/i/status/20", XPosts.ogpFromOembed("https://x.com/i/status/20", "A (bot) on X", "https://twitter.com/real_name", "本文"))!!
+        assertEquals("A (bot) on X", odd.name)
+        assertEquals("real_name", odd.handle)
+        // author_url が無ければ投稿の URL のハンドル。名前が無ければハンドルだけ。
+        val bare = XPosts.from(url, XPosts.ogpFromOembed(url, null, null, "本文"))!!
+        assertNull(bare.name)
+        assertEquals("jack", bare.handle)
+        assertNull(XPosts.ogpFromOembed(url, "jack", "https://x.com/jack", null))
+        assertNull(XPosts.ogpFromOembed(url, "jack", "https://x.com/jack", "  "))
+    }
 }

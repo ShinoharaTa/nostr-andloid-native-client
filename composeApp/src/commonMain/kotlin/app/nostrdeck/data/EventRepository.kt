@@ -7140,12 +7140,6 @@ class EventRepository(
     }
 
     /**
-     * [#733] X の投稿の日時（ja「2026年10月4日」/ en「October 4, 2026」）。OGP には日時が無いので、
-     * X 公式の oEmbed（publish.x.com、認証不要）の html から取る（[XPosts.dateFromOembedHtml]）。
-     * 削除済み・非公開は 404 で null。OGP と同じ DB キャッシュ（キー `x-oembed:<lang>:<url>`、title に日時）に
-     * 同じ TTL で持ち、カードを出すたびに取りに行かない。
-     */
-    /**
      * [#834] 絵文字作成フォームの前回の設定（文字色・縁取り・フォント。JSON は [EmojiMaker.encodeLast] の形）。
      * 端末ごと（アカウントに紐付けない）で、同期しない（[SETTINGS_SYNC_WHITELIST] に入れない）。
      * KV への書き込みは後追い（[putSettingAsync]）なので、保存した値は手元にも持ち、直後に開き直しても読めるようにする。
@@ -7160,34 +7154,55 @@ class EventRepository(
         putSettingAsync(EMOJI_MAKER_LAST, value)
     }
 
-    suspend fun fetchXPostDate(url: String, lang: String): String? {
-        val key = "x-oembed:$lang:$url"
-        ogpMutex.withLock { if (ogpCache.containsKey(key)) return ogpCache[key]?.title }
+    /** [#733] X 公式の oEmbed から取れたもの。[date] は投稿の日時、[ogp] は OGP が取れなかったときの代わり（本文・名前・ハンドル）。 */
+    data class XOembed(val date: String?, val ogp: OgpData?)
+
+    /**
+     * [#733] X の投稿の oEmbed（publish.x.com、認証不要）。OGP に無い日時（ja「2026年10月4日」/ en「October 4, 2026」。
+     * [XPosts.dateFromOembedHtml]）と、OGP が取れなかったときにカードを作るための本文・名前・ハンドル
+     * （[XPosts.ogpFromOembed]。X はブラウザの UA に OGP を返さなくなったので、取れないときの代わりにする）を返す。
+     * 削除済み・非公開は 404 で null。OGP と同じ DB キャッシュ（キー `x-oembed2:<lang>:<url>`。title に日時、
+     * description に本文、site_name に名前、image に author_url）に同じ TTL で持ち、カードを出すたびに取りに行かない。
+     * （日時だけを持っていた前のキー `x-oembed:` の行は読まない。）
+     */
+    suspend fun fetchXOembed(url: String, lang: String): XOembed? {
+        val key = "x-oembed2:$lang:$url"
+        fun unpack(row: OgpData?): XOembed? =
+            row?.let { XOembed(it.title, XPosts.ogpFromOembed(url, it.siteName, it.image, it.description)) }
+        ogpMutex.withLock { if (ogpCache.containsKey(key)) return unpack(ogpCache[key]) }
         val cached = withContext(Dispatchers.Default) { q.getOgpCache(key).executeAsOneOrNull() }
         if (cached != null) {
             val ttl = if (cached.ok != 0L) OGP_TTL_OK_SEC else OGP_TTL_NG_SEC
             if (currentUnixTime() - cached.fetched_at < ttl) {
-                val data = if (cached.ok == 0L) null else OgpData(key, title = cached.title)
+                val data = if (cached.ok == 0L) null else OgpData(
+                    key, title = cached.title, description = cached.description, image = cached.image, siteName = cached.site_name,
+                )
                 ogpMutex.withLock { putOgpMemory(key, data) }
-                return data?.title
+                return unpack(data)
             }
         }
-        val date = runCatching {
+        val data = runCatching {
             withContext(Dispatchers.Default) {
                 val resp = uploadHttp.get(
                     "https://publish.x.com/oembed?url=${url.encodeURLParameter()}&omit_script=1&hide_thread=1&lang=$lang",
                 ) { header(HttpHeaders.UserAgent, OGP_UA) }
                 if (resp.status.value != 200) return@withContext null
-                val html = json.parseToJsonElement(resp.bodyAsText()).jsonObject["html"]?.jsonPrimitive?.contentOrNull
-                html?.let { XPosts.dateFromOembedHtml(it) }
+                val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+                val html = obj["html"]?.jsonPrimitive?.contentOrNull ?: return@withContext null
+                val date = XPosts.dateFromOembedHtml(html)
+                val text = XPosts.textFromOembedHtml(html)
+                if (date == null && text == null) null
+                else OgpData(
+                    key, title = date, description = text,
+                    image = obj["author_url"]?.jsonPrimitive?.contentOrNull, siteName = obj["author_name"]?.jsonPrimitive?.contentOrNull,
+                )
             }
         }.getOrNull()
-        val data = date?.let { OgpData(key, title = it) }
         ogpMutex.withLock { putOgpMemory(key, data) }
         scope.launch(relayDispatcher) {
-            q.putOgpCache(key, currentUnixTime(), if (data != null) 1L else 0L, data?.title, null, null, null)
+            q.putOgpCache(key, currentUnixTime(), if (data != null) 1L else 0L, data?.title, data?.description, data?.image, data?.siteName)
         }
-        return date
+        return unpack(data)
     }
 
     /**
@@ -7250,7 +7265,11 @@ class EventRepository(
         ogpMutex.withLock { if (ogpCache.containsKey(url)) return ogpCache[url] }
         // [#368] DB キャッシュ。TTL 内ならネットワークへ行かない。
         val cached = withContext(Dispatchers.Default) { q.getOgpCache(url).executeAsOneOrNull() }
-        if (cached != null) {
+        // X はブラウザの UA に OGP の無いページ（題名「X」だけ）を返すようになった。前の版がそれを「取れた」として
+        // 7 日持っているので、その行は使わずに取り直す（[XPosts.isShell]）。
+        val staleXShell = cached != null && cached.ok != 0L && XPosts.isXUrl(url) &&
+            XPosts.isShell(cached.title, cached.description, cached.image)
+        if (cached != null && !staleXShell) {
             val ttl = if (cached.ok != 0L) OGP_TTL_OK_SEC else OGP_TTL_NG_SEC
             if (currentUnixTime() - cached.fetched_at < ttl) {
                 val data = if (cached.ok == 0L) null else OgpData(
@@ -7270,7 +7289,7 @@ class EventRepository(
                 // [#137] ブラウザ風 UA を名乗らないと Amazon 等がボット扱いで 404/簡易ページを返す。
                 // リンクは他人が書いたもの。公開の https のホストだけを、リダイレクト先も確かめながら取りに行く。
                 val html = getPublicText(url, cap) {
-                    header(HttpHeaders.UserAgent, OGP_UA)
+                    header(HttpHeaders.UserAgent, ogpUserAgentFor(url))
                     header(HttpHeaders.AcceptLanguage, "ja-JP,ja;q=0.9,en;q=0.5")
                 } ?: return@withContext null
                 val head = html.take(200_000)  // <head> を含む先頭のみ
@@ -7296,8 +7315,11 @@ class EventRepository(
                         ?: Regex("""id="landingImage"[^>]*\bsrc="(https:[^"]+)"""").find(html)?.groupValues?.get(1)
                         ?: Regex(""""large"\s*:\s*"(https:[^"]+)"""").find(html)?.groupValues?.get(1)
                 } else null
+                val description = meta("og:description")
+                // X が OGP を返さなかったページ（題名「X」だけ）は、取れなかった扱いにする（「X」とだけ書いたカードを出さない）。
                 if (title == null && image == null) null
-                else OgpData(url, title = title, description = meta("og:description"), image = image, siteName = meta("og:site_name"))
+                else if (XPosts.isXUrl(url) && XPosts.isShell(title, description, image)) null
+                else OgpData(url, title = title, description = description, image = image, siteName = meta("og:site_name"))
             }
         }.getOrNull()
         ogpMutex.withLock { putOgpMemory(url, data) }
@@ -8406,6 +8428,15 @@ class EventRepository(
         const val LNURL_MAX_BYTES = 512_000     // metadata に画像（base64）を入れるサービスがある
         const val OGP_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+
+        /**
+         * X（x.com / twitter.com）のページの OGP を取るときの UA。X はブラウザの UA には OGP の無いページを返し、
+         * リンクのプレビュー用のクローラーにだけ OGP を返す（2026-12 に確認。独自の名前の UA では返らない）。
+         */
+        const val X_PREVIEW_UA = "Twitterbot/1.0"
+
+        /** OGP を取りに行くときの UA。X のページだけ [X_PREVIEW_UA]、ほかは [OGP_UA]。 */
+        fun ogpUserAgentFor(url: String): String = if (XPosts.isXUrl(url)) X_PREVIEW_UA else OGP_UA
 
         /** [#137] Amazon の商品 URL か（画像フォールバックの対象判定）。 */
         fun isAmazonUrl(url: String): Boolean =
