@@ -243,33 +243,35 @@ class BlockUserTest {
         }
 
     /**
-     * [#961] ブロックと ⋯ の通報は、開発者あての暗号化した DM（gift wrap）を送信待ちに積む（開発者の DM リレーと relay-jp へ）。
-     * 自分宛ての控えは作らない。公開の kind:1984 はブロックでは出さない（[blocking_sends_no_report_but_reporting_does]）。
+     * [#961] ⋯ の通報は、開発者あての暗号化した DM（gift wrap）を送信待ちに積む（開発者の DM リレーと relay-jp へ）。
+     * 自分宛ての控えは作らない。[#1212] ブロックでは積まない（以前はブロックでも送っていた）。
+     * 公開の kind:1984 もブロックでは出さない（[blocking_sends_no_report_but_reporting_does]）。
      */
     @Test
-    fun blocks_and_reports_notify_the_developer_with_an_encrypted_dm(): Unit = runBlocking {
+    fun reports_notify_the_developer_with_an_encrypted_dm_but_blocks_do_not(): Unit = runBlocking {
         val dbFile = File.createTempFile("developer-notice", ".db").apply { deleteOnExit() }
         val db = createDatabase(DriverFactory(dbFile))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val repo = openRepo(dbFile, scope, db)
             repo.blockUser(target)
-            // 開発者の DM リレーを引く間（オフラインなので上限まで。本番は 2.5 秒、ここでは DM_RELAYS_WAIT_MS）待ってから積まれる
-            val afterBlock = withTimeout(10_000) { while (developerWraps(db).isEmpty()) delay(100); developerWraps(db) }
-            assertEquals(1, afterBlock.size)
-            assertTrue(DeveloperNotice.FALLBACK_RELAY in afterBlock.single().second)
+            withTimeout(5_000) { repo.mutedUsersFlow().first { target in it } }   // ブロック自体はする
+            delay(DM_RELAYS_WAIT_MS + 1_000)   // 知らせを作るなら積まれている時間（DM リレーを引く待ち ＋ 余裕 1 秒）
+            assertTrue(developerWraps(db).isEmpty(), "ブロックでは開発者に知らせない")
 
             repo.reportUser(target, "spam")
-            withTimeout(10_000) { while (developerWraps(db).size < 2) delay(100) }
-            assertEquals(2, developerWraps(db).size)
-            // 送信待ちにあるのは、公開の通報 1 件と開発者あての 2 件だけ（自分宛ての控えは無い）
-            assertEquals(3, db.nostrQueries.pendingPublishes().executeAsList().size)
+            // 開発者の DM リレーを引く間（オフラインなので上限まで。本番は 2.5 秒、ここでは DM_RELAYS_WAIT_MS）待ってから積まれる
+            val afterReport = withTimeout(10_000) { while (developerWraps(db).isEmpty()) delay(100); developerWraps(db) }
+            assertEquals(1, afterReport.size)
+            assertTrue(DeveloperNotice.FALLBACK_RELAY in afterReport.single().second)
+            // 送信待ちにあるのは、公開の通報 1 件と開発者あての 1 件だけ（自分宛ての控えは無い）
+            assertEquals(2, db.nostrQueries.pendingPublishes().executeAsList().size)
         } finally {
             scope.cancel()
         }
     }
 
-    /** [#961] NIP-44 を使えない署名者では、開発者への知らせを送らない（諦める）。ブロック自体はする。 */
+    /** [#961] NIP-44 を使えない署名者では、開発者への知らせを送らない（諦める）。通報自体はする。 */
     @Test
     fun signers_without_nip44_do_not_notify_the_developer(): Unit = runBlocking {
         val dbFile = File.createTempFile("developer-notice-no-nip44", ".db").apply { deleteOnExit() }
@@ -286,10 +288,11 @@ class BlockUserTest {
             )
             repo.start()
             withTimeout(5_000) { repo.loggedInPubkey().first { it != null } }
-            repo.blockUser(target)
-            withTimeout(5_000) { repo.mutedUsersFlow().first { target in it } }   // ブロック自体はする
+            repo.reportUser(target, "spam")
             delay(DM_RELAYS_WAIT_MS + 1_000)   // 知らせを作るなら積まれている時間（DM リレーを引く待ち ＋ 余裕 1 秒）
             assertTrue(developerWraps(db).isEmpty())
+            // 公開の通報（kind:1984）は送信待ちにある
+            assertEquals(1, db.nostrQueries.pendingPublishes().executeAsList().size)
         } finally {
             scope.cancel()
         }

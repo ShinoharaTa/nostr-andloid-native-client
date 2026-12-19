@@ -122,12 +122,9 @@ fun MuteSettings() {
     fun save() {
         val d = draft ?: return
         val b = base
-        // [#961] ブロックに変わった人（公開になった人。ミュートからの切り替えを含む）は、⋯ のブロックと同じく開発者に知らせる
-        val newlyBlocked = MuteDraft.newlyBlocked(b, d)
         saving = true
         scope.launch {
             val ok = repo.publishMuteList(d, b)
-            if (ok && newlyBlocked.isNotEmpty()) repo.notifyDeveloperOfBlocks(newlyBlocked)
             // 安定待ち: 楽観反映 + リレーエコーが落ち着くまで待ってから編集ロックを解く。
             delay(1500)
             saving = false

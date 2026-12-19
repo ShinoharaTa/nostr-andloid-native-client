@@ -30,15 +30,6 @@ internal object MuteDraft {
     }
 
     /**
-     * [draft] で新しくブロック（公開の `p`）にした人。[base] で公開だった人は含めない。
-     * 開発者への知らせ（⋯ のブロックと同じ）に使う。
-     */
-    fun newlyBlocked(base: List<MuteEntry>, draft: List<MuteEntry>): List<String> {
-        val before = base.filter { it.category == MuteCategory.USER && it.isPublic }.mapTo(HashSet()) { it.value }
-        return draft.filter { it.category == MuteCategory.USER && it.isPublic && it.value !in before }.map { it.value }
-    }
-
-    /**
      * 復号を終えた版（created_at = [incomingAt]）を手元に反映してよいか。手元の版（[currentAt]。無ければ null）より
      * 新しいときだけ。版ごとの復号は並べて走るので、古い版の復号があとに終わることがある（外部署名では特に）。
      * そのまま反映すると新しい版を古い版で上書きし、取り直しが「手元が最新に追いつかない」まま保存できなくなる。

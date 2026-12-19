@@ -3489,7 +3489,8 @@ class EventRepository(
     }
 
     /**
-     * [#961] 開発者へ、暗号化した DM（NIP-17）でブロック・通報を知らせる（[DeveloperNotice]）。相手からは見えない。
+     * [#961] 開発者へ、暗号化した DM（NIP-17）で通報を知らせる（[DeveloperNotice]）。相手からは見えない。
+     *  [#1212] ブロックでは知らせない（以前はブロックでも送っていた）
      *  - 送り先は開発者の DM リレー（kind:10050）と [DeveloperNotice.FALLBACK_RELAY]。自分宛ての控えは作らない
      *    （自分の DM の一覧に出さない）
      *  - NIP-44 を使えない署名者では送らない（諦める。2026-11-05 決定）。開発者自身の操作でも送らない
@@ -3526,11 +3527,6 @@ class EventRepository(
                 println("Nostrism notifyDeveloper failed: $e")
             }
         }
-    }
-
-    /** [#961] 設定の「ミュート・ブロック」でブロックに変えた人を、開発者に知らせる（⋯ のブロックと同じ）。 */
-    fun notifyDeveloperOfBlocks(pubkeys: Collection<String>) {
-        pubkeys.forEach { notifyDeveloper(DeveloperNotice.block(it, null)) }
     }
 
     /**
@@ -5416,14 +5412,13 @@ class EventRepository(
      * [#951][#963] ブロック = **公開**のミュート（kind:10000 の公開 `p`。[muteUserPublic]）。押したらすぐフィードから消す（[pendingBlocks]）。
      * ブロックしていることは見えてよい（意思表示になる）。見えないように隠したいだけならミュート（[muteUserPrivate]）。
      * [#961] 公開の通報（NIP-56）は送らない（Damus / Amethyst / Primal / Nostur と同じ。通報は ⋯ の「通報」から別に送る）。
-     * 開発者には暗号化した DM で知らせる（[notifyDeveloper]。App Store 1.2）。[note] は投稿の ⋯ から押したときの、その投稿。
+     * [#1212] 開発者には知らせない（以前は暗号化した DM で知らせていた。通報の [notifyDeveloper] は残す）。
      * 押した投稿の行はすぐ消え、その行のコルーチンも止まるので、処理はこのスコープで続け、結果は [blockResultFlow] で知らせる。
      */
-    fun blockUser(pubkey: String, note: NostrEvent? = null) {
+    fun blockUser(pubkey: String) {
         updatePendingBlocks { it + pubkey }
         if (pubkey in legacyMutes.value) updateLegacyMutes { it - pubkey }   // [#965] 今ブロックした方を優先（公開で保存する）
         scope.launch { blockResults.emit(if (saveBlock(pubkey)) BlockResult.SAVED else BlockResult.PENDING) }
-        notifyDeveloper(DeveloperNotice.block(pubkey, note?.id))
     }
 
     /**

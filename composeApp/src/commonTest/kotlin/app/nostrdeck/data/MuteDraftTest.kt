@@ -46,13 +46,6 @@ class MuteDraftTest {
     }
 
     @Test
-    fun newly_blocked_ignores_people_already_blocked_in_the_base() {
-        val base = listOf(user("p1", pub = true, priv = false), user("p2", pub = false, priv = true))
-        val draft = listOf(user("p1", pub = true, priv = false), user("p2", pub = true, priv = false), user("p3", pub = true, priv = false))
-        assertEquals(listOf("p2", "p3"), MuteDraft.newlyBlocked(base, draft))
-    }
-
-    @Test
     fun only_a_newer_version_is_applied() {
         assertTrue(MuteDraft.shouldApply(null, 100))
         assertTrue(MuteDraft.shouldApply(100, 200))

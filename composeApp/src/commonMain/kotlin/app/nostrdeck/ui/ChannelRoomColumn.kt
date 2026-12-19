@@ -618,7 +618,7 @@ private fun MessageMenu(
             confirmLabel = stringResource(Res.string.block_confirm), destructive = true,
             onConfirm = {
                 confirmBlock = false
-                repo?.blockUser(m.event.pubkey, m.event)   // [#961] 開発者への知らせに押した発言も添える
+                repo?.blockUser(m.event.pubkey)
             },
             onDismiss = { confirmBlock = false },
         )
