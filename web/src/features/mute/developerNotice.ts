@@ -7,9 +7,10 @@ import { peerDmRelays } from "../dm/dmRelays";
 import { buildRumor, wrapGiftWrap } from "../dm/nip17";
 
 /**
- * [#961] 開発者への非公開の知らせ（App Store 1.2: ブロック・通報を開発者に知らせる）。ネイティブ DeveloperNotice と同じ。
+ * [#961] 開発者への非公開の知らせ（App Store 1.2: 通報を開発者に知らせる）。ネイティブ DeveloperNotice と同じ。
  * 公開の通報（kind:1984）は他のクライアントと同じく自分のリレーへだけ出し、開発者には NIP-17 の暗号化した DM で
- * 知らせる（ブロックされた人・通報された人からは見えない）。NIP-44 を使えない署名者では送らない（あきらめる）。
+ * 知らせる（通報された人からは見えない）。NIP-44 を使えない署名者では送らない（あきらめる）。
+ * [#1212] ブロックでは知らせない（以前はブロックでも送っていた）。
  */
 
 /** 受け取る開発者の公開鍵（npub1l60d6h2uvdwa9yq0r7r2suhgrnsadcst6nsx2j03xwhxhu2cjyascejxe5） */
@@ -17,13 +18,6 @@ export const DEVELOPER_PUBKEY = "fe9edd5d5c635dd2900f1f86a872e81ce1d6e20bd4e0654
 
 /** 開発者の DM リレー（kind:10050）に加えて、いつも送るリレー（gift wrap は中身も送り手も見えない） */
 export const DEVELOPER_NOTICE_FALLBACK_RELAY = "wss://relay-jp.shino3.net";
-
-/** ブロックの知らせの本文（ネイティブ DeveloperNotice.block と同じ文字列）。post = 投稿から押したときの投稿 id */
-export function blockNoticeText(target: string, post?: string | null): string {
-  const lines = ["[Nostrism] block", `user: nostr:${npubEncode(target)}`];
-  if (post) lines.push(`post: nostr:${noteEncode(post)}`);
-  return lines.join("\n");
-}
 
 /** 通報の知らせの本文（ネイティブ DeveloperNotice.report と同じ文字列）。reason は空なら付けない */
 export function reportNoticeText(type: string, target: string, post?: string | null, reason = ""): string {

@@ -10,7 +10,7 @@ import {
   retryPendingBlocks,
   unblockUser,
 } from "./block";
-import { blockNoticeText, notifyDeveloper } from "./developerNotice";
+import { notifyDeveloper } from "./developerNotice";
 import { EMPTY_MUTE_LIST, setMuteList, setPendingBlocks, useMute, userMuteStateOf } from "./muteList";
 import { MuteListError, removeMuteEntry, saveBlockedUser } from "./muteSync";
 
@@ -71,13 +71,11 @@ describe("[#961] ブロックでは通報しない", () => {
     expect(vi.mocked(publishEvent)).not.toHaveBeenCalled();
   });
 
-  it("開発者には暗号化した DM で知らせる（投稿から押したら投稿も。保存できなくても知らせる）", async () => {
-    const post = "cd".repeat(32);
-    expect(await blockUser(me, BOB, post)).toBe("saved");
-    expect(notifyDeveloper).toHaveBeenCalledWith(blockNoticeText(BOB, post));
+  it("[#1212] 開発者には知らせない（保存できたときも、できなかったときも）", async () => {
+    expect(await blockUser(me, BOB)).toBe("saved");
     vi.mocked(saveBlockedUser).mockRejectedValueOnce(new Error("offline"));
     await blockUser(me, CAROL);
-    expect(notifyDeveloper).toHaveBeenLastCalledWith(blockNoticeText(CAROL));
+    expect(notifyDeveloper).not.toHaveBeenCalled();
     expect(vi.mocked(publishEvent)).not.toHaveBeenCalled();
   });
 });

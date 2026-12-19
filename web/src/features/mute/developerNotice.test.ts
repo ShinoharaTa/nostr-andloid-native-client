@@ -8,7 +8,6 @@ import { createCipherSigner } from "../../test/cipherSigner";
 import { peerDmRelays } from "../dm/dmRelays";
 import { wrapGiftWrap } from "../dm/nip17";
 import {
-  blockNoticeText,
   DEVELOPER_NOTICE_FALLBACK_RELAY,
   DEVELOPER_PUBKEY,
   notifyDeveloper,
@@ -68,13 +67,6 @@ describe("[#961] 知らせの本文（ネイティブ DeveloperNotice と同じ�
     );
   });
 
-  it("ブロック: 相手、投稿から押したときは投稿も", () => {
-    expect(blockNoticeText(TARGET)).toBe(`[Nostrism] block\nuser: nostr:${npubEncode(TARGET)}`);
-    expect(blockNoticeText(TARGET, POST)).toBe(
-      `[Nostrism] block\nuser: nostr:${npubEncode(TARGET)}\npost: nostr:${noteEncode(POST)}`,
-    );
-  });
-
   it("通報: 種類と相手、投稿の通報は投稿も、理由は空でなければ", () => {
     expect(reportNoticeText("spam", TARGET, POST)).toBe(
       `[Nostrism] report: spam\nuser: nostr:${npubEncode(TARGET)}\npost: nostr:${noteEncode(POST)}`,
@@ -92,7 +84,7 @@ describe("[#961] notifyDeveloper", () => {
   it("開発者あての gift wrap を 1 通だけ（自分宛ての控えなし）、開発者の DM リレー ＋ 固定のリレーへ積む", async () => {
     const me = login();
     vi.mocked(peerDmRelays).mockResolvedValue(["wss://dm.example"]);
-    const text = blockNoticeText(TARGET, POST);
+    const text = reportNoticeText("spam", TARGET, POST);
     await notifyDeveloper(text);
 
     expect(peerDmRelays).toHaveBeenCalledWith(DEVELOPER_PUBKEY);
