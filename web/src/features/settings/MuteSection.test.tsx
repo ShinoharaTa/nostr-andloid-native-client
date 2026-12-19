@@ -8,10 +8,10 @@ import { currentSigner, useSession } from "../../signer/session";
 import { createCipherSigner } from "../../test/cipherSigner";
 import { useToast } from "../../ui/toast";
 import { HIDDEN_CHATS_KEY, reloadHiddenChatsForTest, setChatHiddenFromFollowing } from "../chat/hiddenChats";
-import { blockNoticeText, notifyDeveloper } from "../mute/developerNotice";
+import { notifyDeveloper } from "../mute/developerNotice";
 import { EMPTY_MUTE_LIST, type MuteList, setMuteList } from "../mute/muteList";
 import { addMuteWord, MuteListError, saveMuteList } from "../mute/muteSync";
-import { MuteSection, newlyBlocked } from "./MuteSection";
+import { MuteSection } from "./MuteSection";
 
 // 取り直し・発行は muteSync.test.ts。ここは呼び出しと画面だけ
 vi.mock("../mute/muteSync", async (importOriginal) => ({
@@ -161,31 +161,17 @@ it("[#963] ユーザーの ✕ で外すと解除として保存に渡す（通�
   expect(notifyDeveloper).not.toHaveBeenCalled();
 });
 
-it("[#961] ミュートからブロックに変えて保存したら、開発者に暗号化した DM で知らせる（通報の kind:1984 は出さない）", async () => {
+it("[#1212] ミュートからブロックに変えて保存しても、開発者には知らせない（通報の kind:1984 も出さない）", async () => {
   const user = userEvent.setup();
   setMuteList(LIST);
   render(<MuteSection />);
 
   await user.click(modeButton(muted, "ブロック"));
   await user.click(screen.getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(notifyDeveloper).toHaveBeenCalledTimes(1));
-  expect(notifyDeveloper).toHaveBeenCalledWith(blockNoticeText(muted));
+  await waitFor(() => expect(saveMuteList).toHaveBeenCalledTimes(1));
+  await new Promise((resolve) => setTimeout(resolve, 0)); // 保存のあとの処理（以前はここで知らせていた）を待つ
+  expect(notifyDeveloper).not.toHaveBeenCalled();
   expect(publishEvent).not.toHaveBeenCalled();
-});
-
-it("[#961] newlyBlocked: 保存で新たに公開の p になった人だけ（もとからブロックの人・外した人・ミュートは除く）", () => {
-  const before = [
-    { category: "p" as const, value: muted, isPublic: false, isPrivate: true },
-    { category: "p" as const, value: blocked, isPublic: true, isPrivate: false },
-  ];
-  expect(newlyBlocked(before, [{ ...before[0], isPublic: true, isPrivate: false }, before[1]])).toEqual([
-    muted,
-  ]);
-  expect(newlyBlocked(before, before)).toEqual([]);
-  expect(newlyBlocked(before, [{ ...before[1], isPublic: false, isPrivate: false }])).toEqual([]);
-  expect(newlyBlocked([], [{ category: "word", value: "spam", isPublic: true, isPrivate: false }])).toEqual(
-    [],
-  );
 });
 
 it("[#963] 選んでいる方（ミュート）をもう一度押すと解除になり、ブロックを押せばブロックに切り替わる", async () => {

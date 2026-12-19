@@ -14,12 +14,6 @@ class DeveloperNoticeTest {
     private val note = "note1xphuujzffmp7lp5sqe8w0vlgnwftmsxvt76lvzjkk29x5jf58wjqve756m"
 
     @Test
-    fun block_from_a_post_and_from_a_profile() {
-        assertEquals("[Nostrism] block\nuser: nostr:$npub\npost: nostr:$note", DeveloperNotice.block(user, post))
-        assertEquals("[Nostrism] block\nuser: nostr:$npub", DeveloperNotice.block(user, null))
-    }
-
-    @Test
     fun report_of_a_post_and_of_a_user() {
         assertEquals("[Nostrism] report: spam\nuser: nostr:$npub\npost: nostr:$note", DeveloperNotice.report(user, post, "spam"))
         assertEquals("[Nostrism] report: illegal\nuser: nostr:$npub", DeveloperNotice.report(user, null, "illegal"))
