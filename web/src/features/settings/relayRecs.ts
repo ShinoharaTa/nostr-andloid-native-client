@@ -110,7 +110,7 @@ export const RELAY_PRESETS: readonly RelayPreset[] = [
   { url: "wss://relay.damus.io", category: "general" },
   { url: "wss://nos.lol", category: "general" },
   { url: "wss://relay.primal.net", category: "general" },
-  { url: "wss://relay.nostr.band", category: "general", note: "search" },
+  { url: "wss://relay.nostrcheck.me", category: "general", note: "search" },
   { url: "wss://relay.snort.social", category: "general" },
   { url: "wss://nostr.mom", category: "general" },
   { url: "wss://offchain.pub", category: "general" },

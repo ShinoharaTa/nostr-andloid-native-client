@@ -340,7 +340,7 @@ describe("候補から追加（おすすめ）", () => {
     // 登録済み（relay.damus.io / nos.lol）は出さない
     expect(within(general).queryByRole("button", { name: /^relay\.damus\.io / })).toBeNull();
     expect(
-      within(general).getByRole("button", { name: "relay.nostr.band を追加（検索対応）" }),
+      within(general).getByRole("button", { name: "relay.nostrcheck.me を追加（検索対応）" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("list", { name: "定番の候補（日本）" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "nostr.wine を追加（有料）" })).toBeInTheDocument();
