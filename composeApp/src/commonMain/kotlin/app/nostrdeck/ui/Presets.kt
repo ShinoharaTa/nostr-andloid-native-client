@@ -69,7 +69,7 @@ val RELAY_PRESETS: List<Preset> = listOf(
     Preset("wss://relay.damus.io", PresetCategory.General),
     Preset("wss://nos.lol", PresetCategory.General),
     Preset("wss://relay.primal.net", PresetCategory.General),
-    Preset("wss://relay.nostr.band", PresetCategory.General, PresetNote.SEARCH),
+    Preset("wss://relay.nostrcheck.me", PresetCategory.General, PresetNote.SEARCH),
     Preset("wss://relay.snort.social", PresetCategory.General),
     Preset("wss://nostr.mom", PresetCategory.General),
     Preset("wss://offchain.pub", PresetCategory.General),
